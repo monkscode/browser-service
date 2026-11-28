@@ -1977,14 +1977,14 @@ def register_custom_actions(
                     else None
                 )
 
-                # Point-then-prove D1: for a performed step an index-less smallest box (STEP A or
+                # Point-then-prove D1: for a performed or read step an index-less smallest box (STEP A or
                 # the frame lookup) stands only when it IS the element under the agent's point,
                 # or that element's control; else the call goes on from the point alone.
                 if (
                     not index_found
                     and element_data_from_index is not None
                     and active_page is not None
-                    and _step_action in IDENTITY_ACTIONS
+                    and _step_action in IDENTITY_ACTIONS | READ_ACTIONS
                 ):
                     try:
                         _point = (scaled_x, scaled_y)

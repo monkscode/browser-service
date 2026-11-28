@@ -2,10 +2,11 @@
 
 registration's STEP A takes the smallest INDEXED box around the agent's point. On TodoMVC that
 box was the app root (section#root), and it shipped as the checkbox's locator. For a performed
-step (IDENTITY_ACTIONS) the box must be the element under the agent's scaled point, or the
-nearest control at or above it; otherwise the call goes on with that point and no element data.
-A box in another frame than the point is dropped unread. Reads, waits, select steps, indexed
-calls and a check that fails keep today's data.
+step (IDENTITY_ACTIONS) or a read step (READ_ACTIONS: waits, hovers, counts and uploads reach bs
+as get_text, so they are covered too) the box must be the element under the agent's scaled
+point, or the nearest control at or above it; otherwise the call goes on with that point and no
+element data. A box in another frame than the point is dropped unread. Select steps, indexed
+calls, the flag off and a check that fails keep today's data.
 
 Registration runs through the real Tools registry; the locator engine, Playwright and the three
 DOM reads (_hit_at, pointed_target for the box, box_is_hit) are mocked.
@@ -154,14 +155,36 @@ async def test_stale_index_is_treated_as_no_index(caplog):
     assert len([m for m in caplog.messages if m.endswith(DROPPED)]) == 1
 
 
-async def test_box_kept_for_read_steps():
-    kwargs, mocks = await _call("get_text")
+@pytest.mark.parametrize("action", ["get_text", "get_attribute"])
+async def test_index_less_read_box_that_is_not_the_hit_is_dropped(caplog, action):
+    """A wordless value read (this case sends no expected text) is then refused by bs #72's
+    no-evidence rule (actions.py:1096), proven on real Chromium in test_read_box_fixtures.py."""
+    with caplog.at_level(logging.INFO, logger="browser_service.agent.registration"):
+        kwargs, mocks = await _call(action)
 
-    _unread(mocks)
+    assert kwargs["element_data"] is None
+    assert (kwargs["x"], kwargs["y"]) == SCALED  # the agent's point, not the box centre
+    assert kwargs["iframe_context"] is None
+    assert kwargs["pointed_by_index"] is False
+    assert mocks.hit_at.await_args.args[1:] == (None, SCALED)
+    assert [m for m in caplog.messages if m.endswith(DROPPED)] == [
+        "   🎯 POINT-BOX DROPPED: the smallest indexed box <section> is not the element under "
+        f"the point {SCALED} — the call goes on from the point {DROPPED}"
+    ]
+
+
+async def test_read_box_that_is_the_hit_is_kept(caplog):
+    with caplog.at_level(logging.INFO, logger="browser_service.agent.registration"):
+        kwargs, mocks = await _call("get_text", box=HIT)
+
+    mocks.same.assert_awaited_once()  # the rule ran and judged the box
     _kept(kwargs)
+    assert not [m for m in caplog.messages if DROPPED in m]
 
 
-@pytest.mark.parametrize(("action", "flag"), [("select", True), ("click", False)])
+@pytest.mark.parametrize(
+    ("action", "flag"), [("select", True), ("click", False), ("get_text", False)]
+)
 async def test_box_kept_for_select_steps_and_with_the_flag_off(action, flag):
     kwargs, mocks = await _call(action, flag=flag)
 

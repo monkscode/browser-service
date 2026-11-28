@@ -157,6 +157,8 @@ async def test_stale_index_is_treated_as_no_index(caplog):
 
 @pytest.mark.parametrize("action", ["get_text", "get_attribute"])
 async def test_index_less_read_box_that_is_not_the_hit_is_dropped(caplog, action):
+    """A wordless value read (this case sends no expected text) is then refused by bs #72's
+    no-evidence rule (actions.py:1096), proven on real Chromium in test_read_box_fixtures.py."""
     with caplog.at_level(logging.INFO, logger="browser_service.agent.registration"):
         kwargs, mocks = await _call(action)
 
@@ -173,19 +175,11 @@ async def test_index_less_read_box_that_is_not_the_hit_is_dropped(caplog, action
 
 async def test_read_box_that_is_the_hit_is_kept(caplog):
     with caplog.at_level(logging.INFO, logger="browser_service.agent.registration"):
-        kwargs, _ = await _call("get_text", box=HIT)
+        kwargs, mocks = await _call("get_text", box=HIT)
 
+    mocks.same.assert_awaited_once()  # the rule ran and judged the box
     _kept(kwargs)
     assert not [m for m in caplog.messages if DROPPED in m]
-
-
-async def test_wordless_read_box_not_the_hit_reaches_the_engine_with_no_data_and_no_text():
-    """The engine gets no element data and no expected text; bs #72's no-evidence rule
-    (actions.py, own tests) then decides — nothing is asserted about that refusal here."""
-    kwargs, _ = await _call("get_text")
-
-    assert kwargs["element_data"] is None
-    assert not kwargs["expected_text"]
 
 
 @pytest.mark.parametrize(

@@ -1977,9 +1977,10 @@ def register_custom_actions(
                     else None
                 )
 
-                # Point-then-prove D1: for a performed or read step an index-less smallest box (STEP A or
-                # the frame lookup) stands only when it IS the element under the agent's point,
-                # or that element's control; else the call goes on from the point alone.
+                # Point-then-prove D1: for a performed or read step an index-less smallest box
+                # (STEP A or the frame lookup) stands only when it IS the element under the
+                # agent's point, or that element's control; else the call goes on from the point
+                # alone.
                 if (
                     not index_found
                     and element_data_from_index is not None

@@ -1261,7 +1261,7 @@ async def _do_interaction(
     # missing from the native select may be loaded remotely). The tier compares the value trimmed and
     # with its spaces collapsed, as Playwright's text engines do.
     pre_clicked = None
-    tier_value = " ".join(value.split())
+    tier_value = " ".join(value.split()) if action == "select" else ""
     if action == "select" and not secret and tier_value and dropdown_framework != "tom-select":
         done, pre_clicked = await _record_tier_step(
             active_page,

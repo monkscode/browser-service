@@ -117,7 +117,7 @@ FIND = (
     + """
   const d = r.ownerDocument, W = d.defaultView, B = W.__rr;
   // the opener's parent was replaced: nothing is known about the new one, never widen to the document
-  if (B.scope && !B.scope.isConnected) { B.hit = null; return {exact: 0, near: 0, opened: false, contains: false, disabled: false, editable: false, text: null}; }
+  if (B.scope && !B.scope.isConnected) { B.hit = null; return {exact: 0, near: 0, opened: false, contains: false, disabled: false, editable: false, text: null, lost: true}; }
   const sc = B.scope || d;
   const ex = exactOf(sc, v).filter(e => !B.ex.has(e));
   const near = nearOf(sc, v).filter(e => !B.near.has(e));
@@ -165,6 +165,8 @@ async def _poll(root, value: str, secs: float, exact_only: bool = False) -> dict
         sig = (st["exact"], st["near"], st["opened"], st["text"])
         stable = stable + 1 if sig == last else 0
         last = sig
+        if st.get("lost"):
+            return st
         if st["exact"] or (not exact_only and st["near"] == 1):
             return st
         if st["opened"] and st["near"] == 1 and stable >= STABLE_POLLS:
@@ -261,7 +263,9 @@ async def record_choice(
         if not (st["exact"] or st["near"] == 1) and opened:
             st = await _poll(root, value, max(0.0, TOTAL_S - (time.monotonic() - start)))
         if not (st["exact"] or st["near"] == 1):
-            if not opened:
+            if not opened or st.get(
+                "lost"
+            ):  # a lost scope never refuses: the caller's own path decides
                 res.outcome = "nothing_opened"
             elif st["contains"]:
                 res.outcome = "no_match"

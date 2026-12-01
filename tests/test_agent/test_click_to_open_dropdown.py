@@ -455,3 +455,32 @@ async def test_a_native_select_takes_no_container_counts():
     )
     loc.locator.assert_not_called()
     assert page.locator.call_count == 1
+
+
+async def test_a_scope_lost_after_the_list_opened_leaves_the_step_to_the_click_to_open_tier(page):
+    """The list opened, then the opener's parent was replaced: the tier cannot judge the new one, so
+    it never refuses; Tier 2 re-resolves the live parent and picks, as it does without the tier."""
+    await page.goto(_file_url(RECORD_URL, "late-rerender"), wait_until="load")
+    record_out: dict = {}
+
+    note, status, _, _ = await _orchestrate(page, "#ship", "Germany", record_out=record_out)
+
+    assert record_out["outcome"] == "nothing_opened"
+    assert status == "auto_ok" and "(click-to-open, exact," in note, note
+    assert await page.evaluate("() => window.__picks") == ["ship:Germany"]
+
+
+async def test_a_non_select_step_value_is_not_normalised(page):
+    """Only a select step reads its value as text: another action's value is left alone."""
+    performed: set = set()
+    await page.set_content("<input id='t'>")
+
+    _note, status, _action, _sent = await _do_interaction(
+        None, page, "#t", "elem_1", None, {"elem_1": {"action": "input", "value": 123}}, performed
+    )
+
+    assert status in (
+        "auto_ok",
+        "auto_partial",
+        "auto_failed",
+    )  # the call returned; no split on an int

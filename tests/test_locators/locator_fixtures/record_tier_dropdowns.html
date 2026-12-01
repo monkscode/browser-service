@@ -32,7 +32,7 @@ var CFG = {
   'quote': { opts: 'quote' }, 'backslash': { opts: 'backslash' },
   'disabled-attr': { dis: 'Germany' }, 'disabled-class': { kind: 'plain', dis: 'Germany' },
   'disabled-inner-link': { kind: 'link', dis: 'Germany' },
-  'tipbox': { kind: 'tipbox' }, 'search': { kind: 'search' }, 'shadow': { kind: 'shadow' }, 'other-list': { kind: 'other' }, 'rerender': { kind: 'rerender' }, 'selflabel': { selfLabel: true },
+  'tipbox': { kind: 'tipbox' }, 'search': { kind: 'search' }, 'shadow': { kind: 'shadow' }, 'other-list': { kind: 'other' }, 'rerender': { kind: 'rerender' }, 'late-rerender': { kind: 'late' }, 'selflabel': { selfLabel: true },
   'delay-300': { delay: 300 }, 'delay-1200': { delay: 1200 }, 'delay-2500': { delay: 2500 },
   'highlight': { kind: 'ts', opts: 'twonear' }
 };
@@ -183,6 +183,31 @@ var build = {
         ul.appendChild(li);
       });
       n.appendChild(ul); wrap.replaceWith(n);
+    });
+    opens[k] = function () { return false; };
+  },
+  // the click shows a "Loading…" list in the opener's parent; 2.5 s later the parent is REPLACED by one whose list
+  // holds the options: the scope is lost after the list opened, which must fall through, never refuse
+  late: function (f, k, l) {
+    if (k !== 'ship') return;
+    var wrap = el('div', { id: 'wrap' });
+    var c = el('div', { id: k, 'class': 'box' }, 'Choose');
+    var ul = el('ul', { 'class': 'dropdown-menu', hidden: '' });
+    ul.appendChild(el('li', {}, 'Loading…'));
+    wrap.appendChild(c); wrap.appendChild(ul); f.appendChild(wrap);
+    c.addEventListener('click', function () {
+      ul.hidden = false;
+      setTimeout(function () {
+        var n = el('div', { id: 'wrap' });
+        n.appendChild(el('div', { id: k, 'class': 'box' }, 'Choose'));
+        var u2 = el('ul', { 'class': 'dropdown-menu' });
+        ['India', 'Germany'].forEach(function (o) {
+          var li = el('li', {}, o);
+          li.addEventListener('click', function () { window.__picks.push(k + ':' + o); });
+          u2.appendChild(li);
+        });
+        n.appendChild(u2); wrap.replaceWith(n);
+      }, 2500);
     });
     opens[k] = function () { return false; };
   },

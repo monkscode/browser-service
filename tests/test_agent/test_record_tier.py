@@ -50,6 +50,8 @@ SHAPES = [
     pytest.param("other-list", "Germany", "nothing_opened", None, False, id="other-list"),
     # the click re-renders the scope parent: the search must not widen to the visible same-text list elsewhere
     pytest.param("rerender", "Germany", "nothing_opened", None, False, id="rerender"),
+    # ... and when it is replaced AFTER the list opened: a fall-through, never a refusal
+    pytest.param("late-rerender", "Germany", "nothing_opened", None, False, id="late-rerender"),
     pytest.param("search", "Germany", "recorded", "ship:Germany", True, id="search"),
     pytest.param("delay-300", "Germany", "recorded", "ship:Germany", False, id="delay-300"),
     pytest.param("delay-1200", "Germany", "recorded", "ship:Germany", False, id="delay-1200"),

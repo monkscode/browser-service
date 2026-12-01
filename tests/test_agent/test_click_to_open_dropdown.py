@@ -21,11 +21,12 @@ the host's own ``window.__picks`` must stay empty.
 """
 
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from playwright.async_api import async_playwright
 
-from browser_service.agent.registration import _do_interaction_playwright
+from browser_service.agent.registration import _do_interaction, _do_interaction_playwright
 
 pytestmark = pytest.mark.integration
 
@@ -50,6 +51,7 @@ MAIN_SHAPES = [
         "created-in-parent", "#size-trigger", "Large", {}, "size:Large", id="created-in-parent"
     ),
     pytest.param("delayed", "#size-trigger", "Large", {}, "size:Large", id="delayed"),
+    pytest.param("shadow", "#ship", "Germany", {}, "ship:Germany", id="shadow"),
     pytest.param(
         "unrelated-visible-before",
         "#size-trigger",
@@ -183,3 +185,182 @@ async def test_in_frame_select_acts_on_the_dropdown_the_click_opened(
     picks = await frame.locator(":root").evaluate("() => window.__picks")
     _assert_outcome(picks, note, status, performed, value, expected)
     assert await page.evaluate("() => window.__picks") == [], note
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# The orchestrator: the record tier runs first and its click is the click-to-open tier's.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# The one page where the record tier answers differently from the click-to-open tier: the click
+# opens an UNRELATED list (not the control's own) that holds the exact value. The click-to-open
+# tier waits for a container beside the control and fails honestly; the record tier takes the new
+# visible option the click made appear, so the pick lands in that other list. Pinned, not endorsed.
+RECORD_TIER_DIFFERS = {"opens-other-near": "stock:Large"}
+
+REGISTRATION = "browser_service.agent.registration"
+RECORD_URL = "record_tier_dropdowns.html"
+
+
+async def _orchestrate(page, trigger: str, value: str, *, secrets=None, record_out=None, **kwargs):
+    await page.locator(trigger).wait_for(state="attached")
+    performed: set = set()
+    note, status, _action, sent = await _do_interaction(
+        kwargs.pop("browser_session", None),
+        page,
+        trigger,
+        "elem_1",
+        kwargs.pop("element_index", None),
+        {"elem_1": {"action": "select", "value": value}},
+        performed,
+        secrets=secrets,
+        record_out=record_out,
+        **kwargs,
+    )
+    return note, status, performed, sent
+
+
+@pytest.mark.parametrize("shape, trigger, value, flags, expected", MAIN_SHAPES)
+async def test_orchestrator_select_picks_what_the_click_to_open_tier_picks(
+    page, shape, trigger, value, flags, expected
+):
+    """Same pages, through ``_do_interaction``: the record tier may take a step the click-to-open
+    tier took, never a step it did not (the honest failures stay failures) — except the one
+    difference in RECORD_TIER_DIFFERS."""
+    await page.goto(_file_url("click_to_open_dropdowns.html", shape), wait_until="load")
+
+    note, status, performed, _ = await _orchestrate(page, trigger, value, **flags)
+
+    expected = RECORD_TIER_DIFFERS.get(shape, expected)
+    picks = await page.locator(":root").evaluate("() => window.__picks")
+    assert picks == ([expected] if expected else []), note
+    assert status == ("auto_ok" if expected else "auto_failed"), note
+    assert ("elem_1" in performed) == bool(expected), note
+
+
+async def test_a_partial_value_falls_through_with_the_record_click_shared(page):
+    """'Bet' is a fragment of 'Beta': the record tier finds no whole option and leaves the step to
+    the click-to-open tier, which takes the click already made (one open list, not a toggled one)."""
+    await page.goto(_file_url("click_to_open_dropdowns.html", "portal-same"), wait_until="load")
+    record_out: dict = {}
+
+    note, status, _, _ = await _orchestrate(page, "#to-trigger", "Bet", record_out=record_out)
+
+    assert await page.locator(":root").evaluate("() => window.__picks") == ["to:Beta"], note
+    assert status == "auto_ok" and "(click-to-open, partial," in note, note
+    assert record_out["outcome"] == "no_match"
+
+
+async def test_a_shadow_widget_falls_through_and_is_picked_by_the_click_to_open_tier(page, caplog):
+    await page.goto(_file_url("click_to_open_dropdowns.html", "shadow"), wait_until="load")
+    record_out: dict = {}
+
+    with caplog.at_level("INFO", logger=REGISTRATION):
+        note, status, _, _ = await _orchestrate(page, "#ship", "Germany", record_out=record_out)
+
+    assert await page.locator(":root").evaluate("() => window.__picks") == ["ship:Germany"], note
+    assert status == "auto_ok" and "(click-to-open, exact," in note, note
+    assert record_out["outcome"] == "nothing_opened"
+    assert "record_tier=nothing_opened element=elem_1" in caplog.text
+
+
+async def test_a_recorded_step_is_performed_and_reported_in_record_out(page, caplog):
+    await page.goto(_file_url(RECORD_URL, "exact"), wait_until="load")
+    record_out: dict = {}
+
+    with caplog.at_level("INFO", logger=REGISTRATION):
+        note, status, performed, sent = await _orchestrate(
+            page, "#ship", "Germany", record_out=record_out
+        )
+
+    assert (status, performed, sent) == ("auto_ok", {"elem_1"}, "Germany"), note
+    assert await page.evaluate("() => window.__picks") == ["ship:Germany"]
+    assert record_out["outcome"] == "recorded"
+    assert record_out["option_locator"] and record_out["option_typed"] is False
+    assert record_out["field_name"] == "Shipping country" and record_out["shown_before"] == "Choose"
+    lines = [r.getMessage() for r in caplog.records if "record_tier=" in r.getMessage()]
+    assert lines == ["   record_tier=recorded element=elem_1"]
+
+
+@pytest.mark.parametrize(
+    "shape, value, outcome",
+    [
+        pytest.param("exact", "Atlantis", "option_missing", id="missing"),
+        pytest.param("disabled-attr", "Germany", "option_disabled", id="disabled"),
+    ],
+)
+async def test_a_refused_option_fails_the_step_and_names_no_value(page, shape, value, outcome):
+    await page.goto(_file_url(RECORD_URL, shape), wait_until="load")
+    record_out: dict = {}
+
+    note, status, performed, _ = await _orchestrate(page, "#ship", value, record_out=record_out)
+
+    assert (status, performed) == ("auto_failed", set()), note
+    assert record_out["outcome"] == outcome
+    assert value not in note and outcome in note, note
+    assert await page.evaluate("() => window.__picks") == []
+
+
+async def test_a_native_select_never_runs_the_record_tier(page, caplog):
+    await page.goto((FIXTURES_DIR / "interaction_frame_inner.html").as_uri(), wait_until="load")
+    record_out: dict = {}
+
+    with caplog.at_level("INFO", logger=REGISTRATION):
+        note, status, _, _ = await _orchestrate(page, "id=plan", "Pro", record_out=record_out)
+
+    assert status == "auto_ok" and "(native label)" in note, note
+    assert await page.locator("#plan").input_value() == "p"
+    assert "record_tier=" not in caplog.text and record_out == {}
+
+
+async def test_a_secret_select_never_runs_the_record_tier(page, caplog):
+    await page.goto(_file_url(RECORD_URL, "exact"), wait_until="load")
+
+    with caplog.at_level("INFO", logger=REGISTRATION):
+        await _orchestrate(page, "#ship", "{{PIN}}", secrets={"PIN": "Germany"})
+
+    assert "record_tier=" not in caplog.text
+
+
+class _Node:  # stands for browser-use's DOM node: only its existence matters to the orchestrator
+    pass
+
+
+def _session():
+    session = AsyncMock()
+    session.get_element_by_index = AsyncMock(return_value=_Node())
+    return session
+
+
+async def test_record_tier_runs_before_the_browser_use_event_and_replaces_it(page):
+    """browser-use's select event would 'succeed' on this ARIA widget by JS; the tier goes first."""
+    await page.goto(_file_url(RECORD_URL, "exact"), wait_until="load")
+    event = AsyncMock(return_value=("event note", "auto_ok"))
+
+    with patch(f"{REGISTRATION}._dispatch_browser_use_event", event):
+        note, status, _, _ = await _orchestrate(
+            page, "#ship", "Germany", browser_session=_session(), element_index=7
+        )
+
+    event.assert_not_called()
+    assert status == "auto_ok" and "record tier" in note, note
+    assert await page.evaluate("() => window.__picks") == ["ship:Germany"]
+
+
+async def test_the_browser_use_event_still_runs_when_the_tier_falls_through(page):
+    await page.goto(_file_url(RECORD_URL, "tipbox"), wait_until="load")
+    event = AsyncMock(return_value=("event note", "auto_ok"))
+    record_out: dict = {}
+
+    with patch(f"{REGISTRATION}._dispatch_browser_use_event", event):
+        note, status, _, _ = await _orchestrate(
+            page,
+            "#ship",
+            "Germany",
+            browser_session=_session(),
+            element_index=7,
+            record_out=record_out,
+        )
+
+    event.assert_awaited_once()
+    assert (note, status) == ("event note", "auto_ok")
+    assert record_out["outcome"] == "nothing_opened"

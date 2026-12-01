@@ -36,6 +36,7 @@ import logging
 import re
 from typing import Optional
 
+from browser_service.agent.record_tier import record_choice
 from browser_service.locators.action_fit import IDENTITY_ACTIONS, PERFORMED_ACTIONS, READ_ACTIONS
 from browser_service.locators.css_tokens import css_attr
 from browser_service.locators.frame_locator import strip_frame
@@ -704,6 +705,79 @@ async def _event_result_stands(
     return False
 
 
+# The click-to-open tier's option containers; only a visible one can hold the option the click opened (#40).
+_OPTION_SELECTORS = [
+    ".ts-dropdown-content",
+    "[role='listbox']",
+    ".select2-results__options",
+    ".dropdown-menu",
+]
+_VISIBLE_CONTAINERS = ", ".join(f"{sel}:visible" for sel in _OPTION_SELECTORS)
+
+# Record-tier outcomes that end the step: the option was clicked, or the list proves it is not there.
+_RECORD_DONE = {"recorded", "no_unique_locator"}
+_RECORD_REFUSED = {
+    "option_missing": "the option is not in the list the click opened",
+    "option_disabled": "the option is disabled",
+}
+
+
+async def _record_tier_step(
+    active_page,
+    locator_str: str,
+    iframe_context: str | None,
+    value: str,
+    element_id: str,
+    performed_actions: set,
+    record_out: dict | None,
+):
+    """Run the dropdown record tier for a select step on a non-native element.
+
+    Returns ``(done, pre_clicked)``: ``done`` is ``(note, status)`` when the tier ended the
+    step; otherwise the step goes on as before and ``pre_clicked`` holds the click-to-open
+    tier's two counts, taken before the tier's click, when that click was made."""
+    try:
+        root, loc = _step_locator(active_page, locator_str, iframe_context)
+        counts = (
+            await loc.locator("..").locator(_VISIBLE_CONTAINERS).count(),
+            await root.locator(_VISIBLE_CONTAINERS).count(),
+        )
+        tag = await loc.evaluate("e => e.tagName", timeout=2000)
+        if not isinstance(tag, str) or tag.upper() == "SELECT":
+            return None, None
+    except Exception:
+        return None, None
+    res = await record_choice(
+        active_page,
+        root,
+        loc,
+        value,
+        iframe_context,
+        opener_selector=strip_frame(locator_str, iframe_context),
+    )
+    logger.info(f"   record_tier={res.outcome} element={element_id}")
+    if record_out is not None:
+        record_out.update(
+            outcome=res.outcome,
+            option_locator=res.option_locator,
+            option_typed=res.option_typed,
+            shown_before=res.shown_before,
+            field_name=res.field_name,
+        )
+    if res.outcome in _RECORD_DONE:
+        performed_actions.add(element_id)
+        return (
+            f"\n✅ AUTO-SELECT: Selected '{value}' (record tier, {res.outcome})",
+            "auto_ok",
+        ), None
+    if res.outcome in _RECORD_REFUSED:
+        return (
+            f"\n⚠️ AUTO-SELECT FAILED: {_RECORD_REFUSED[res.outcome]} ({res.outcome})",
+            "auto_failed",
+        ), None
+    return None, counts if res.clicked else None
+
+
 async def _do_interaction_playwright(
     active_page,
     locator_str: str,
@@ -716,12 +790,17 @@ async def _do_interaction_playwright(
     datepicker_framework: str = "",
     iframe_context: str | None = None,
     secret: str | None = None,
+    pre_clicked: tuple[int, int] | None = None,
 ):
     """Playwright fallback with layered retry chains.
 
     secret is the NAME when value is an org secret: every note and log line shows
     ``<NAME>`` where it would show the value or the field's read-back, and an exception
     by its type only.
+
+    pre_clicked is set when the record tier already clicked the opener: the two counts the
+    click-to-open tier takes before its own click, taken before that one. The tier then
+    skips its click and uses them.
 
     Each action type runs through multiple strategies in order, stopping at first success.
     All strategies exhausted → auto_failed. performed_actions.add() only on confirmed success.
@@ -977,22 +1056,20 @@ async def _do_interaction_playwright(
 
             # Tier 2: click-to-open — last resort for Tom Select, primary UI path for all others
             # (Select2, ARIA listbox, Bootstrap select, any custom dropdown).
-            option_selectors = [
-                ".ts-dropdown-content",
-                "[role='listbox']",
-                ".select2-results__options",
-                ".dropdown-menu",
-            ]
-            # Only a visible container can hold the option the click opened (#40).
-            visible_containers = ", ".join(f"{sel}:visible" for sel in option_selectors)
+            option_selectors = _OPTION_SELECTORS
+            visible_containers = _VISIBLE_CONTAINERS
             parent = loc.locator("..")
             dropdown_opened = False
             try:
-                # Counted before the click: the dropdown that opened is a container the click
-                # made visible — a container already showing is never taken for it.
-                visible_in_parent = await parent.locator(visible_containers).count()
-                visible_before = await root.locator(visible_containers).count()
-                await loc.click(timeout=3000)
+                if pre_clicked is not None:
+                    # The record tier's click opened it; its counts were taken before that click.
+                    visible_in_parent, visible_before = pre_clicked
+                else:
+                    # Counted before the click: the dropdown that opened is a container the click
+                    # made visible — a container already showing is never taken for it.
+                    visible_in_parent = await parent.locator(visible_containers).count()
+                    visible_before = await root.locator(visible_containers).count()
+                    await loc.click(timeout=3000)
                 dropdown_opened = True
 
                 # Wait for THIS dropdown's container, not the first one in the page (#40): one
@@ -1128,12 +1205,18 @@ async def _do_interaction(
     datepicker_framework: str = "",
     iframe_context: str | None = None,
     secrets: dict[str, str] | None = None,
+    record_out: dict | None = None,
 ):
-    """Orchestrate the interaction for one element — event path first, Playwright fallback second.
+    """Orchestrate the interaction for one element — record tier, event path, Playwright fallback.
 
     Returns (note, status, action, value). action and value are returned alongside note/status
     so the caller never needs to re-read element_specs independently (single source of truth).
-    value is the step's value as sent — ``{{NAME}}`` for an org secret, never the secret."""
+    value is the step's value as sent — ``{{NAME}}`` for an org secret, never the secret.
+
+    A select step on a non-native element runs the record tier first (before browser-use's
+    select event, which would pick some custom widgets by JS and skip it); ``record_out``, when
+    given, is filled with its ``outcome``, ``option_locator``, ``option_typed``, ``shown_before``
+    and ``field_name``. A step it does not end goes on below, sharing its opener click."""
     if element_id in performed_actions:
         return "", "not_applicable", "", ""
     spec = element_specs.get(element_id, {})
@@ -1177,6 +1260,23 @@ async def _do_interaction(
     if secret:
         value = secrets[secret]
         await _mark_secret_field(active_page, locator_str, iframe_context)
+
+    # A secret never enters the record tier: the option locator it builds would hold the secret.
+    pre_clicked = None
+    if action == "select" and not secret:
+        done, pre_clicked = await _record_tier_step(
+            active_page,
+            locator_str,
+            iframe_context,
+            value,
+            element_id,
+            performed_actions,
+            record_out,
+        )
+        if done:
+            if done[1] == "auto_ok":
+                await _wait_for_page_stability(active_page)
+            return done[0], done[1], action, sent
 
     # check/uncheck skip the event path entirely — browser-use has no state-aware check event.
     # Tom Select skips it too: SelectDropdownOptionEvent targets native <select> elements;
@@ -1243,6 +1343,7 @@ async def _do_interaction(
         datepicker_framework=datepicker_framework,
         iframe_context=iframe_context,
         secret=secret,
+        pre_clicked=pre_clicked,
     )
     if action in ("click", "submit", "select") and status == "auto_ok":
         await _wait_for_page_stability(active_page)

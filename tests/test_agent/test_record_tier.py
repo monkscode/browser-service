@@ -1,0 +1,148 @@
+"""
+The dropdown record tier clicks the option it saw appear and proves a locator for it (agent/record_tier.py).
+
+Every page is ``record_tier_dropdowns.html?shape=<key>`` — a fresh document per test, two fields
+("country", "ship"), the tests act on ``#ship``. An option click records ``"<field>:<option>"`` in
+``window.__picks``, so a test sees WHICH option, if any, was really chosen. ``recorded`` outcomes are
+replayed on a fresh page the way a generated test would: click the opener, insert the text when the
+tier typed, click the option locator.
+
+``quote`` and ``backslash``: bs's #43 / #60 quoting refuses a value Robot would change (both quote kinds,
+a backslash), so every locator candidate is skipped — the option is still clicked, by handle.
+"""
+
+from pathlib import Path
+
+import pytest
+from playwright.async_api import async_playwright
+
+from browser_service.agent.record_tier import record_choice
+from browser_service.locators.frame_locator import strip_frame
+
+pytestmark = pytest.mark.integration
+
+FIXTURES_DIR = Path(__file__).resolve().parents[1] / "test_locators" / "locator_fixtures"
+FRAME = 'iframe[id="app-frame"]'
+OPENER = "#ship"
+
+# (shape, value, outcome, expected pick — None = nothing picked, typed)
+SHAPES = [
+    pytest.param("exact", "Germany", "recorded", "ship:Germany", False, id="exact"),
+    pytest.param("near", "Germany", "recorded", "ship:Germany (DE)", False, id="near"),
+    pytest.param("twonear", "Germany", "no_match", None, False, id="twonear"),
+    pytest.param("case", "Germany", "recorded", "ship:GERMANY", False, id="case"),
+    pytest.param("partial", "Bet", "no_match", None, False, id="partial"),
+    pytest.param(
+        "quote", 'O\'Brien "Q"', "no_unique_locator", 'ship:O\'Brien "Q"', False, id="quote"
+    ),
+    pytest.param(
+        "backslash", "$5 \\ Plan", "no_unique_locator", "ship:$5 \\ Plan", False, id="backslash"
+    ),
+    pytest.param("disabled-attr", "Germany", "option_disabled", None, False, id="disabled-attr"),
+    pytest.param("disabled-class", "Germany", "option_disabled", None, False, id="disabled-class"),
+    pytest.param(
+        "disabled-inner-link", "Germany", "option_disabled", None, False, id="disabled-inner-link"
+    ),
+    pytest.param("exact", "Atlantis", "option_missing", None, False, id="missing"),
+    pytest.param("tipbox", "Germany", "nothing_opened", None, False, id="tipbox"),
+    pytest.param("search", "Germany", "recorded", "ship:Germany", True, id="search"),
+    pytest.param("delay-300", "Germany", "recorded", "ship:Germany", False, id="delay-300"),
+    pytest.param("delay-1200", "Germany", "recorded", "ship:Germany", False, id="delay-1200"),
+    pytest.param("delay-2500", "Germany", "recorded", "ship:Germany", False, id="delay-2500"),
+    pytest.param(
+        "unrelated-visible", "Germany", "recorded", "ship:Germany", False, id="unrelated-visible"
+    ),
+    pytest.param("two-same", "Germany", "recorded", "ship:Germany", False, id="two-same"),
+    pytest.param("sentence", "Germany", "recorded", "ship:Germany", False, id="sentence"),
+    pytest.param("highlight", "Germany", "no_match", None, False, id="highlight"),
+    pytest.param("aria-live", "Atlantis", "option_missing", None, False, id="aria-live"),
+    pytest.param("shadow", "Germany", "nothing_opened", None, False, id="shadow"),
+]
+RECORDED = [p for p in SHAPES if p.values[2] == "recorded"]
+
+
+def _url(name: str, shape: str) -> str:
+    return (FIXTURES_DIR / name).resolve().as_uri() + f"?shape={shape}"
+
+
+@pytest.fixture
+async def page():
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=True)
+        ctx = await browser.new_context(viewport={"width": 1280, "height": 900})
+        page_obj = await ctx.new_page()
+        try:
+            yield page_obj
+        finally:
+            await browser.close()
+
+
+async def _open(page, shape: str):
+    await page.goto(_url("record_tier_dropdowns.html", shape), wait_until="load")
+    await page.locator(OPENER).wait_for(state="attached")
+
+
+@pytest.mark.parametrize("shape, value, outcome, pick, typed", SHAPES)
+async def test_record_outcome(page, shape, value, outcome, pick, typed):
+    await _open(page, shape)
+
+    res = await record_choice(page, page, page.locator(OPENER), value, None, opener_selector=OPENER)
+
+    assert res.outcome == outcome, res
+    assert await page.evaluate("() => window.__picks") == ([pick] if pick else [])
+    assert res.clicked is True
+    assert res.option_typed is typed
+    assert (res.option_locator is not None) == (outcome == "recorded")
+    assert res.shown_before == "Choose" or shape == "search"
+    if shape not in ("tipbox", "shadow"):
+        # A refusal presses Escape; a pick closes the list; a no_match / fall-through leaves it.
+        if outcome in ("option_disabled", "option_missing", "recorded", "no_unique_locator"):
+            assert await page.evaluate("() => window.__listOpen()") is False
+
+
+@pytest.mark.parametrize("shape, value, outcome, pick, typed", RECORDED)
+async def test_recorded_locator_replays(page, shape, value, outcome, pick, typed):
+    await _open(page, shape)
+    res = await record_choice(page, page, page.locator(OPENER), value, None, opener_selector=OPENER)
+    assert res.outcome == "recorded", res
+
+    await _open(page, shape)  # a fresh document, as a generated test would run
+    await page.locator(OPENER).click()
+    if res.option_typed:
+        await page.keyboard.insert_text(value)
+    await page.locator(res.option_locator).click(timeout=5000)
+
+    assert await page.evaluate("() => window.__picks") == [pick]
+
+
+async def test_field_name_is_read_from_the_opener(page):
+    await _open(page, "exact")
+    res = await record_choice(page, page, page.locator(OPENER), "Germany", None)
+    assert res.field_name == "Shipping country"
+    # no opener_selector: the opener-scoped candidate is skipped, a recorded locator still exists
+    assert res.outcome == "recorded" and res.option_locator
+
+
+async def test_frame_copy_is_prefixed_and_replays(page):
+    await page.goto(_url("record_tier_dropdowns_frame.html", "exact"), wait_until="load")
+    root = page.frame_locator(FRAME)
+    await root.locator(OPENER).wait_for(state="attached")
+
+    res = await record_choice(page, root, root.locator(OPENER), "Germany", FRAME)
+
+    assert res.outcome == "recorded", res
+    assert res.option_locator.startswith(f"{FRAME} >>> "), res.option_locator
+    assert await root.locator(":root").evaluate("() => window.__picks") == ["ship:Germany"]
+    assert await page.evaluate("() => window.__picks") == []
+
+    await page.goto(_url("record_tier_dropdowns_frame.html", "exact"), wait_until="load")
+    await root.locator(OPENER).click()
+    await root.locator(strip_frame(res.option_locator, FRAME)).click(timeout=5000)
+    assert await root.locator(":root").evaluate("() => window.__picks") == ["ship:Germany"]
+
+
+async def test_unreachable_opener_is_frame_unreachable_and_never_clicks(page):
+    await _open(page, "exact")
+    res = await record_choice(page, page, page.locator("#nope", has_text="x"), "Germany", None)
+    assert res.outcome == "frame_unreachable"
+    assert res.clicked is False

@@ -1,0 +1,282 @@
+"""
+The dropdown RECORD tier: choose an option on a non-native element and prove a locator for it.
+
+For a choose step whose element is not a ``<select>``, the tier takes a MARK of the options and
+lists already visible, clicks the opener, then polls for a NEW visible option whose whole text is
+the value (an exact match, else exactly one whole-word near match such as "Germany (DE)"). When
+the opener is an editable input and nothing matched, it inserts the value as text and looks
+again. A list that opened but shows no match keeps being polled for up to 5 s in all (slow lists).
+A matched option that is disabled is refused, never clicked. Otherwise a locator for the option
+is built from a fixed candidate order; the first that counts exactly 1 and resolves to the
+option wins, the option is clicked through it, and it is returned for the generated test to
+replay (opener click, optional text, option click).
+
+Outcomes (``RecordResult.outcome``): recorded, no_unique_locator (the option was clicked by
+handle, no locator), option_missing (a list opened and nothing in it contains the value),
+option_disabled, nothing_opened (no list opened: the caller falls through), no_match (a list
+opened, it holds the value only as a fragment, as a longer word or in several options),
+click_failed, frame_unreachable (the first evaluate raised, nothing was clicked).
+option_missing and option_disabled press Escape before returning.
+
+Locator text goes through bs #43 / #60's ``quote_value``: a value Robot would change (a
+backslash, both quote kinds, two spaces) has no candidate and ends as no_unique_locator.
+
+The value is never logged (it may be a password the caller already screens out).
+
+Referenced by: agent/registration.py (the select branch)
+Depends on: locators/css_tokens.py, locators/frame_locator.py
+"""
+
+import asyncio
+import logging
+import time
+from dataclasses import dataclass
+
+from browser_service.locators.css_tokens import css_attr, css_class, quote_value, robot_safe
+from browser_service.locators.frame_locator import add_frame
+
+logger = logging.getLogger(__name__)
+
+WINDOW_S = 1.5  # first look, and the look after typing
+TOTAL_S = 5.0  # once a list opened, how long in all to wait for the option
+POLL_S = 0.1
+STABLE_POLLS = 3  # an open list that held still this long with one near match is accepted early
+CLICK_MS = 3000
+
+_JS = r"""
+const norm = s => (s || '').replace(/\s+/g, ' ').trim();
+const shown = e => { const r = e.getBoundingClientRect(); if (r.width < 2 || r.height < 2) return false;
+  return e.checkVisibility ? e.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}) : true; };
+const all = d => Array.from(d.querySelectorAll('body *')).filter(e => !['SCRIPT', 'STYLE', 'OPTION', 'SELECT'].includes(e.tagName));
+const deep = (els, p) => els.filter(e => p(e) && !Array.from(e.children).some(c => p(c)));
+const rx = v => new RegExp('(^|[^\\p{L}\\p{N}_])' + v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '($|[^\\p{L}\\p{N}_])', 'iu');
+const LISTSEL = "[role=option],[role=menuitem],[role=menuitemradio],[role=listbox],[role=menu],[aria-selected],.ts-dropdown-content *,.select2-results__options *,.dropdown-menu *";
+// whole OPTIONS only, never a fragment inside one (Tom Select wraps the typed text in <span class=highlight>)
+const OPTSEL = "[role=option],[role=menuitem],[role=menuitemradio],[aria-selected],li";
+const opt = e => e.closest(OPTSEL) || e;
+const uniq = a => Array.from(new Set(a));
+// screen-reader regions are never options (react-select announces "search term X" in an aria-live span)
+const LIVE = '[aria-live],[role=status],[role=alert],[role=log]';
+const live = e => !!e.closest(LIVE);
+const isOpt = e => e.matches(OPTSEL);
+// exact: whole OPTIONS first; only when none exists, a deepest exact element inside no option (role-less div lists)
+const exactOf = (d, v) => {
+  const raw = deep(all(d), e => norm(e.textContent) === v && shown(e) && !live(e));
+  const lvl = uniq(raw.map(opt)).filter(o => isOpt(o) && norm(o.textContent) === v);
+  return lvl.length ? lvl : raw.filter(e => opt(e) === e && !isOpt(e)); };
+const nearOf = (d, v) => { const r = rx(v);
+  return uniq(deep(all(d), e => r.test(norm(e.textContent)) && shown(e) && !live(e)).map(opt)).filter(o => isOpt(o) && r.test(norm(o.textContent))); };
+const listOf = d => Array.from(d.querySelectorAll(LISTSEL + ",li")).filter(e => shown(e) && !live(e));
+// a disabled option: attribute on it, an ancestor or a descendant, or a class token holding "disabled"
+const DIS = '[aria-disabled="true"],[disabled],[class*="disabled"]';
+const isDisabled = o => !!o.closest('[aria-disabled="true"],[disabled]') || o.matches('[class*="disabled"]') || !!o.querySelector(DIS);
+"""
+
+# The opener's text, its field name (aria-label, the text of aria-labelledby, else label[for]) and
+# the ids it points at with aria-controls / aria-owns.
+OPENER_JS = """e => {
+  const norm = s => (s || '').replace(/\\s+/g, ' ').trim();
+  const root = e.getRootNode();
+  let name = norm(e.getAttribute('aria-label'));
+  if (!name) {
+    const ids = (e.getAttribute('aria-labelledby') || '').split(/\\s+/).filter(Boolean);
+    name = norm(ids.map(i => { const n = root.getElementById ? root.getElementById(i) : null; return n ? n.textContent : ''; }).join(' '));
+  }
+  if (!name && e.id && root.querySelector) {
+    const l = root.querySelector('label[for="' + CSS.escape(e.id) + '"]');
+    if (l) name = norm(l.textContent);
+  }
+  const owned = [e.getAttribute('aria-controls'), e.getAttribute('aria-owns')];
+  const inner = e.querySelector('[aria-controls],[aria-owns]');
+  if (inner) owned.push(inner.getAttribute('aria-controls'), inner.getAttribute('aria-owns'));
+  return {shown: norm(e.innerText || e.value), name, owned: owned.filter(Boolean)};
+}"""
+
+MARK = (
+    "(r, v) => {"
+    + _JS
+    + """
+  const d = r.ownerDocument, W = d.defaultView;
+  W.__rr = {ex: new Set(exactOf(d, v)), near: new Set(nearOf(d, v)), list: new Set(listOf(d)),
+            seen: new Set(all(d).filter(shown)), hit: null, opened: false};
+}"""
+)
+
+FIND = (
+    "(r, v) => {"
+    + _JS
+    + """
+  const d = r.ownerDocument, W = d.defaultView, B = W.__rr;
+  const ex = exactOf(d, v).filter(e => !B.ex.has(e));
+  const near = nearOf(d, v).filter(e => !B.near.has(e));
+  B.opened = B.opened || listOf(d).some(e => !B.list.has(e));  // sticky: seen once after the click counts
+  const lv = v.toLowerCase();
+  const contains = all(d).some(e => !B.seen.has(e) && shown(e) && !live(e) && norm(e.textContent).toLowerCase().includes(lv));
+  B.hit = ex[0] || (near.length === 1 ? near[0] : null);
+  const h = B.hit, a = d.activeElement;
+  return {exact: ex.length, near: near.length, opened: B.opened, contains,
+          disabled: !!(h && isDisabled(h)),
+          editable: !!a && a.tagName === 'INPUT' && !a.readOnly && !a.disabled,
+          text: h ? norm(h.textContent) : null}; }"""
+)
+
+HIT = "(r) => r.ownerDocument.defaultView.__rr.hit"
+
+# Ancestor selectors of the option, nearest first: [role=…] and plain class tokens, never a css- hash class.
+CHAIN = r"""e => { const out = []; let n = e.parentElement;
+  for (let i = 0; n && n !== n.ownerDocument.body && i < 8; i++, n = n.parentElement) {
+    const role = n.getAttribute('role'); if (role) out.push(['role', role]);
+    for (const c of n.classList) if (/^[A-Za-z][\w-]*$/.test(c) && !/^css-/.test(c)) out.push(['class', c]);
+  } return out; }"""
+
+SAME_NODE = "(a, b) => a === b || a.contains(b) || b.contains(a)"
+
+
+@dataclass
+class RecordResult:
+    outcome: str  # recorded | no_unique_locator | option_missing | option_disabled | nothing_opened | no_match | click_failed | frame_unreachable
+    option_locator: str | None = (
+        None  # frame-prefixed when iframe_context is set; only for "recorded"
+    )
+    option_typed: bool = False
+    clicked: bool = False  # the opener was clicked
+    shown_before: str = ""  # the opener's normalised text / value before the click
+    field_name: str = ""  # the field's name read from the opener
+
+
+async def _poll(root, value: str, secs: float, exact_only: bool = False) -> dict:
+    """FIND every 100 ms until a match, an early accept, or ``secs`` have passed."""
+    start = time.monotonic()
+    last, stable = None, 0
+    while True:
+        st = await root.locator(":root").evaluate(FIND, value)
+        sig = (st["exact"], st["near"], st["opened"], st["text"])
+        stable = stable + 1 if sig == last else 0
+        last = sig
+        if st["exact"] or (not exact_only and st["near"] == 1):
+            return st
+        if st["opened"] and st["near"] == 1 and stable >= STABLE_POLLS:
+            return st
+        if time.monotonic() - start >= secs:
+            return st
+        await asyncio.sleep(POLL_S)
+
+
+async def _escape(page) -> None:
+    try:
+        await page.keyboard.press("Escape")
+        await asyncio.sleep(0.1)
+    except Exception:
+        logger.debug("record tier: Escape failed", exc_info=True)
+
+
+async def _option_locator(
+    root, handle, opener_selector: str | None, info: dict, text: str
+) -> str | None:
+    """The first candidate that counts exactly 1 and resolves to the option, else None."""
+    t = quote_value(text, collapse=True)
+    if not t:
+        return None
+    cands = [f"role=option[name={t}]", f"role=menuitem[name={t}]"]
+    if opener_selector:
+        cands.append(f"{opener_selector} >> text={t}")
+    field = quote_value(info.get("name", ""), collapse=True)
+    if field:
+        cands.append(f"role=listbox[name={field}] >> role=option[name={t}]")
+    for owned in info.get("owned", []):
+        if sel := css_attr("id", owned):
+            cands.append(f"{sel} >> text={t}")
+    try:
+        chain = await handle.evaluate(CHAIN)
+    except Exception:
+        chain = []
+    for kind, token in chain:
+        if sel := (css_attr("role", token) if kind == "role" else css_class(token)):
+            cands.append(f"{sel}:visible >> text={t}")
+    seen: set[str] = set()
+    for cand in cands:
+        if cand in seen or not robot_safe(cand):
+            continue
+        seen.add(cand)
+        try:
+            loc = root.locator(cand)
+            if await loc.count() == 1 and await loc.evaluate(SAME_NODE, handle):
+                return cand
+        except Exception:
+            continue
+    return None
+
+
+async def record_choice(
+    active_page,
+    root,
+    loc,
+    value: str,
+    iframe_context: str | None,
+    opener_selector: str | None = None,
+) -> RecordResult:
+    """Click the opener ``loc``, find the option for ``value`` that appeared, and click it.
+
+    ``root`` is the page or ``page.frame_locator(iframe_context)``; ``opener_selector`` is the
+    opener's in-frame selector string (its option-scoped candidate is skipped without it).
+    """
+    try:
+        info = await loc.evaluate(OPENER_JS, timeout=CLICK_MS)
+        await root.locator(":root").evaluate(MARK, value, timeout=CLICK_MS)
+    except Exception:
+        logger.debug("record tier: frame_unreachable", exc_info=True)
+        return RecordResult("frame_unreachable")
+    res = RecordResult(
+        "click_failed", shown_before=info.get("shown", ""), field_name=info.get("name", "")
+    )
+    handle = None
+    try:
+        await loc.click(timeout=CLICK_MS)
+        res.clicked = True
+        start = time.monotonic()
+        st = await _poll(root, value, WINDOW_S, exact_only=True)
+        if not st["exact"] and st["near"] != 1 and st["editable"]:
+            await active_page.keyboard.insert_text(value)
+            res.option_typed = True
+            st = await _poll(root, value, WINDOW_S, exact_only=True)
+        opened = (
+            st["opened"] or res.option_typed
+        )  # typing the value and finding nothing is evidence too
+        if not (st["exact"] or st["near"] == 1) and opened:
+            st = await _poll(root, value, max(0.0, TOTAL_S - (time.monotonic() - start)))
+        if not (st["exact"] or st["near"] == 1):
+            if not opened:
+                res.outcome = "nothing_opened"
+            elif st["contains"]:
+                res.outcome = "no_match"
+            else:
+                res.outcome = "option_missing"
+                await _escape(active_page)
+            return res
+        if st["disabled"]:
+            res.outcome = "option_disabled"
+            await _escape(active_page)
+            return res
+        hit = await root.locator(":root").evaluate_handle(HIT)
+        handle = hit.as_element()
+        if handle is None:
+            res.outcome = "no_match"
+            return res
+        cand = await _option_locator(root, handle, opener_selector, info, st["text"])
+        if cand is None:
+            await handle.click(timeout=CLICK_MS)
+            res.outcome = "no_unique_locator"
+            return res
+        await root.locator(cand).click(timeout=CLICK_MS)
+        res.option_locator = add_frame(cand, iframe_context)
+        res.outcome = "recorded"
+        return res
+    except Exception:
+        # The opener click itself, or a click on the option, failed: no locator, the caller's own path.
+        logger.debug("record tier: click_failed", exc_info=True)
+        res.outcome = "click_failed"
+        res.option_locator = None
+        return res
+    finally:
+        if handle is not None:
+            await handle.dispose()

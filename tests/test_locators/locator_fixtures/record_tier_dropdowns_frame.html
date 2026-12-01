@@ -1,0 +1,17 @@
+<!doctype html>
+<!-- Host page for record_tier_dropdowns.html: the same ?shape=<key> is handed to the iframe.
+     The host keeps its own window.__picks, which must stay empty. -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>record tier dropdowns, in a frame</title>
+<script>window.__picks = [];</script>
+</head>
+<body>
+<h1>host</h1>
+<iframe id="app-frame" style="width:700px;height:600px"></iframe>
+<script>
+document.getElementById('app-frame').src = 'record_tier_dropdowns.html' + location.search;
+</script>
+</body>
+</html>

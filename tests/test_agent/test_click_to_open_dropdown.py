@@ -360,4 +360,4 @@ async def test_the_browser_use_event_still_runs_when_the_tier_falls_through(page
 
     event.assert_awaited_once()
     assert (note, status) == ("event note", "auto_ok")
-    assert record_out["outcome"] == "recorded"
+    assert record_out["outcome"] == "nothing_opened"

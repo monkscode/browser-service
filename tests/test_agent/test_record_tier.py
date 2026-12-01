@@ -12,6 +12,7 @@ a backslash), so every locator candidate is skipped — the option is still clic
 """
 
 from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from playwright.async_api import async_playwright
@@ -47,6 +48,8 @@ SHAPES = [
     pytest.param("tipbox", "Germany", "nothing_opened", None, False, id="tipbox"),
     # the opener's parent holds a hidden container; the same-text list the click shows is elsewhere
     pytest.param("other-list", "Germany", "nothing_opened", None, False, id="other-list"),
+    # the click re-renders the scope parent: the search must not widen to the visible same-text list elsewhere
+    pytest.param("rerender", "Germany", "nothing_opened", None, False, id="rerender"),
     pytest.param("search", "Germany", "recorded", "ship:Germany", True, id="search"),
     pytest.param("delay-300", "Germany", "recorded", "ship:Germany", False, id="delay-300"),
     pytest.param("delay-1200", "Germany", "recorded", "ship:Germany", False, id="delay-1200"),
@@ -148,3 +151,29 @@ async def test_unreachable_opener_is_frame_unreachable_and_never_clicks(page):
     res = await record_choice(page, page, page.locator("#nope", has_text="x"), "Germany", None)
     assert res.outcome == "frame_unreachable"
     assert res.clicked is False
+
+
+async def test_field_name_skips_the_openers_own_id_in_aria_labelledby(page):
+    """The ARIA listbox-button pattern names the button by ``label self``: the shown value must not
+    become part of the field's name."""
+    await _open(page, "selflabel")
+    res = await record_choice(
+        page, page, page.locator(OPENER), "Germany", None, opener_selector=OPENER
+    )
+    assert res.field_name == "Shipping country"
+    assert res.outcome == "recorded", res
+
+
+async def test_logs_hold_the_exception_type_never_its_message(page, caplog):
+    """A Playwright error text can name the candidate locator, which holds the value."""
+    await _open(page, "exact")
+    loc = MagicMock(wraps=page.locator(OPENER))
+    loc.click = AsyncMock(
+        side_effect=RuntimeError('waiting for role=option[name="Germany-MARKER"]')
+    )
+
+    with caplog.at_level("DEBUG", logger="browser_service.agent.record_tier"):
+        res = await record_choice(page, page, loc, "Germany-MARKER", None, opener_selector=OPENER)
+
+    assert res.outcome == "click_failed"
+    assert "RuntimeError" in caplog.text and "MARKER" not in caplog.text

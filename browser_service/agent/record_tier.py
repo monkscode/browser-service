@@ -21,7 +21,9 @@ option_missing and option_disabled press Escape before returning.
 Locator text goes through bs #43 / #60's ``quote_value``: a value Robot would change (a
 backslash, both quote kinds, two spaces) has no candidate and ends as no_unique_locator.
 
-The value is never logged (it may be a password the caller already screens out).
+The value is never logged (it may be a password the caller already screens out), and neither is an
+exception message (a Playwright call log names the candidate locator, which holds the value): the
+debug lines carry the exception type only.
 
 Referenced by: agent/registration.py (the select branch)
 Depends on: locators/css_tokens.py, locators/frame_locator.py
@@ -86,7 +88,7 @@ OPENER_JS = """e => {
   const root = e.getRootNode();
   let name = norm(e.getAttribute('aria-label'));
   if (!name) {
-    const ids = (e.getAttribute('aria-labelledby') || '').split(/\\s+/).filter(Boolean);
+    const ids = (e.getAttribute('aria-labelledby') || '').split(/\\s+/).filter(i => i && i !== e.id);  // never the opener itself: its shown value is not its name
     name = norm(ids.map(i => { const n = root.getElementById ? root.getElementById(i) : null; return n ? n.textContent : ''; }).join(' '));
   }
   if (!name && e.id && root.querySelector) {
@@ -114,7 +116,9 @@ FIND = (
     + _JS
     + """
   const d = r.ownerDocument, W = d.defaultView, B = W.__rr;
-  const sc = B.scope && B.scope.isConnected ? B.scope : d;  // a re-rendered parent falls back to the document
+  // the opener's parent was replaced: nothing is known about the new one, never widen to the document
+  if (B.scope && !B.scope.isConnected) { B.hit = null; return {exact: 0, near: 0, opened: false, contains: false, disabled: false, editable: false, text: null}; }
+  const sc = B.scope || d;
   const ex = exactOf(sc, v).filter(e => !B.ex.has(e));
   const near = nearOf(sc, v).filter(e => !B.near.has(e));
   B.opened = B.opened || listOf(sc).some(e => !B.list.has(e));  // sticky: seen once after the click counts
@@ -174,8 +178,8 @@ async def _escape(page) -> None:
     try:
         await page.keyboard.press("Escape")
         await asyncio.sleep(0.1)
-    except Exception:
-        logger.debug("record tier: Escape failed", exc_info=True)
+    except Exception as e:
+        logger.debug("record tier: Escape failed (%s)", type(e).__name__)
 
 
 async def _option_locator(
@@ -235,8 +239,8 @@ async def record_choice(
         parent = loc.locator("..")
         scoped = await parent.locator(", ".join(OPTION_SELECTORS)).count() > 0
         await (parent if scoped else root.locator(":root")).evaluate(MARK, value, timeout=CLICK_MS)
-    except Exception:
-        logger.debug("record tier: frame_unreachable", exc_info=True)
+    except Exception as e:
+        logger.debug("record tier: frame_unreachable (%s)", type(e).__name__)
         return RecordResult("frame_unreachable")
     res = RecordResult(
         "click_failed", shown_before=info.get("shown", ""), field_name=info.get("name", "")
@@ -283,9 +287,9 @@ async def record_choice(
         res.option_locator = add_frame(cand, iframe_context)
         res.outcome = "recorded"
         return res
-    except Exception:
+    except Exception as e:
         # The opener click itself, or a click on the option, failed: no locator, the caller's own path.
-        logger.debug("record tier: click_failed", exc_info=True)
+        logger.debug("record tier: click_failed (%s)", type(e).__name__)
         res.outcome = "click_failed"
         res.option_locator = None
         return res

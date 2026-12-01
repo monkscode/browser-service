@@ -32,7 +32,7 @@ var CFG = {
   'quote': { opts: 'quote' }, 'backslash': { opts: 'backslash' },
   'disabled-attr': { dis: 'Germany' }, 'disabled-class': { kind: 'plain', dis: 'Germany' },
   'disabled-inner-link': { kind: 'link', dis: 'Germany' },
-  'tipbox': { kind: 'tipbox' }, 'search': { kind: 'search' }, 'shadow': { kind: 'shadow' }, 'other-list': { kind: 'other' },
+  'tipbox': { kind: 'tipbox' }, 'search': { kind: 'search' }, 'shadow': { kind: 'shadow' }, 'other-list': { kind: 'other' }, 'rerender': { kind: 'rerender' }, 'selflabel': { selfLabel: true },
   'delay-300': { delay: 300 }, 'delay-1200': { delay: 1200 }, 'delay-2500': { delay: 2500 },
   'highlight': { kind: 'ts', opts: 'twonear' }
 };
@@ -69,7 +69,7 @@ var build = {
   aria: function (f, k, l) {
     f.appendChild(el('span', { id: k + '-l' }, l));
     var c = el('div', { id: k, role: 'combobox', tabindex: '0', 'aria-haspopup': 'listbox', 'aria-expanded': 'false',
-      'aria-controls': k + '-list', 'aria-labelledby': k + '-l', 'class': 'box' }, 'Choose');
+      'aria-controls': k + '-list', 'aria-labelledby': k + '-l' + (C.selfLabel ? ' ' + k : ''), 'class': 'box' }, 'Choose');
     var list = el('div', { id: k + '-list', role: 'listbox', 'aria-label': l, hidden: '' });
     var live = SHAPE === 'aria-live' ? el('span', { 'aria-live': 'polite' }) : null;
     OPTS.forEach(function (o) {
@@ -160,6 +160,31 @@ var build = {
     f.appendChild(c); f.appendChild(el('div', { 'class': 'dropdown-menu', hidden: '' }));
     document.getElementById('main').appendChild(list);
     opens[k] = function () { return !list.hidden; }; closers.push(function () { list.hidden = true; });
+  },
+  // like "other", but the click REPLACES the opener's parent (a re-render); a visible same-text list sits earlier
+  // on the page (#recent): the lost scope must not widen the search to it
+  rerender: function (f, k, l) {
+    if (k !== 'ship') return;
+    var recent = el('ul', { id: 'recent' });
+    var r = el('li', {}, 'Germany');
+    r.addEventListener('click', function () { window.__picks.push('recent:Germany'); });
+    recent.appendChild(r); f.appendChild(recent);
+    var wrap = el('div', { id: 'wrap' });
+    wrap.appendChild(el('div', { id: k, 'class': 'box' }, 'Choose'));
+    wrap.appendChild(el('div', { 'class': 'dropdown-menu', hidden: '' }));
+    f.appendChild(wrap);
+    wrap.firstChild.addEventListener('click', function () {
+      var n = el('div', { id: 'wrap' });
+      n.appendChild(el('div', { id: k, 'class': 'box' }, 'Choose'));
+      var ul = el('ul', { 'class': 'dropdown-menu' });
+      ['India', 'Germany'].forEach(function (o) {
+        var li = el('li', {}, o);
+        li.addEventListener('click', function () { window.__picks.push(k + ':' + o); });
+        ul.appendChild(li);
+      });
+      n.appendChild(ul); wrap.replaceWith(n);
+    });
+    opens[k] = function () { return false; };
   },
   // a control whose click opens NO list: it shows an alert
   tipbox: function (f, k, l) {

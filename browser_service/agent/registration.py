@@ -711,7 +711,7 @@ _VISIBLE_CONTAINERS = ", ".join(f"{sel}:visible" for sel in OPTION_SELECTORS)
 # Record-tier outcomes that end the step: the option was clicked, or the list proves it is not there.
 _RECORD_DONE = {"recorded", "no_unique_locator"}
 _RECORD_REFUSED = {
-    "option_missing": "the option is not in the list the click opened",
+    "option_missing": "the option is not shown in the list the click opened",
     "option_disabled": "the option is disabled",
 }
 
@@ -732,13 +732,14 @@ async def _record_tier_step(
     tier's two counts, taken before the tier's click, when that click was made."""
     try:
         root, loc = _step_locator(active_page, locator_str, iframe_context)
+        tag = await loc.evaluate("e => e.tagName", timeout=2000)
+        if not isinstance(tag, str) or tag.upper() == "SELECT":
+            return None, None
+        # Tier 2's two counts, only for a non-native element: a native select makes today's calls
         counts = (
             await loc.locator("..").locator(_VISIBLE_CONTAINERS).count(),
             await root.locator(_VISIBLE_CONTAINERS).count(),
         )
-        tag = await loc.evaluate("e => e.tagName", timeout=2000)
-        if not isinstance(tag, str) or tag.upper() == "SELECT":
-            return None, None
     except Exception:
         return None, None
     res = await record_choice(
@@ -1255,14 +1256,18 @@ async def _do_interaction(
         value = secrets[secret]
         await _mark_secret_field(active_page, locator_str, iframe_context)
 
-    # A secret never enters the record tier: the option locator it builds would hold the secret.
+    # A secret never enters the record tier (its option locator would hold the secret); nor does an
+    # empty value (today's not_applicable runs) or a Tom Select (its JS tiers keep the step: an option
+    # missing from the native select may be loaded remotely). The tier compares the value trimmed and
+    # with its spaces collapsed, as Playwright's text engines do.
     pre_clicked = None
-    if action == "select" and not secret:
+    tier_value = " ".join(value.split())
+    if action == "select" and not secret and tier_value and dropdown_framework != "tom-select":
         done, pre_clicked = await _record_tier_step(
             active_page,
             locator_str,
             iframe_context,
-            value,
+            tier_value,
             element_id,
             performed_actions,
             record_out,

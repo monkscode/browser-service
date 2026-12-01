@@ -21,12 +21,16 @@ the host's own ``window.__picks`` must stay empty.
 """
 
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from playwright.async_api import async_playwright
 
-from browser_service.agent.registration import _do_interaction, _do_interaction_playwright
+from browser_service.agent.registration import (
+    _do_interaction,
+    _do_interaction_playwright,
+    _record_tier_step,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -196,7 +200,8 @@ RECORD_URL = "record_tier_dropdowns.html"
 
 
 async def _orchestrate(page, trigger: str, value: str, *, secrets=None, record_out=None, **kwargs):
-    await page.locator(trigger).wait_for(state="attached")
+    if kwargs.pop("wait", True):
+        await page.locator(trigger).wait_for(state="attached")
     performed: set = set()
     note, status, _action, sent = await _do_interaction(
         kwargs.pop("browser_session", None),
@@ -361,3 +366,92 @@ async def test_the_browser_use_event_still_runs_when_the_tier_falls_through(page
     event.assert_awaited_once()
     assert (note, status) == ("event note", "auto_ok")
     assert record_out["outcome"] == "nothing_opened"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Round 2 of the pair-1 review: the value, Tom Select, and the one-click rule on a toggling widget.
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+async def test_an_empty_value_never_runs_the_tier_and_keeps_todays_result(page, caplog):
+    await page.goto(_file_url(RECORD_URL, "near"), wait_until="load")
+
+    with caplog.at_level("INFO", logger=REGISTRATION):
+        note, status, performed, _ = await _orchestrate(page, "#ship", "")
+
+    assert (note, status, performed) == ("", "not_applicable", set())
+    assert await page.evaluate("() => window.__picks") == []
+    assert "record_tier=" not in caplog.text
+
+
+async def test_a_padded_value_is_matched_as_the_trimmed_text(page):
+    await page.goto(_file_url(RECORD_URL, "exact"), wait_until="load")
+    record_out: dict = {}
+
+    note, status, _, _ = await _orchestrate(page, "#ship", "Germany ", record_out=record_out)
+
+    assert status == "auto_ok" and record_out["outcome"] == "recorded", note
+    assert await page.evaluate("() => window.__picks") == ["ship:Germany"]
+
+
+TS_CONTROL = "id=pricelist_id-ts-control"
+TS_FLAGS = {"dropdown_framework": "tom-select", "select_id": "pricelist_id"}
+
+
+async def test_tom_select_keeps_its_js_tiers_and_never_runs_the_tier(page, caplog):
+    await page.goto((FIXTURES_DIR / "interaction_frame_inner.html").as_uri(), wait_until="load")
+
+    with caplog.at_level("INFO", logger=REGISTRATION):
+        note, status, performed, _ = await _orchestrate(
+            page, TS_CONTROL, "Gold", record_out={}, **TS_FLAGS
+        )
+
+    assert status == "auto_ok" and "Tom Select JS via select_id" in note, note
+    assert performed == {"elem_1"}
+    assert await page.locator("#pricelist_id").input_value() == "2"
+    assert await page.locator("#pricelist_id-ts-control").input_value() == ""  # nothing typed
+    assert "record_tier=" not in caplog.text
+
+
+async def test_tom_select_in_a_frame_keeps_its_js_tiers_and_never_runs_the_tier(page, caplog):
+    await page.goto((FIXTURES_DIR / "interaction_frame_outer.html").as_uri(), wait_until="load")
+    frame = page.frame_locator(FRAME)
+    await frame.locator("#pricelist_id").wait_for(state="attached")
+
+    with caplog.at_level("INFO", logger=REGISTRATION):
+        note, status, _, _ = await _orchestrate(
+            page, f"{FRAME} >>> {TS_CONTROL}", "Gold", iframe_context=FRAME, wait=False, **TS_FLAGS
+        )
+
+    assert status == "auto_ok", note
+    assert await frame.locator("#pricelist_id").input_value() == "2"
+    assert await frame.locator("#pricelist_id-ts-control").input_value() == ""
+    assert "record_tier=" not in caplog.text
+
+
+async def test_the_opener_is_clicked_once_on_a_widget_that_toggles(page):
+    """The record tier's own ``shadow`` widget toggles its list on every click, and the tier cannot
+    see into it: a second opener click (a fresh one in Tier 2) would close it again."""
+    await page.goto(_file_url(RECORD_URL, "shadow"), wait_until="load")
+    record_out: dict = {}
+
+    note, status, _, _ = await _orchestrate(page, "#ship", "Germany", record_out=record_out)
+
+    assert record_out["outcome"] == "nothing_opened"
+    assert status == "auto_ok" and "(click-to-open, exact," in note, note
+    assert await page.evaluate("() => window.__picks") == ["ship:Germany"]
+
+
+async def test_a_native_select_takes_no_container_counts():
+    """Read the tag first: a native select then makes exactly today's calls (no Tier 2 counts)."""
+    loc = MagicMock()
+    loc.evaluate = AsyncMock(return_value="SELECT")
+    page = MagicMock()
+    page.locator.return_value = loc
+
+    assert await _record_tier_step(page, "id=plan", None, "Pro", "elem_1", set(), None) == (
+        None,
+        None,
+    )
+    loc.locator.assert_not_called()
+    assert page.locator.call_count == 1

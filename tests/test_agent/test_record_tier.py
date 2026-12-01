@@ -45,6 +45,8 @@ SHAPES = [
     ),
     pytest.param("exact", "Atlantis", "option_missing", None, False, id="missing"),
     pytest.param("tipbox", "Germany", "nothing_opened", None, False, id="tipbox"),
+    # the opener's parent holds a hidden container; the same-text list the click shows is elsewhere
+    pytest.param("other-list", "Germany", "nothing_opened", None, False, id="other-list"),
     pytest.param("search", "Germany", "recorded", "ship:Germany", True, id="search"),
     pytest.param("delay-300", "Germany", "recorded", "ship:Germany", False, id="delay-300"),
     pytest.param("delay-1200", "Germany", "recorded", "ship:Germany", False, id="delay-1200"),

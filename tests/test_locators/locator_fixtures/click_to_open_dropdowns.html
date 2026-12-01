@@ -142,7 +142,7 @@ var SHAPES = {
 };
 
 // ?shape=shadow: one dropdown ("ship": France / Germany) inside an OPEN shadow root, in a wrapper div so the
-// trigger has a parent. The record tier's document scans do not see in; the click-to-open tier does.
+// trigger has a parent; its parent holds the menu, so the record tier scopes into the shadow root.
 function shadowShip() {
   var host = document.createElement('div');
   host.attachShadow({mode: 'open'}).innerHTML = "<div id='ship-box'><div id='ship' tabindex='0' " +

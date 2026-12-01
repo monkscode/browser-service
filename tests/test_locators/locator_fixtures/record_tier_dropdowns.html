@@ -32,7 +32,7 @@ var CFG = {
   'quote': { opts: 'quote' }, 'backslash': { opts: 'backslash' },
   'disabled-attr': { dis: 'Germany' }, 'disabled-class': { kind: 'plain', dis: 'Germany' },
   'disabled-inner-link': { kind: 'link', dis: 'Germany' },
-  'tipbox': { kind: 'tipbox' }, 'search': { kind: 'search' }, 'shadow': { kind: 'shadow' },
+  'tipbox': { kind: 'tipbox' }, 'search': { kind: 'search' }, 'shadow': { kind: 'shadow' }, 'other-list': { kind: 'other' },
   'delay-300': { delay: 300 }, 'delay-1200': { delay: 1200 }, 'delay-2500': { delay: 2500 },
   'highlight': { kind: 'ts', opts: 'twonear' }
 };
@@ -144,6 +144,22 @@ var build = {
     c.addEventListener('click', function () { dd.style.display = dd.style.display === 'none' ? 'block' : 'none'; });
     f.appendChild(c); f.appendChild(dd);
     opens[k] = function () { return dd.style.display !== 'none'; }; closers.push(function () { dd.style.display = 'none'; });
+  },
+  // the opener's parent holds a HIDDEN .dropdown-menu (never opened); its click shows a same-text listbox at the end
+  // of <main>, outside that parent: not this opener's own list (bs #40's scope rule)
+  other: function (f, k, l) {
+    f.appendChild(el('span', {}, l));
+    var c = el('div', { id: k, 'class': 'box' }, 'Choose');
+    var list = el('ul', { role: 'listbox', 'aria-label': 'Other', hidden: '' });
+    OPTS.forEach(function (o) {
+      var li = el('li', { role: 'option' }, o);
+      li.addEventListener('click', function () { choose(k, c, o, function () { list.hidden = true; }); });
+      list.appendChild(li);
+    });
+    c.addEventListener('click', function () { list.hidden = false; });
+    f.appendChild(c); f.appendChild(el('div', { 'class': 'dropdown-menu', hidden: '' }));
+    document.getElementById('main').appendChild(list);
+    opens[k] = function () { return !list.hidden; }; closers.push(function () { list.hidden = true; });
   },
   // a control whose click opens NO list: it shows an alert
   tipbox: function (f, k, l) {

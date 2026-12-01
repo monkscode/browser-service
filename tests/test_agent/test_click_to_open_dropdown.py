@@ -191,12 +191,6 @@ async def test_in_frame_select_acts_on_the_dropdown_the_click_opened(
 # The orchestrator: the record tier runs first and its click is the click-to-open tier's.
 # ─────────────────────────────────────────────────────────────────────────────
 
-# The one page where the record tier answers differently from the click-to-open tier: the click
-# opens an UNRELATED list (not the control's own) that holds the exact value. The click-to-open
-# tier waits for a container beside the control and fails honestly; the record tier takes the new
-# visible option the click made appear, so the pick lands in that other list. Pinned, not endorsed.
-RECORD_TIER_DIFFERS = {"opens-other-near": "stock:Large"}
-
 REGISTRATION = "browser_service.agent.registration"
 RECORD_URL = "record_tier_dropdowns.html"
 
@@ -224,13 +218,11 @@ async def test_orchestrator_select_picks_what_the_click_to_open_tier_picks(
     page, shape, trigger, value, flags, expected
 ):
     """Same pages, through ``_do_interaction``: the record tier may take a step the click-to-open
-    tier took, never a step it did not (the honest failures stay failures) — except the one
-    difference in RECORD_TIER_DIFFERS."""
+    tier took, never a step it did not (the honest failures stay failures)."""
     await page.goto(_file_url("click_to_open_dropdowns.html", shape), wait_until="load")
 
     note, status, performed, _ = await _orchestrate(page, trigger, value, **flags)
 
-    expected = RECORD_TIER_DIFFERS.get(shape, expected)
     picks = await page.locator(":root").evaluate("() => window.__picks")
     assert picks == ([expected] if expected else []), note
     assert status == ("auto_ok" if expected else "auto_failed"), note
@@ -250,7 +242,12 @@ async def test_a_partial_value_falls_through_with_the_record_click_shared(page):
     assert record_out["outcome"] == "no_match"
 
 
-async def test_a_shadow_widget_falls_through_and_is_picked_by_the_click_to_open_tier(page, caplog):
+async def test_a_shadow_widget_whose_parent_holds_its_menu_is_scoped_into_the_shadow_root(
+    page, caplog
+):
+    """The opener's parent (inside the shadow root) holds the menu: the scope is that parent, so the
+    tier sees into the shadow root and records the pick (the record tier's own `shadow` shape, whose
+    opener sits directly under the root, still falls through)."""
     await page.goto(_file_url("click_to_open_dropdowns.html", "shadow"), wait_until="load")
     record_out: dict = {}
 
@@ -258,9 +255,9 @@ async def test_a_shadow_widget_falls_through_and_is_picked_by_the_click_to_open_
         note, status, _, _ = await _orchestrate(page, "#ship", "Germany", record_out=record_out)
 
     assert await page.locator(":root").evaluate("() => window.__picks") == ["ship:Germany"], note
-    assert status == "auto_ok" and "(click-to-open, exact," in note, note
-    assert record_out["outcome"] == "nothing_opened"
-    assert "record_tier=nothing_opened element=elem_1" in caplog.text
+    assert status == "auto_ok" and "(record tier, recorded)" in note, note
+    assert record_out["outcome"] == "recorded"
+    assert "record_tier=recorded element=elem_1" in caplog.text
 
 
 async def test_a_recorded_step_is_performed_and_reported_in_record_out(page, caplog):
@@ -363,4 +360,4 @@ async def test_the_browser_use_event_still_runs_when_the_tier_falls_through(page
 
     event.assert_awaited_once()
     assert (note, status) == ("event note", "auto_ok")
-    assert record_out["outcome"] == "nothing_opened"
+    assert record_out["outcome"] == "recorded"

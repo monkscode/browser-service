@@ -40,6 +40,13 @@ logger = logging.getLogger(__name__)
 WINDOW_S = 1.5  # first look, and the look after typing
 TOTAL_S = 5.0  # once a list opened, how long in all to wait for the option
 POLL_S = 0.1
+# The containers the click-to-open tier (registration.py) also looks for an option in (bs #40).
+OPTION_SELECTORS = [
+    ".ts-dropdown-content",
+    "[role='listbox']",
+    ".select2-results__options",
+    ".dropdown-menu",
+]
 STABLE_POLLS = 3  # an open list that held still this long with one near match is accepted early
 CLICK_MS = 3000
 
@@ -47,7 +54,7 @@ _JS = r"""
 const norm = s => (s || '').replace(/\s+/g, ' ').trim();
 const shown = e => { const r = e.getBoundingClientRect(); if (r.width < 2 || r.height < 2) return false;
   return e.checkVisibility ? e.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}) : true; };
-const all = d => Array.from(d.querySelectorAll('body *')).filter(e => !['SCRIPT', 'STYLE', 'OPTION', 'SELECT'].includes(e.tagName));
+const all = d => Array.from(d.querySelectorAll(d.nodeType === 9 ? 'body *' : '*')).filter(e => !['SCRIPT', 'STYLE', 'OPTION', 'SELECT'].includes(e.tagName));
 const deep = (els, p) => els.filter(e => p(e) && !Array.from(e.children).some(c => p(c)));
 const rx = v => new RegExp('(^|[^\\p{L}\\p{N}_])' + v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '($|[^\\p{L}\\p{N}_])', 'iu');
 const LISTSEL = "[role=option],[role=menuitem],[role=menuitemradio],[role=listbox],[role=menu],[aria-selected],.ts-dropdown-content *,.select2-results__options *,.dropdown-menu *";
@@ -96,9 +103,9 @@ MARK = (
     "(r, v) => {"
     + _JS
     + """
-  const d = r.ownerDocument, W = d.defaultView;
-  W.__rr = {ex: new Set(exactOf(d, v)), near: new Set(nearOf(d, v)), list: new Set(listOf(d)),
-            seen: new Set(all(d).filter(shown)), hit: null, opened: false};
+  const d = r.ownerDocument, W = d.defaultView, sc = r === d.documentElement ? d : r;  // sc: the scope, the document or the opener's parent
+  W.__rr = {ex: new Set(exactOf(sc, v)), near: new Set(nearOf(sc, v)), list: new Set(listOf(sc)),
+            seen: new Set(all(sc).filter(shown)), scope: sc === d ? null : sc, hit: null, opened: false};
 }"""
 )
 
@@ -107,11 +114,12 @@ FIND = (
     + _JS
     + """
   const d = r.ownerDocument, W = d.defaultView, B = W.__rr;
-  const ex = exactOf(d, v).filter(e => !B.ex.has(e));
-  const near = nearOf(d, v).filter(e => !B.near.has(e));
-  B.opened = B.opened || listOf(d).some(e => !B.list.has(e));  // sticky: seen once after the click counts
+  const sc = B.scope && B.scope.isConnected ? B.scope : d;  // a re-rendered parent falls back to the document
+  const ex = exactOf(sc, v).filter(e => !B.ex.has(e));
+  const near = nearOf(sc, v).filter(e => !B.near.has(e));
+  B.opened = B.opened || listOf(sc).some(e => !B.list.has(e));  // sticky: seen once after the click counts
   const lv = v.toLowerCase();
-  const contains = all(d).some(e => !B.seen.has(e) && shown(e) && !live(e) && norm(e.textContent).toLowerCase().includes(lv));
+  const contains = all(sc).some(e => !B.seen.has(e) && shown(e) && !live(e) && norm(e.textContent).toLowerCase().includes(lv));
   B.hit = ex[0] || (near.length === 1 ? near[0] : null);
   const h = B.hit, a = d.activeElement;
   return {exact: ex.length, near: near.length, opened: B.opened, contains,
@@ -222,7 +230,11 @@ async def record_choice(
     """
     try:
         info = await loc.evaluate(OPENER_JS, timeout=CLICK_MS)
-        await root.locator(":root").evaluate(MARK, value, timeout=CLICK_MS)
+        # bs #40's scope rule, shared with the click-to-open tier: when the opener's parent holds an
+        # option container the option must come from inside that parent, else from anywhere (a portal).
+        parent = loc.locator("..")
+        scoped = await parent.locator(", ".join(OPTION_SELECTORS)).count() > 0
+        await (parent if scoped else root.locator(":root")).evaluate(MARK, value, timeout=CLICK_MS)
     except Exception:
         logger.debug("record tier: frame_unreachable", exc_info=True)
         return RecordResult("frame_unreachable")

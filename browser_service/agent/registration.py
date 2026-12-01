@@ -36,7 +36,7 @@ import logging
 import re
 from typing import Optional
 
-from browser_service.agent.record_tier import record_choice
+from browser_service.agent.record_tier import OPTION_SELECTORS, record_choice
 from browser_service.locators.action_fit import IDENTITY_ACTIONS, PERFORMED_ACTIONS, READ_ACTIONS
 from browser_service.locators.css_tokens import css_attr
 from browser_service.locators.frame_locator import strip_frame
@@ -705,14 +705,8 @@ async def _event_result_stands(
     return False
 
 
-# The click-to-open tier's option containers; only a visible one can hold the option the click opened (#40).
-_OPTION_SELECTORS = [
-    ".ts-dropdown-content",
-    "[role='listbox']",
-    ".select2-results__options",
-    ".dropdown-menu",
-]
-_VISIBLE_CONTAINERS = ", ".join(f"{sel}:visible" for sel in _OPTION_SELECTORS)
+# Only a visible container can hold the option the click opened (#40); the list is the record tier's.
+_VISIBLE_CONTAINERS = ", ".join(f"{sel}:visible" for sel in OPTION_SELECTORS)
 
 # Record-tier outcomes that end the step: the option was clicked, or the list proves it is not there.
 _RECORD_DONE = {"recorded", "no_unique_locator"}
@@ -1056,7 +1050,7 @@ async def _do_interaction_playwright(
 
             # Tier 2: click-to-open — last resort for Tom Select, primary UI path for all others
             # (Select2, ARIA listbox, Bootstrap select, any custom dropdown).
-            option_selectors = _OPTION_SELECTORS
+            option_selectors = OPTION_SELECTORS
             visible_containers = _VISIBLE_CONTAINERS
             parent = loc.locator("..")
             dropdown_opened = False

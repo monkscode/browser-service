@@ -63,6 +63,9 @@ SHAPES = [
     pytest.param("suggest", "Atlantis", "nothing_opened", None, False, id="suggest-absent"),
     # ... but an option it lists and disables is still refused
     pytest.param("suggest-dis", "Paris", "option_disabled", None, False, id="suggest-disabled"),
+    # a READ-ONLY input opener cannot be filled, so today's path fails there too: its full list stays refusal evidence
+    pytest.param("readonly", "Atlantis", "option_missing", None, False, id="readonly-missing"),
+    pytest.param("readonly", "Germany", "recorded", "ship:Germany", False, id="readonly-recorded"),
     pytest.param("delay-300", "Germany", "recorded", "ship:Germany", False, id="delay-300"),
     pytest.param("delay-1200", "Germany", "recorded", "ship:Germany", False, id="delay-1200"),
     pytest.param("delay-2500", "Germany", "recorded", "ship:Germany", False, id="delay-2500"),
@@ -116,6 +119,7 @@ async def test_record_outcome(page, shape, value, outcome, pick, typed):
         "plaininput",
         "suggest",
         "suggest-dis",
+        "readonly",
     )
     if shape not in ("tipbox", "shadow"):
         # A refusal presses Escape; a pick closes the list; a no_match / fall-through leaves it.

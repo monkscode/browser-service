@@ -32,7 +32,7 @@ var CFG = {
   'quote': { opts: 'quote' }, 'backslash': { opts: 'backslash' },
   'disabled-attr': { dis: 'Germany' }, 'disabled-class': { kind: 'plain', dis: 'Germany' },
   'disabled-inner-link': { kind: 'link', dis: 'Germany' },
-  'tipbox': { kind: 'tipbox' }, 'search': { kind: 'search' }, 'datalist': { kind: 'datalist' }, 'plaininput': { kind: 'plaininput' }, 'suggest': { kind: 'suggest' }, 'suggest-dis': { kind: 'suggest', dis: 'Paris', focus: ['Paris', 'Rome'] }, 'shadow': { kind: 'shadow' }, 'other-list': { kind: 'other' }, 'rerender': { kind: 'rerender' }, 'late-rerender': { kind: 'late' }, 'selflabel': { selfLabel: true }, 'replace': { replace: true },
+  'tipbox': { kind: 'tipbox' }, 'search': { kind: 'search' }, 'datalist': { kind: 'datalist' }, 'plaininput': { kind: 'plaininput' }, 'suggest': { kind: 'suggest' }, 'readonly': { kind: 'readonly' }, 'suggest-dis': { kind: 'suggest', dis: 'Paris', focus: ['Paris', 'Rome'] }, 'shadow': { kind: 'shadow' }, 'other-list': { kind: 'other' }, 'rerender': { kind: 'rerender' }, 'late-rerender': { kind: 'late' }, 'selflabel': { selfLabel: true }, 'replace': { replace: true },
   'delay-300': { delay: 300 }, 'delay-1200': { delay: 1200 }, 'delay-2500': { delay: 2500 },
   'highlight': { kind: 'ts', opts: 'twonear' }
 };
@@ -279,6 +279,20 @@ var build = {
       var q = inp.value.trim().toLowerCase();
       render(FULL.filter(function (o) { return q && o.toLowerCase().indexOf(q) >= 0; }));
     });
+    f.appendChild(inp); f.appendChild(ul);
+    opens[k] = function () { return !ul.hidden; }; closers.push(function () { ul.hidden = true; });
+  },
+  // an Element UI / AntD-style select: a READ-ONLY input opener (it cannot be filled) whose click lists every option
+  readonly: function (f, k, l) {
+    f.appendChild(el('label', { 'for': k }, l));
+    var inp = el('input', { id: k, readonly: '', style: 'width:220px' });
+    var ul = el('ul', { id: k + '-list', role: 'listbox', hidden: '' });
+    OPTS.forEach(function (o) {
+      var li = el('li', { role: 'option', 'class': 'opt' }, o);
+      li.addEventListener('click', function () { window.__picks.push(k + ':' + o); inp.value = o; ul.hidden = true; });
+      ul.appendChild(li);
+    });
+    inp.addEventListener('click', function () { ul.hidden = !ul.hidden; });
     f.appendChild(inp); f.appendChild(ul);
     opens[k] = function () { return !ul.hidden; }; closers.push(function () { ul.hidden = true; });
   },

@@ -25,10 +25,10 @@ The value is never logged (it may be a password the caller already screens out),
 exception message (a Playwright call log names the candidate locator, which holds the value): the
 debug lines carry the exception type only.
 
-``apply_record_result`` puts what the tier recorded on the element's result: ``option_locator`` and
-``option_typed`` (recorded), ``read_locator`` (a locator for a LATER read of the field that does not
-hold the opener's pre-pick text), or a final NOT FOUND (``found`` False, ``record_tier``, ``error``)
-for ``option_missing`` / ``option_disabled``.
+``apply_record_result`` puts what the tier recorded on the element's result: ``option_locator``, ``option_typed``
+and ``read_locator`` (recorded; a locator for a LATER read of the field, proved on the page after the
+pick, "" when none is), or a final NOT FOUND (``found`` False, ``record_tier``, ``error``) for
+``option_missing`` / ``option_disabled``.
 
 Referenced by: agent/registration.py (the select branch)
 Depends on: locators/css_tokens.py, locators/frame_locator.py, locators/stability.py
@@ -347,18 +347,21 @@ def holds_old_text(locator: str, shown: str) -> bool:
 
 
 async def _read_locator(result: dict, record_out: dict, root, opener_loc) -> str:
-    """A locator for a later read of the field that does not hold ``shown_before`` ('' if none is proven).
+    """A locator for a later read of the field, proved on the page as it is after the pick ('' if none is).
 
-    Candidates in order: the result's ``all_locators``, the field's combobox name, the opener's id when
-    it is stable (#58). The first that does not contain the old text, counts exactly 1 and resolves to
-    the opener's node wins. The node is the one the tier clicked (``record_out["opener_handle"]``): the
-    old locator may no longer resolve once the widget shows the pick."""
+    Candidates in order: ``best_locator``, the rest of ``all_locators``, the field's combobox name, the
+    opener's id when it is stable (#58). The node is the one the tier clicked
+    (``record_out["opener_handle"]``). While it is still connected the first candidate that counts
+    exactly 1 and resolves to it wins (a locator holding the old text no longer resolves). When the pick
+    replaced the node, the first that counts exactly 1 and holds no old text wins (``holds_old_text``:
+    an old-text candidate that still counts 1 matches something else)."""
     ctx = result.get("iframe_context")
-    shown = record_out["shown_before"]
+    shown = record_out.get("shown_before", "")
     cands = [
-        strip_frame(e["locator"], ctx)
-        for e in result.get("all_locators") or []
-        if isinstance(e, dict) and isinstance(e.get("locator"), str)
+        strip_frame(loc, ctx)
+        for loc in [result.get("best_locator")]
+        + [e.get("locator") for e in result.get("all_locators") or [] if isinstance(e, dict)]
+        if isinstance(loc, str)
     ]
     handle = record_out.get("opener_handle")
     try:
@@ -368,15 +371,16 @@ async def _read_locator(result: dict, record_out: dict, root, opener_loc) -> str
         opener_id = await handle.get_attribute("id")
         if opener_id and score_stability("id", opener_id) == STABLE:
             cands.append(css_attr("id", opener_id))
+        connected = await handle.evaluate("e => e.isConnected")
     except Exception as e:
         logger.debug("record tier: read locator (%s)", type(e).__name__)
         return ""
     for cand in dict.fromkeys(cands):
-        if not cand or holds_old_text(cand, shown) or not robot_safe(cand):
+        if not cand or not robot_safe(cand) or (not connected and holds_old_text(cand, shown)):
             continue
         try:
             loc = root.locator(cand)
-            if await loc.count() == 1 and await loc.evaluate(SAME_NODE, handle):
+            if await loc.count() == 1 and (not connected or await loc.evaluate(SAME_NODE, handle)):
                 return add_frame(cand, ctx)
         except Exception:
             continue
@@ -398,10 +402,9 @@ async def apply_record_result(result: dict, record_out: dict, root, opener_loc) 
         elif outcome == "recorded":
             result["option_locator"] = record_out["option_locator"]
             result["option_typed"] = bool(record_out.get("option_typed"))
-            if holds_old_text(result.get("best_locator") or "", record_out.get("shown_before", "")):
-                result["read_locator"] = await _read_locator(
-                    result, {**record_out, "opener_handle": handle}, root, opener_loc
-                )
+            result["read_locator"] = await _read_locator(
+                result, {**record_out, "opener_handle": handle}, root, opener_loc
+            )
     finally:
         if handle is not None:
             try:

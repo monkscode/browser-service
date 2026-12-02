@@ -90,14 +90,6 @@ def commit_reranked_winner(
     """
     winner = scored_locators[0]
     if winner["locator"] != result.get("best_locator"):
-        # A recorded dropdown without a read_locator: its best holds no old text (else one was derived), so a
-        # later read of the field takes it, never the swapped-in winner (which may hold the pre-pick text).
-        if (
-            result.get("option_locator")
-            and "read_locator" not in result
-            and result.get("best_locator")
-        ):
-            result["read_locator"] = result["best_locator"]
         result.pop("changed_by_action", None)
         if action is None or action in READ_ACTIONS:
             result["came_back"] = True

@@ -32,7 +32,7 @@ var CFG = {
   'quote': { opts: 'quote' }, 'backslash': { opts: 'backslash' },
   'disabled-attr': { dis: 'Germany' }, 'disabled-class': { kind: 'plain', dis: 'Germany' },
   'disabled-inner-link': { kind: 'link', dis: 'Germany' },
-  'tipbox': { kind: 'tipbox' }, 'search': { kind: 'search' }, 'shadow': { kind: 'shadow' }, 'other-list': { kind: 'other' }, 'rerender': { kind: 'rerender' }, 'late-rerender': { kind: 'late' }, 'selflabel': { selfLabel: true },
+  'tipbox': { kind: 'tipbox' }, 'search': { kind: 'search' }, 'shadow': { kind: 'shadow' }, 'other-list': { kind: 'other' }, 'rerender': { kind: 'rerender' }, 'late-rerender': { kind: 'late' }, 'selflabel': { selfLabel: true }, 'replace': { replace: true },
   'delay-300': { delay: 300 }, 'delay-1200': { delay: 1200 }, 'delay-2500': { delay: 2500 },
   'highlight': { kind: 'ts', opts: 'twonear' }
 };
@@ -50,7 +50,10 @@ function el(tag, attrs, text) {
 }
 function choose(field, opener, text, closeFn) {
   window.__picks.push(field + ':' + text);
-  opener.textContent = text;
+  if (C.replace && field === 'ship') {  // the pick swaps the opener node; the old text stays in a hidden span
+    var n = opener.cloneNode(false); n.textContent = text; opener.replaceWith(n);
+    n.parentNode.appendChild(el('span', { id: 'ship-old', hidden: '' }, 'Choose'));
+  } else opener.textContent = text;
   closeFn();
 }
 window.__listOpen = function () { return !!opens.ship && opens.ship(); };

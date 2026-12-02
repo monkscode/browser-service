@@ -76,7 +76,7 @@ async def test_recorded_fields(page):
 
     assert result["option_locator"] == record_out["option_locator"]
     assert result["option_typed"] is False
-    assert "read_locator" not in result  # best_locator holds no old text
+    assert result["read_locator"] == OPENER  # proved on the page after the pick
     assert result["found"] is True and "record_tier" not in result
 
 
@@ -250,34 +250,76 @@ def test_holds_old_text(locator, shown, expected):
     assert holds_old_text(locator, shown) is expected
 
 
-async def test_a_truncated_text_opener_gets_a_read_locator(page):
+async def test_a_text_free_best_that_still_lands_is_the_read_locator(page):
     record_out: dict = {}
     await _pick(page, "exact", "Germany", record_out)
-    result = _result('text="Choos"', ['text="Choos"', '[id="ship"]'])
+    result = _result(OPENER, [OPENER])
 
     await apply_record_result(result, record_out, page, page.locator(OPENER))
 
-    assert result["read_locator"] == '[id="ship"]'
+    assert result["read_locator"] == OPENER
 
 
-async def test_a_has_text_fragment_of_a_longer_text_gets_a_read_locator(page):
+async def test_the_short_shown_value_in_an_id_is_no_trigger_and_no_obstacle(page):
+    """shown "1" and `[id="qty-1"]`: the old string test refused every candidate here."""
     record_out: dict = {}
     await _pick(page, "exact", "Germany", record_out)
-    record_out["shown_before"] = "Choose ▾"
-    result = _result('#ship:has-text("Choose")', ['#ship:has-text("Choose")', '[id="ship"]'])
-
-    await apply_record_result(result, record_out, page, page.locator(OPENER))
-
-    assert result["read_locator"] == '[id="ship"]'
-
-
-async def test_a_short_shown_value_in_an_attribute_does_not_trigger(page):
-    record_out: dict = {}
-    await _pick(page, "exact", "Germany", record_out)
+    await page.evaluate("() => { document.getElementById('ship').id = 'qty-1'; }")
     record_out["shown_before"] = "1"
     result = _result('[id="qty-1"]', ['[id="qty-1"]'])
 
+    await apply_record_result(result, record_out, page, page.locator('[id="qty-1"]'))
+
+    assert result["read_locator"] == '[id="qty-1"]'
+    assert result["option_locator"]
+
+
+async def test_a_best_named_by_the_old_shown_value_is_never_the_read_locator(page):
+    """The "Age Ten" shape: the box's accessible name is label + shown value, so the best
+    `role=combobox[name="Shipping country Choose"]` stops resolving after the pick."""
+    record_out: dict = {}
+    await _pick(page, "selflabel", "Germany", record_out)
+    old = 'role=combobox[name="Shipping country Choose"]'
+    assert await page.locator(old).count() == 0
+    result = _result(old, [old, '[id="ship"]'])
+
     await apply_record_result(result, record_out, page, page.locator(OPENER))
 
-    assert "read_locator" not in result
-    assert result["option_locator"]
+    assert result["read_locator"] == '[id="ship"]'
+
+
+async def test_an_opener_the_pick_replaces_accepts_a_text_free_id_on_the_new_node(page):
+    record_out: dict = {}
+    await _pick(page, "replace", "Germany", record_out)
+    assert await page.evaluate("() => !!document.getElementById('ship').isConnected") is True
+    assert await record_out["opener_handle"].evaluate("e => e.isConnected") is False
+    result = _result('[id="ship"]', ['[id="ship"]'])
+
+    await apply_record_result(result, record_out, page, page.locator(OPENER))
+
+    assert result["read_locator"] == '[id="ship"]'
+
+
+async def test_an_opener_the_pick_replaces_rejects_a_candidate_that_still_holds_the_old_text(page):
+    record_out: dict = {}
+    await _pick(page, "replace", "Germany", record_out)
+    old = '#ship-old:has-text("Choose")'  # the old text kept in a hidden element: counts 1
+    assert await page.locator(old).count() == 1
+    result = _result(old, [old, '[id="ship"]'])
+
+    await apply_record_result(result, record_out, page, page.locator(OPENER))
+
+    assert result["read_locator"] == '[id="ship"]'
+
+
+async def test_an_opener_the_pick_replaces_with_only_an_old_text_candidate_proves_nothing(page):
+    record_out: dict = {}
+    await _pick(page, "replace", "Germany", record_out)
+    record_out["field_name"] = ""
+    old = '#ship-old:has-text("Choose")'
+    result = _result(old, [old])
+
+    with patch("browser_service.agent.record_tier.score_stability", return_value="volatile"):
+        await apply_record_result(result, record_out, page, page.locator(OPENER))
+
+    assert result["read_locator"] == ""

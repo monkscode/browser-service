@@ -9,8 +9,9 @@ aria-controls or aria-owns; never one with a ``list`` attribute) and nothing mat
 again. A list that opened but shows no match keeps being polled for up to 5 s in all (slow lists).
 A matched option that is disabled is refused, never clicked. Otherwise a locator for the option
 is built from a fixed candidate order; the first that counts exactly 1 and resolves to the
-option wins, the option is clicked through it, and it is returned for the generated test to
-replay (opener click, optional text, option click).
+option wins and is returned for the generated test to replay (opener click, then, when the tier
+typed, select-all and insert the text, then the option click). The option itself is clicked through
+the handle that was proved, not through that locator.
 
 Outcomes (``RecordResult.outcome``): recorded, no_unique_locator (the option was clicked by
 handle, no locator), option_missing (a list opened, nothing in it contains the value, and neither route the step keeps once the tier

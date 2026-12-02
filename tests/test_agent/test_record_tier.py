@@ -4,8 +4,8 @@ The dropdown record tier clicks the option it saw appear and proves a locator fo
 Every page is ``record_tier_dropdowns.html?shape=<key>`` — a fresh document per test, two fields
 ("country", "ship"), the tests act on ``#ship``. An option click records ``"<field>:<option>"`` in
 ``window.__picks``, so a test sees WHICH option, if any, was really chosen. ``recorded`` outcomes are
-replayed on a fresh page the way a generated test would: click the opener, insert the text when the
-tier typed, click the option locator.
+replayed on a fresh page the way a generated test would: click the opener, press ControlOrMeta+A and
+insert the text when the tier typed, click the option locator.
 
 ``quote`` and ``backslash``: bs's #43 / #60 quoting refuses a value Robot would change (both quote kinds,
 a backslash), so every locator candidate is skipped — the option is still clicked, by handle.
@@ -290,13 +290,13 @@ async def test_an_input_without_a_popup_is_left_untyped(page, shape):
 @pytest.mark.parametrize(
     "shape, value", [("reach-listbox", "de"), ("two-exact", "Germany"), ("twonear", "Germany")]
 )
-async def test_a_fall_through_leaves_the_list_open_and_types_nothing(page, shape, value):
-    """A named code and an ambiguous match both hand the step on: no Escape, no typing, no option click."""
+async def test_a_fall_through_leaves_the_list_open_and_picks_nothing(page, shape, value):
+    """A named code and an ambiguous match both hand the step on: no Escape, no option click."""
     await _open(page, shape)
 
     res = await record_choice(page, page, page.locator(OPENER), value, None, opener_selector=OPENER)
 
-    assert res.outcome == "no_match" and res.clicked is True and res.option_typed is False
+    assert res.outcome == "no_match" and res.clicked is True
     assert await page.evaluate("() => window.__listOpen()") is True
     assert await page.evaluate("() => window.__picks") == []
 

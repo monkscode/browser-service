@@ -1227,8 +1227,8 @@ async def _do_interaction(
 
     A select step on a non-native element runs the record tier first (before browser-use's
     select event, which would pick some custom widgets by JS and skip it); ``record_out``, when
-    given, is filled with its ``outcome``, ``option_locator``, ``option_typed``, ``shown_before``
-    and ``field_name``. A step it does not end goes on below, sharing its opener click.
+    given, is filled with its ``outcome``, ``option_locator``, ``option_typed``, ``shown_before``,
+    ``field_name`` and ``own_counts``. A step it does not end goes on below, sharing its opener click.
     A step the tier refused (option absent or disabled) joins ``refused_actions`` and stays final:
     a later call clicks nothing, so a retry never reaches the event path and picks at discovery."""
     if element_id in performed_actions or element_id in (refused_actions or ()):

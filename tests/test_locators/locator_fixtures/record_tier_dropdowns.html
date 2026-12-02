@@ -3,7 +3,8 @@
      and its option set, so each test loads a fresh document. Two fields, "country" and "ship"
      (Shipping country); the tests act on #ship. An option click pushes "<field>:<option>" onto
      window.__picks and closes the list; window.__listOpen() says whether #ship's list is showing.
-     Hand-written widgets only: aria combobox, plain ul, link menu, Tom Select-like, type-to-search, shadow root. -->
+     Hand-written widgets only: aria combobox, plain ul, link menu, Tom Select-like, type-to-search, shadow root,
+     reach (an opener holding hidden children, or inside a label), relabel (rows re-labelled by the click). -->
 <html>
 <head>
 <meta charset="utf-8">
@@ -29,7 +30,7 @@ var SETS = {
   shy: ['India', 'Ger' + String.fromCharCode(173) + 'many', 'Brazil'],
   zwsp: ['India', 'Ger' + String.fromCharCode(8203) + 'many', 'Brazil']
 };
-// the codes some widgets keep on an option (data-value / value) while it shows the name
+// the codes some widgets keep on an option while it shows the name (only data-value is used: shape code-data)
 var CODES = { India: 'in', Canada: 'ca', Germany: 'de', Brazil: 'br' };
 // shape -> {kind, opts, delay, dis}
 var CFG = {

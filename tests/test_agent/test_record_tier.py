@@ -77,17 +77,33 @@ SHAPES = [
     pytest.param("highlight", "Germany", "no_match", None, False, id="highlight"),
     pytest.param("aria-live", "Atlantis", "option_missing", None, False, id="aria-live"),
     pytest.param("shadow", "Germany", "nothing_opened", None, False, id="shadow"),
-    # an option that shows "Germany" and keeps the code "de" (data-value / value, any case): the value names
-    # it for browser-use's own select, so the tier falls through instead of refusing
-    pytest.param("code-data", "de", "no_match", None, False, id="code-data"),
-    pytest.param("code-data", " DE ", "no_match", None, False, id="code-data-case-trim"),
-    pytest.param("code-value", "de", "no_match", None, False, id="code-value"),
-    pytest.param("code-hidden-option", "de", "no_match", None, False, id="code-hidden-option"),
-    # ... a value no code names is still refused, and a typed value copied into an input's value attribute is no code
-    pytest.param("code-data", "Atlantis", "option_missing", None, False, id="code-data-missing"),
-    pytest.param("search-attr", "Atlantis", "option_missing", None, True, id="search-attr-missing"),
+    # today's own code routes decide, read-only: browser-use's select matches an option's text or data-value inside
+    # the opener (a role=listbox / combobox, a class dropdown, a native select up to 4 levels down), even a hidden one;
+    # Playwright's select_option retargets to a label's control. A value they find is no refusal: no_match
+    pytest.param("reach-listbox", "de", "no_match", None, False, id="reach-listbox-code"),
+    pytest.param("reach-combobox", "de", "no_match", None, False, id="reach-combobox-code"),
+    pytest.param("reach-dropdown", "de", "no_match", None, False, id="reach-dropdown-code"),
+    pytest.param("reach-select", "de", "no_match", None, False, id="reach-select-code"),
+    pytest.param("reach-hidden-text", "Atlantis", "no_match", None, False, id="reach-hidden-text"),
+    pytest.param("reach-label", "de", "no_match", None, False, id="reach-label-select"),
+    # ... the same openers still refuse a value none of those routes holds
+    pytest.param(
+        "reach-listbox", "Atlantis", "option_missing", None, False, id="reach-listbox-missing"
+    ),
+    pytest.param(
+        "reach-select", "Atlantis", "option_missing", None, False, id="reach-select-missing"
+    ),
+    pytest.param(
+        "reach-label", "Atlantis", "option_missing", None, False, id="reach-label-missing"
+    ),
+    # a data-value code on an option of a list OUTSIDE the opener is in no route's reach: refused
+    pytest.param("code-data", "de", "option_missing", None, False, id="code-outside-reach"),
+    # react-select: the wrapper around the typed input echoes the text as data-value; that is no option
+    pytest.param("rs-wrapper", "Atlantis", "option_missing", None, True, id="rs-wrapper-missing"),
     # two new exact options: ambiguous, nothing is clicked
     pytest.param("two-exact", "Germany", "no_match", None, False, id="two-exact"),
+    # rows visible before the click, re-labelled by it so two read "Germany": ambiguous, never a refusal
+    pytest.param("relabel", "Germany", "no_match", None, False, id="relabelled-rows"),
 ]
 RECORDED = [p for p in SHAPES if p.values[2] == "recorded"]
 
@@ -126,7 +142,7 @@ async def test_record_outcome(page, shape, value, outcome, pick, typed):
     assert (res.option_locator is not None) == (outcome == "recorded")
     assert res.shown_before == "Choose" or shape in (
         "search",
-        "search-attr",
+        "rs-wrapper",
         "datalist",
         "plaininput",
         "suggest",
@@ -223,7 +239,7 @@ async def test_an_input_without_a_popup_is_left_untyped(page, shape):
 
 
 @pytest.mark.parametrize(
-    "shape, value", [("code-data", "de"), ("two-exact", "Germany"), ("twonear", "Germany")]
+    "shape, value", [("reach-listbox", "de"), ("two-exact", "Germany"), ("twonear", "Germany")]
 )
 async def test_a_fall_through_leaves_the_list_open_and_types_nothing(page, shape, value):
     """A named code and an ambiguous match both hand the step on: no Escape, no typing, no option click."""

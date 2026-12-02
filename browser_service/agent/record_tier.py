@@ -13,15 +13,16 @@ option wins, the option is clicked through it, and it is returned for the genera
 replay (opener click, optional text, option click).
 
 Outcomes (``RecordResult.outcome``): recorded, no_unique_locator (the option was clicked by
-handle, no locator), option_missing (a list opened and nothing in it contains the value),
+handle, no locator), option_missing (a list opened, nothing in it contains the value, and neither route the step keeps once the tier
+steps aside finds it on the opener: browser-use's select match, Playwright's select_option),
 option_disabled, nothing_opened (no list opened, or a text input opener that can be typed into, whose own
 click-opened list is all there is to go on: only a value typed into a popup input proves an option missing
 there; a read-only or disabled input is no such opener; the caller falls through), no_match (a list
-opened, it holds the value only as a fragment, as a longer word or in several options),
+opened, it holds the value only as a fragment, as a longer word or in several options, or one of today's two
+routes finds it),
 click_failed, frame_unreachable (the first evaluate raised, nothing was clicked).
-A value that is no option's text but is the ``data-value`` / ``value`` code of an option in the scope is
-never refused (browser-use's select matches it too): no_match. Two or more new exact matches are
-ambiguous: no_match, nothing clicked. The option is clicked through the handle that was proved.
+Two or more new exact matches are ambiguous: no_match, nothing clicked. The option is clicked through the
+handle that was proved.
 option_missing and option_disabled press Escape before returning.
 
 Locator text goes through bs #43 / #60's ``quote_value``: a value Robot would change (a
@@ -130,7 +131,7 @@ FIND = (
     + """
   const d = r.ownerDocument, W = d.defaultView, B = W.__rr;
   // the opener's parent was replaced: nothing is known about the new one, never widen to the document
-  if (B.scope && !B.scope.isConnected) { B.hit = null; return {exact: 0, near: 0, opened: false, contains: false, code: false, disabled: false, editable: false, text: null, lost: true}; }
+  if (B.scope && !B.scope.isConnected) { B.hit = null; return {exact: 0, near: 0, opened: false, contains: false, disabled: false, editable: false, text: null, lost: true}; }
   const sc = B.scope || d;
   // typed into only when the input declares a popup and has no native list: a plain field or a datalist input is left alone
   const popupInput = a => !a.hasAttribute('list') && (a.getAttribute('role') === 'combobox' || a.hasAttribute('aria-autocomplete')
@@ -141,14 +142,10 @@ FIND = (
   B.opened = B.opened || listOf(sc).some(e => !B.list.has(e));  // sticky: seen once after the click counts
   const lv = v.toLowerCase();
   const contains = all(sc).some(e => !B.seen.has(e) && shown(e) && !live(e) && norm(e.textContent).toLowerCase().includes(lv));
-  // the value as a code some option keeps (data-value / value): browser-use's own select matches it, so it is no refusal.
-  // Never an input's value attribute: React copies a typed value there.
-  const code = Array.from(sc.querySelectorAll('[data-value],[value]')).some(e => !['INPUT', 'TEXTAREA'].includes(e.tagName)
-    && [e.getAttribute('data-value'), e.getAttribute('value')].some(c => c !== null && c.trim().toLowerCase() === lv.trim()));
   // two or more new exact options are ambiguous: no hit, never the first of them
   B.hit = ex.length === 1 ? ex[0] : (!ex.length && near.length === 1 ? near[0] : null);
   const h = B.hit, a = d.activeElement;
-  return {exact: ex.length, near: near.length, opened: B.opened, contains, code,
+  return {exact: ex.length, near: near.length, opened: B.opened, contains,
           disabled: !!(h && isDisabled(h)),
           editable: !!a && a.tagName === 'INPUT' && !a.readOnly && !a.disabled && popupInput(a),
           text: h ? norm(h.textContent) : null}; }"""
@@ -204,6 +201,50 @@ async def _poll(root, value: str, secs: float, exact_only: bool = False) -> dict
         if time.monotonic() - start >= secs:
             return st
         await asyncio.sleep(POLL_S)
+
+
+# A READ-ONLY port of the two routes the step has left once the tier steps aside: browser-use 0.13.7's select match
+# (``on_SelectDropdownOptionEvent``: a native select's option text / value, a menu / listbox / combobox's
+# menuitem / option text or data-value, a ``dropdown`` / ``ui`` element's item / option / [data-value]; a dropdown
+# opener answers for itself, else its children are searched 4 levels deep; visibility is ignored) and Playwright's
+# ``select_option`` on the opener retargeted to its button / label control (a native select's option value, label or
+# whitespace-normalised label). True when either holds the value.
+TODAY_ROUTES = r"""(e, v) => {
+  const t = v.toLowerCase();
+  const norm = s => (s || '').replace(/\s+/g, ' ').trim();
+  const hasItem = items => Array.from(items).some(i => i.textContent
+    && (i.textContent.trim().toLowerCase() === t || (i.getAttribute('data-value') || '').toLowerCase() === t));
+  const attempt = el => {  // null: not a dropdown
+    if (el.tagName.toLowerCase() === 'select')
+      return Array.from(el.options).some(o => o.text.trim().toLowerCase() === t || o.value.toLowerCase() === t);
+    const role = el.getAttribute('role');
+    if (role === 'menu' || role === 'listbox' || role === 'combobox')
+      return hasItem(el.querySelectorAll('[role="menuitem"], [role="option"]'));
+    if (el.classList.contains('dropdown') || el.classList.contains('ui'))
+      return hasItem(el.querySelectorAll('.item, .option, [data-value]'));
+    return null;
+  };
+  const inChildren = (el, depth) => depth < 4 && Array.from(el.children).some(c => attempt(c) === true || inChildren(c, depth + 1));
+  const own = attempt(e);
+  if (own !== null ? own : inChildren(e, 0)) return true;
+  let el = e;
+  if (!el.matches('input, textarea, select') && !el.isContentEditable)
+    el = el.closest('button, [role=button], [role=checkbox], [role=radio]') || el;
+  if (!el.matches('a, input, textarea, button, select, [role=link], [role=button], [role=checkbox], [role=radio]') && !el.isContentEditable) {
+    const label = el.closest('label');
+    if (label && label.control) el = label.control;
+  }
+  return el.tagName === 'SELECT' && Array.from(el.options).some(o => o.value === v || o.label === v || norm(o.label) === norm(v));
+}"""
+
+
+async def _today_finds(loc, value: str) -> bool:
+    """True when today's code routes hold ``value`` on the opener; also when they cannot be read (no proof to refuse on)."""
+    try:
+        return bool(await loc.evaluate(TODAY_ROUTES, value, timeout=CLICK_MS))
+    except Exception as e:
+        logger.debug("record tier: today's routes (%s)", type(e).__name__)
+        return True
 
 
 def _own_candidates(field_name: str, opener_id: str | None) -> list[str]:
@@ -321,13 +362,14 @@ async def record_choice(
                 "lost"
             ):  # a lost scope never refuses: the caller's own path decides
                 res.outcome = "nothing_opened"
-            elif st["contains"]:
+            elif st["contains"] or st["exact"] or st["near"]:
+                # an option-level match exists (several of them are ambiguous, re-labelled rows included)
                 res.outcome = "no_match"
             elif info.get("textInput") and not res.option_typed:
                 # a text input's own list may show only some options: only a typed value is proof
                 res.outcome = "nothing_opened"
-            elif st["code"]:
-                # the value is a code an option keeps (data-value / value): browser-use's select matches it, so no refusal
+            elif await _today_finds(loc, value):
+                # a route the caller's own path still has finds it: no proof that path fails
                 res.outcome = "no_match"
             else:
                 res.outcome = "option_missing"

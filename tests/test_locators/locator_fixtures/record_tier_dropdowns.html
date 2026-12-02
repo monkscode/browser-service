@@ -38,8 +38,19 @@ var CFG = {
   'tipbox': { kind: 'tipbox' }, 'search': { kind: 'search' }, 'datalist': { kind: 'datalist' }, 'plaininput': { kind: 'plaininput' }, 'suggest': { kind: 'suggest' }, 'readonly': { kind: 'readonly' }, 'suggest-dis': { kind: 'suggest', dis: 'Paris', focus: ['Paris', 'Rome'] }, 'shadow': { kind: 'shadow' }, 'other-list': { kind: 'other' }, 'rerender': { kind: 'rerender' }, 'late-rerender': { kind: 'late' }, 'selflabel': { selfLabel: true }, 'replace': { replace: true },
   'replace-dup': { replace: true, sameName: true },
   'two-exact': { opts: 'twoexact' },
-  'code-data': { codes: 'data-value' }, 'code-value': { codes: 'value' },
-  'code-hidden-option': { hiddenSelect: true }, 'search-attr': { kind: 'search', copyAttr: true },
+  // a data-value code on an option of a list OUTSIDE the opener: out of every route today's path has
+  'code-data': { codes: 'data-value' },
+  // the opener itself holds (hidden) what browser-use's select / Playwright's select_option can match
+  'reach-listbox': { kind: 'reach', openerRole: 'listbox', inner: '<div role="option" data-value="de" hidden>Deutschland</div>' },
+  'reach-combobox': { kind: 'reach', openerRole: 'combobox', inner: '<div role="option" data-value="de" hidden>Deutschland</div>' },
+  'reach-dropdown': { kind: 'reach', openerClass: 'dropdown', inner: '<span data-value="de" hidden>Deutschland</span>' },
+  'reach-select': { kind: 'reach', inner: '<div><div><select hidden><option value="de">Deutschland</option></select></div></div>' },
+  'reach-hidden-text': { kind: 'reach', openerRole: 'listbox', inner: '<div role="option" hidden>Atlantis</div>' },
+  'reach-label': { kind: 'reach', inLabel: '<select hidden><option value="de">Deutschland</option></select>' },
+  // react-select: the wrapper around the typed input echoes the typed text as data-value; the list shows other options
+  'rs-wrapper': { kind: 'search', wrapAttr: true },
+  // rows visible BEFORE the click are re-labelled by it: two now read "Germany" exactly
+  'relabel': { kind: 'relabel' },
   'delay-300': { delay: 300 }, 'delay-1200': { delay: 1200 }, 'delay-2500': { delay: 2500 },
   'highlight': { kind: 'ts', opts: 'twonear' }
 };
@@ -99,10 +110,39 @@ var build = {
     }
     c.addEventListener('click', function () { show(list.hidden); });
     f.appendChild(c); f.appendChild(list); if (live) f.appendChild(live);
-    if (C.hiddenSelect) {  // a hidden native select behind the widget, holding the code
-      var hs = el('select', { hidden: '' }); hs.appendChild(el('option', { value: 'de' }, 'Deutschland')); f.appendChild(hs);
-    }
     opens[k] = function () { return !list.hidden; }; closers.push(function () { show(false); });
+  },
+  // the opener holds hidden children (C.inner) the click never shows; its click lists OPTS in a sibling listbox.
+  // C.inLabel: the opener sits in a <label> whose control is the hidden native select C.inLabel
+  reach: function (f, k, l) {
+    f.appendChild(el('span', { id: k + '-l' }, l));
+    var c = el('div', { id: k, 'class': 'box' + (C.openerClass ? ' ' + C.openerClass : ''), tabindex: '0' }, 'Choose');
+    if (C.openerRole) c.setAttribute('role', C.openerRole);
+    if (C.inner) c.insertAdjacentHTML('beforeend', C.inner);
+    var list = el('div', { id: k + '-list', role: 'listbox', 'aria-label': l, hidden: '' });
+    OPTS.forEach(function (o) {
+      var d = el('div', { role: 'option', 'class': 'opt' }, o);
+      d.addEventListener('click', function () { choose(k, c, o, function () { list.hidden = true; }); });
+      list.appendChild(d);
+    });
+    c.addEventListener('click', function () { list.hidden = !list.hidden; });
+    if (C.inLabel) { var lb = el('label'); lb.appendChild(c); lb.insertAdjacentHTML('beforeend', C.inLabel); f.appendChild(lb); }
+    else f.appendChild(c);
+    f.appendChild(list);
+    opens[k] = function () { return !list.hidden; }; closers.push(function () { list.hidden = true; });
+  },
+  // rows visible before the click; the click re-labels them (two read "Germany") and adds a new row
+  relabel: function (f, k, l) {
+    f.appendChild(el('span', {}, l));
+    var c = el('div', { id: k, 'class': 'box' }, 'Choose');
+    var ul = el('ul', { role: 'listbox', 'aria-label': l });
+    ['India', 'Canada', 'Brazil'].forEach(function (o) { ul.appendChild(el('li', { role: 'option' }, o)); });
+    c.addEventListener('click', function () {
+      ul.children[0].textContent = 'Germany'; ul.children[1].textContent = 'Germany';
+      ul.appendChild(el('li', { role: 'option' }, 'Select a country'));
+    });
+    f.appendChild(c); f.appendChild(ul);
+    opens[k] = function () { return false; };
   },
   plain: function (f, k, l) {
     f.appendChild(el('span', {}, l));
@@ -244,15 +284,16 @@ var build = {
     inp.addEventListener('focus', hint); inp.addEventListener('click', hint);
     inp.addEventListener('input', function () {
       var q = inp.value.trim().toLowerCase();
-      if (C.copyAttr) inp.setAttribute('value', inp.value);  // what React does with a controlled input
-      var hits = OPTS.filter(function (o) { return q && o.toLowerCase().indexOf(q) >= 0; });
+      if (C.wrapAttr) inp.parentNode.setAttribute('data-value', inp.value);
+      var hits = OPTS.filter(function (o) { return C.wrapAttr || (q && o.toLowerCase().indexOf(q) >= 0); });
       render(hits.length ? hits.map(function (o) {
         var li = el('li', { role: 'option', 'class': 'opt' }, o);
         li.addEventListener('click', function () { window.__picks.push(k + ':' + o); inp.value = o; ul.hidden = true; });
         return li;
       }) : [el('li', {}, 'No results')]);
     });
-    f.appendChild(inp); f.appendChild(ul);
+    if (C.wrapAttr) { var w = el('div', {}); w.appendChild(inp); f.appendChild(w); } else f.appendChild(inp);
+    f.appendChild(ul);
     opens[k] = function () { return !ul.hidden; }; closers.push(function () { ul.hidden = true; });
   },
   // an input that declares no popup: a native <datalist> (no DOM list) and a plain text field

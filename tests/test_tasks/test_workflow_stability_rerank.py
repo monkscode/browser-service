@@ -308,3 +308,36 @@ def test_same_locator_adds_nothing_whatever_the_action(action, caplog):
         commit_reranked_winner(result, scored, action)
     assert "came_back" not in result
     assert _came_back_lines(caplog) == []
+
+
+# A recorded dropdown result without a read_locator was not proven to hold old text: a re-rank swap
+# hands the read step the pre-swap best (record tier, fix round 1).
+
+
+def test_swap_on_a_recorded_result_keeps_the_old_best_as_the_read_locator():
+    result = {"best_locator": '[id="ship"]', "option_locator": 'role=option[name="Germany"]'}
+    commit_reranked_winner(result, [{"locator": 'text="Choose"', "stability": "stable"}])
+    assert result["read_locator"] == '[id="ship"]'
+
+
+def test_swap_keeps_an_existing_read_locator_even_an_empty_one():
+    for existing in ('[id="own"]', ""):
+        result = {
+            "best_locator": "id=a",
+            "option_locator": 'role=option[name="Germany"]',
+            "read_locator": existing,
+        }
+        commit_reranked_winner(result, [{"locator": "id=b", "stability": "stable"}])
+        assert result["read_locator"] == existing
+
+
+def test_swap_on_a_result_without_option_locator_adds_no_read_locator():
+    result = {"best_locator": "id=a"}
+    commit_reranked_winner(result, [{"locator": "id=b", "stability": "stable"}])
+    assert "read_locator" not in result
+
+
+def test_no_swap_adds_no_read_locator():
+    result = {"best_locator": "id=a", "option_locator": 'role=option[name="Germany"]'}
+    commit_reranked_winner(result, [{"locator": "id=a", "stability": "stable"}])
+    assert "read_locator" not in result

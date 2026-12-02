@@ -12,7 +12,7 @@ from unittest.mock import patch
 import pytest
 from playwright.async_api import async_playwright
 
-from browser_service.agent.record_tier import apply_record_result
+from browser_service.agent.record_tier import apply_record_result, holds_old_text
 from browser_service.agent.registration import _do_interaction
 
 pytestmark = pytest.mark.integration
@@ -224,3 +224,60 @@ async def test_refused_element_not_retried(page):
     assert out[1] == "not_applicable"
     assert await page.evaluate("() => window.__picks") == picks_before == []
     assert await page.evaluate("() => window.__listOpen()") is False  # the opener was not clicked
+
+
+@pytest.mark.parametrize(
+    "locator, shown, expected",
+    [
+        ('text="Polygon"', "Polygon", True),
+        ("text=Polygon >> #x", "Polygon", True),
+        ("text='Polygon'", "Polygon ▾", True),
+        ('text="Please select a coun"', "Please select a country", True),  # bs's 20-char text=
+        ('#x:has-text("Polygon")', "Polygon ▾", True),
+        ('#x:text("polygon")', "Polygon", True),  # case-folded
+        ('#x:text-is("Poly  gon")', "Poly gon", True),  # whitespace-collapsed
+        ('text="Choose" >> #ship', "Choose", True),
+        ('[id="qty-1"]', "1", False),  # an attribute value is never text
+        ('[data-text="Polygon"]', "Polygon", False),
+        ('role=combobox[name="Polygon"]', "Polygon", False),
+        ('text="Other"', "Polygon", False),
+        ('text="Polygon"', "", False),
+        ('text=""', "Polygon", False),
+        ("#plain", "Polygon", False),
+    ],
+)
+def test_holds_old_text(locator, shown, expected):
+    assert holds_old_text(locator, shown) is expected
+
+
+async def test_a_truncated_text_opener_gets_a_read_locator(page):
+    record_out: dict = {}
+    await _pick(page, "exact", "Germany", record_out)
+    result = _result('text="Choos"', ['text="Choos"', '[id="ship"]'])
+
+    await apply_record_result(result, record_out, page, page.locator(OPENER))
+
+    assert result["read_locator"] == '[id="ship"]'
+
+
+async def test_a_has_text_fragment_of_a_longer_text_gets_a_read_locator(page):
+    record_out: dict = {}
+    await _pick(page, "exact", "Germany", record_out)
+    record_out["shown_before"] = "Choose ▾"
+    result = _result('#ship:has-text("Choose")', ['#ship:has-text("Choose")', '[id="ship"]'])
+
+    await apply_record_result(result, record_out, page, page.locator(OPENER))
+
+    assert result["read_locator"] == '[id="ship"]'
+
+
+async def test_a_short_shown_value_in_an_attribute_does_not_trigger(page):
+    record_out: dict = {}
+    await _pick(page, "exact", "Germany", record_out)
+    record_out["shown_before"] = "1"
+    result = _result('[id="qty-1"]', ['[id="qty-1"]'])
+
+    await apply_record_result(result, record_out, page, page.locator(OPENER))
+
+    assert "read_locator" not in result
+    assert result["option_locator"]

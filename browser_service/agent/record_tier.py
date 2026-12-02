@@ -36,6 +36,7 @@ Depends on: locators/css_tokens.py, locators/frame_locator.py, locators/stabilit
 
 import asyncio
 import logging
+import re
 import time
 from dataclasses import dataclass
 
@@ -316,6 +317,35 @@ REFUSAL_ERRORS = {
 }
 
 
+# A text-bearing segment: ``text=<lit>`` or ``:has-text(<lit>)`` / ``:text(<lit>)`` / ``:text-is(<lit>)``,
+# the literal quoted or bare (bare ends at `` >>``, or at ``)``). An attribute value is never one.
+_TEXT_SEGMENT = re.compile(
+    r"""(?:(?<![\w-])text\s*=\s*|:(?:has-text|text-is|text)\(\s*)
+        (?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^>)"']+)(?=\s*(?:>>|\)|$)))""",
+    re.VERBOSE,
+)
+
+
+def _fold(s: str) -> str:
+    return " ".join(s.split()).casefold()
+
+
+def holds_old_text(locator: str, shown: str) -> bool:
+    """True when ``locator`` has a text-bearing segment whose literal is inside the opener's ``shown`` text.
+
+    Whitespace is collapsed and case folded on both sides; bs's own ``text=`` candidate is cut to its
+    first 20 characters, and ``:has-text`` may hold a fragment, so a substring counts. Empty ``shown``
+    or an empty literal never match."""
+    shown = _fold(shown)
+    if not shown:
+        return False
+    for m in _TEXT_SEGMENT.finditer(locator):
+        lit = _fold(next((g for g in m.groups() if g is not None), ""))
+        if lit and lit in shown:
+            return True
+    return False
+
+
 async def _read_locator(result: dict, record_out: dict, root, opener_loc) -> str:
     """A locator for a later read of the field that does not hold ``shown_before`` ('' if none is proven).
 
@@ -342,7 +372,7 @@ async def _read_locator(result: dict, record_out: dict, root, opener_loc) -> str
         logger.debug("record tier: read locator (%s)", type(e).__name__)
         return ""
     for cand in dict.fromkeys(cands):
-        if not cand or shown in cand or not robot_safe(cand):
+        if not cand or holds_old_text(cand, shown) or not robot_safe(cand):
             continue
         try:
             loc = root.locator(cand)
@@ -368,9 +398,7 @@ async def apply_record_result(result: dict, record_out: dict, root, opener_loc) 
         elif outcome == "recorded":
             result["option_locator"] = record_out["option_locator"]
             result["option_typed"] = bool(record_out.get("option_typed"))
-            if (shown := record_out.get("shown_before")) and shown in (
-                result.get("best_locator") or ""
-            ):
+            if holds_old_text(result.get("best_locator") or "", record_out.get("shown_before", "")):
                 result["read_locator"] = await _read_locator(
                     result, {**record_out, "opener_handle": handle}, root, opener_loc
                 )

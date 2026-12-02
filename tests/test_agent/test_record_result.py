@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from playwright.async_api import async_playwright
 
-from browser_service.agent.record_tier import apply_record_result
+from browser_service.agent.record_tier import _own_counts, apply_record_result
 from browser_service.agent.registration import _do_interaction
 
 pytestmark = pytest.mark.integration
@@ -364,6 +364,64 @@ async def test_a_replaced_opener_with_no_count_from_before_the_pick_accepts_noth
     await apply_record_result(result, record_out, page, page.locator(OPENER))
 
     assert result["read_locator"] == ""
+
+
+# Fixture shape ``replace-button``: the opener is a <button aria-label="Country"> that the pick replaces, and
+# the OTHER field is a combobox also named "Country". That name counts 1 before and after the pick, on #country.
+
+
+async def test_a_replaced_button_never_takes_another_fields_combobox_name(page):
+    with patch("browser_service.agent.record_tier.score_stability", return_value="volatile"):
+        record_out: dict = {}
+        await _pick(page, "replace-button", "Germany", record_out)
+        assert await record_out["opener_handle"].evaluate("e => e.isConnected") is False
+        assert record_out["field_name"] == "Country"
+        assert await page.locator('role=combobox[name="Country"]').count() == 1  # #country
+        result = _result("button.box", ["button.box"])
+
+        await apply_record_result(result, record_out, page, page.locator(OPENER))
+
+    assert result["read_locator"] == ""  # and no stable id: nothing is proved
+
+
+async def test_a_replaced_button_with_a_stable_id_ships_the_id(page):
+    record_out: dict = {}
+    await _pick(page, "replace-button", "Germany", record_out)
+    result = _result("button.box", ["button.box"])
+
+    await apply_record_result(result, record_out, page, page.locator(OPENER))
+
+    assert result["read_locator"] == '[id="ship"]'
+    # before the click the name's one match was #country (0: no proof), the id's was the opener (1)
+    assert record_out["own_counts"] == {'role=combobox[name="Country"]': 0, '[id="ship"]': 1}
+
+
+async def test_the_count_before_the_click_disposes_the_opener_handle_it_takes(page):
+    await _open(page, "replace-button")
+    real = page.locator(OPENER)
+    taken = []
+
+    async def element_handle(**kwargs):
+        taken.append(await real.element_handle(**kwargs))
+        return taken[0]
+
+    opener = MagicMock()
+    opener.element_handle = element_handle
+
+    counts = await _own_counts(page, opener, "Country", "ship")
+
+    assert counts == {'role=combobox[name="Country"]': 0, '[id="ship"]': 1} and len(taken) == 1
+    with pytest.raises(Exception):
+        await taken[0].evaluate("e => e.tagName")
+
+
+async def test_no_opener_handle_means_no_count_before_the_click(page):
+    """Both candidates count 1 here; without the opener's handle neither is tied to it, so neither is kept."""
+    await _open(page, "replace-button")
+    opener = MagicMock()
+    opener.element_handle = AsyncMock(side_effect=RuntimeError)
+
+    assert await _own_counts(page, opener, "Country", "ship") == {}
 
 
 async def test_the_handle_the_read_locator_acquires_itself_is_disposed(page):

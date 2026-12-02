@@ -176,7 +176,8 @@ class RecordResult:
     clicked: bool = False  # the opener was clicked
     shown_before: str = ""  # the opener's normalised text / value before the click
     field_name: str = ""  # the field's name read from the opener
-    # how many nodes each own read-locator candidate matched BEFORE the opener click (candidate -> count)
+    # how many nodes each own read-locator candidate matched BEFORE the opener click (candidate -> count);
+    # one match counts 1 only when it resolved to the opener (SAME_NODE), else 0
     own_counts: dict[str, int] = field(default_factory=dict)
 
 
@@ -262,14 +263,32 @@ def _own_candidates(field_name: str, opener_id: str | None) -> list[str]:
     return own
 
 
-async def _own_counts(root, field_name: str, opener_id: str | None) -> dict[str, int]:
-    """How many nodes each own candidate matches now; a candidate that cannot be counted has no entry."""
+async def _own_counts(root, loc, field_name: str, opener_id: str | None) -> dict[str, int]:
+    """How many nodes each own candidate matches now, where one match counts as 1 only when it resolves
+    to the opener ``loc`` (``SAME_NODE``: the node, or one around or inside it) and as 0 when it is
+    another element. A candidate that cannot be counted has no entry, and so has every candidate when
+    the opener's handle cannot be taken."""
     counts: dict[str, int] = {}
-    for cand in _own_candidates(field_name, opener_id):
+    try:
+        handle = await loc.element_handle(timeout=CLICK_MS)
+    except Exception as e:
+        logger.debug("record tier: own count handle (%s)", type(e).__name__)
+        return counts
+    try:
+        for cand in _own_candidates(field_name, opener_id):
+            try:
+                found = root.locator(cand)
+                n = await found.count()
+                if n == 1 and not await found.evaluate(SAME_NODE, handle, timeout=CLICK_MS):
+                    n = 0  # one match, but another element: no proof of this field
+                counts[cand] = n
+            except Exception as e:
+                logger.debug("record tier: own count (%s)", type(e).__name__)
+    finally:
         try:
-            counts[cand] = await root.locator(cand).count()
+            await handle.dispose()
         except Exception as e:
-            logger.debug("record tier: own count (%s)", type(e).__name__)
+            logger.debug("record tier: own count handle dispose (%s)", type(e).__name__)
     return counts
 
 
@@ -344,7 +363,7 @@ async def record_choice(
     res = RecordResult(
         "click_failed", shown_before=info.get("shown", ""), field_name=info.get("name", "")
     )
-    res.own_counts = await _own_counts(root, res.field_name, info.get("id"))
+    res.own_counts = await _own_counts(root, loc, res.field_name, info.get("id"))
     handle = None
     try:
         await loc.click(timeout=CLICK_MS)
@@ -448,8 +467,9 @@ async def _prove_read_locator(
     is stable (#58): the first that counts exactly 1 and resolves to the node wins. When the pick
     replaced the node, "counts exactly 1" is no proof it is this field (a sibling widget can still show
     the old text), so only the combobox name and the stable id are accepted, each counting exactly 1
-    now AND before the pick (``record_out["own_counts"]``, a missing count is no proof; a name two fields
-    shared would otherwise be accepted the moment the other one goes);
+    now AND, before the click, exactly 1 that resolved to the opener (``record_out["own_counts"]``, a
+    missing count is no proof; a name two fields shared would otherwise be accepted the moment the other
+    one goes, and another field's same name at once);
     ``record_out["read_refused"]`` is set when other candidates were dropped for that."""
     ctx = iframe_context or result.get("iframe_context")  # some exits never set the key
     try:

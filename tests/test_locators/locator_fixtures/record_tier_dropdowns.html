@@ -4,7 +4,8 @@
      (Shipping country); the tests act on #ship. An option click pushes "<field>:<option>" onto
      window.__picks and closes the list; window.__listOpen() says whether #ship's list is showing.
      Hand-written widgets only: aria combobox, plain ul, link menu, Tom Select-like, type-to-search, shadow root,
-     reach (an opener holding hidden children, or inside a label), relabel (rows re-labelled by the click). -->
+     reach (an opener holding hidden children, or inside a label), relabel (rows re-labelled by the click),
+     btn (a button opener beside a combobox of the same name). -->
 <html>
 <head>
 <meta charset="utf-8">
@@ -40,6 +41,8 @@ var CFG = {
   'disabled-inner-link': { kind: 'link', dis: 'Germany' },
   'tipbox': { kind: 'tipbox' }, 'search': { kind: 'search' }, 'datalist': { kind: 'datalist' }, 'plaininput': { kind: 'plaininput' }, 'suggest': { kind: 'suggest' }, 'readonly': { kind: 'readonly' }, 'suggest-dis': { kind: 'suggest', dis: 'Paris', focus: ['Paris', 'Rome'] }, 'shadow': { kind: 'shadow' }, 'other-list': { kind: 'other' }, 'rerender': { kind: 'rerender' }, 'late-rerender': { kind: 'late' }, 'selflabel': { selfLabel: true }, 'replace': { replace: true },
   'replace-dup': { replace: true, sameName: true },
+  // the opener is a button named "Country" that the pick replaces; the other field is a combobox named "Country"
+  'replace-button': { kind: 'btn', replace: true },
   'two-exact': { opts: 'twoexact' },
   // a data-value code on an option of a list OUTSIDE the opener: out of every route today's path has
   'code-data': { codes: 'data-value' },
@@ -122,6 +125,24 @@ var build = {
     c.addEventListener('click', function () { show(list.hidden); });
     f.appendChild(c); f.appendChild(list); if (live) f.appendChild(live);
     opens[k] = function () { return !list.hidden; }; closers.push(function () { show(false); });
+  },
+  // #ship is a <button aria-label="Country"> whose click shows a sibling listbox; #country is a list-less
+  // role=combobox with the same aria-label (both ignore the field label l)
+  btn: function (f, k, l) {
+    if (k === 'country') {
+      f.appendChild(el('div', { id: k, role: 'combobox', tabindex: '0', 'aria-label': 'Country', 'class': 'box' }, 'Choose'));
+      return;
+    }
+    var c = el('button', { id: k, type: 'button', 'aria-label': 'Country', 'class': 'box' }, 'Choose');
+    var list = el('div', { role: 'listbox', hidden: '' });
+    OPTS.forEach(function (o) {
+      var d = el('div', { role: 'option', 'class': 'opt' }, o);
+      d.addEventListener('click', function () { choose(k, c, o, function () { list.hidden = true; }); });
+      list.appendChild(d);
+    });
+    c.addEventListener('click', function () { list.hidden = !list.hidden; });
+    f.appendChild(c); f.appendChild(list);
+    opens[k] = function () { return !list.hidden; }; closers.push(function () { list.hidden = true; });
   },
   // the opener holds hidden children (C.inner) the click never shows; its click lists OPTS in a sibling listbox.
   // C.inLabel: the opener sits in a <label> whose control is the hidden native select C.inLabel

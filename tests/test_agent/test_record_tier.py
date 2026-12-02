@@ -117,6 +117,32 @@ SHAPES = [
         False,
         id="list-soft-hyphen",
     ),
+    # Playwright normalises the needle too: the value and the option may each carry an invisible character
+    pytest.param("reach-button", "Germany", "recorded", "ship:Germany", False, id="plain-button"),
+    pytest.param(
+        "shy-both",
+        "Ger\N{SOFT HYPHEN}many",
+        "recorded",
+        "ship:Ger\N{SOFT HYPHEN}many",
+        False,
+        id="soft-hyphen-both",
+    ),
+    pytest.param(
+        "zwsp-both",
+        "Ger\N{ZERO WIDTH SPACE}many",
+        "recorded",
+        "ship:Ger\N{ZERO WIDTH SPACE}many",
+        False,
+        id="zero-width-space-both",
+    ),
+    pytest.param(
+        "reach-button",
+        "Ger\N{SOFT HYPHEN}many",
+        "recorded",
+        "ship:Germany",
+        False,
+        id="soft-hyphen-value-only",
+    ),
 ]
 RECORDED = [p for p in SHAPES if p.values[2] == "recorded"]
 

@@ -119,6 +119,7 @@ MARK = (
     "(r, v) => {"
     + _JS
     + """
+  v = norm(v);  // Playwright's text matcher normalises the needle as well
   const d = r.ownerDocument, W = d.defaultView, sc = r === d.documentElement ? d : r;  // sc: the scope, the document or the opener's parent
   W.__rr = {ex: new Set(exactOf(sc, v)), near: new Set(nearOf(sc, v)), list: new Set(listOf(sc)),
             seen: new Set(all(sc).filter(shown)), scope: sc === d ? null : sc, hit: null, opened: false};
@@ -129,6 +130,7 @@ FIND = (
     "(r, v) => {"
     + _JS
     + """
+  v = norm(v);  // Playwright's text matcher normalises the needle as well
   const d = r.ownerDocument, W = d.defaultView, B = W.__rr;
   // the opener's parent was replaced: nothing is known about the new one, never widen to the document
   if (B.scope && !B.scope.isConnected) { B.hit = null; return {exact: 0, near: 0, opened: false, contains: false, disabled: false, editable: false, text: null, lost: true}; }

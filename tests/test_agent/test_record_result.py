@@ -7,7 +7,7 @@ Pages are the record tier's own fixture (``record_tier_dropdowns.html?shape=<key
 """
 
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from playwright.async_api import async_playwright
@@ -387,3 +387,21 @@ async def test_the_handle_the_read_locator_acquires_itself_is_disposed(page):
     assert result["read_locator"] == OPENER and len(acquired) == 1
     with pytest.raises(Exception):
         await acquired[0].evaluate("e => e.tagName")
+
+
+@pytest.mark.parametrize(
+    "value", ["\N{SOFT HYPHEN}", "\N{ZERO WIDTH SPACE}", "\N{ZERO WIDTH SPACE}\N{SOFT HYPHEN} "]
+)
+async def test_a_value_of_invisible_characters_never_runs_the_tier(page, value):
+    """Normalised the way Playwright's text engines do, such a value is empty: it would match every empty element."""
+    with patch(
+        "browser_service.agent.registration._record_tier_step",
+        new=AsyncMock(return_value=(None, None)),
+    ) as tier:
+        await _pick(page, "exact", "Germany", {})  # control: a real value does reach the tier
+        tier.assert_awaited_once()
+        tier.reset_mock()
+
+        await _pick(page, "exact", value, {})
+
+        tier.assert_not_awaited()

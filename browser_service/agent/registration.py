@@ -708,6 +708,9 @@ async def _event_result_stands(
 # Only a visible container can hold the option the click opened (#40); the list is the record tier's.
 _VISIBLE_CONTAINERS = ", ".join(f"{sel}:visible" for sel in OPTION_SELECTORS)
 
+# Playwright's text matcher drops these two before it compares: a value made only of them is empty to the tier.
+_INVISIBLE = str.maketrans("", "", "\N{ZERO WIDTH SPACE}\N{SOFT HYPHEN}")
+
 # Record-tier outcomes that end the step: the option was clicked, or the list proves it is not there.
 _RECORD_DONE = {"recorded", "no_unique_locator"}
 _RECORD_REFUSED = {
@@ -1278,7 +1281,12 @@ async def _do_interaction(
     # with its spaces collapsed, as Playwright's text engines do.
     pre_clicked = None
     tier_value = " ".join(value.split()) if action == "select" else ""
-    if action == "select" and not secret and tier_value and dropdown_framework != "tom-select":
+    if (
+        action == "select"
+        and not secret
+        and tier_value.translate(_INVISIBLE).strip()
+        and dropdown_framework != "tom-select"
+    ):
         done, pre_clicked = await _record_tier_step(
             active_page,
             locator_str,

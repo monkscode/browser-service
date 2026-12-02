@@ -5,7 +5,7 @@ For a choose step whose element is not a ``<select>``, the tier takes a MARK of 
 lists already visible, clicks the opener, then polls for a NEW visible option whose whole text is
 the value (an exact match, else exactly one whole-word near match such as "Germany (DE)"). When
 the opener is an editable input that declares a popup (role=combobox, aria-autocomplete, aria-haspopup,
-aria-controls or aria-owns; never one with a ``list`` attribute) and nothing matched, it inserts the value as text and looks
+aria-controls or aria-owns; never one with a ``list`` attribute) and nothing matched, it selects the box's text and replaces it with the value, then looks
 again. A list that opened but shows no match keeps being polled for up to 5 s in all (slow lists).
 A matched option that is disabled is refused, never clicked. Otherwise a locator for the option
 is built from a fixed candidate order; the first that counts exactly 1 and resolves to the
@@ -351,6 +351,8 @@ async def record_choice(
         start = time.monotonic()
         st = await _poll(root, value, WINDOW_S, exact_only=True)
         if not st["exact"] and st["near"] != 1 and st["editable"]:
+            # replace the box's text, as Fill does
+            await active_page.keyboard.press("ControlOrMeta+A")
             await active_page.keyboard.insert_text(value)
             res.option_typed = True
             st = await _poll(root, value, WINDOW_S, exact_only=True)

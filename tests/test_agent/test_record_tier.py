@@ -100,6 +100,13 @@ SHAPES = [
     pytest.param("code-data", "de", "option_missing", None, False, id="code-outside-reach"),
     # react-select: the wrapper around the typed input echoes the text as data-value; that is no option
     pytest.param("rs-wrapper", "Atlantis", "option_missing", None, True, id="rs-wrapper-missing"),
+    # a box that already holds "Canada": the typed value replaces it (as Fill Text does), never "CanadaGermany"
+    pytest.param(
+        "search-prefilled", "Germany", "recorded", "ship:Germany", True, id="prefilled-box"
+    ),
+    pytest.param(
+        "search-prefilled", "Atlantis", "option_missing", None, True, id="prefilled-box-missing"
+    ),
     # two new exact options: ambiguous, nothing is clicked
     pytest.param("two-exact", "Germany", "no_match", None, False, id="two-exact"),
     # rows visible before the click, re-labelled by it so two read "Germany": ambiguous, never a refusal
@@ -182,6 +189,7 @@ async def test_record_outcome(page, shape, value, outcome, pick, typed):
     assert res.shown_before == "Choose" or shape in (
         "search",
         "rs-wrapper",
+        "search-prefilled",
         "datalist",
         "plaininput",
         "suggest",
@@ -203,6 +211,8 @@ async def test_recorded_locator_replays(page, shape, value, outcome, pick, typed
     await _open(page, shape)  # a fresh document, as a generated test would run
     await page.locator(OPENER).click()
     if res.option_typed:
+        # the generated test replaces the box's text too
+        await page.keyboard.press("ControlOrMeta+A")
         await page.keyboard.insert_text(value)
     await page.locator(res.option_locator).click(timeout=5000)
 
@@ -326,3 +336,14 @@ async def test_the_select_check_reads_a_select_in_an_xhtml_document(page, tmp_pa
 
     assert await page.locator(OPENER).evaluate(TODAY_ROUTES, "de") is True
     assert await page.locator(OPENER).evaluate(TODAY_ROUTES, "Atlantis") is False
+
+
+async def test_the_typed_value_replaces_the_text_already_in_the_box(page):
+    """The pick happens while the box reads "Germany" alone, not "CanadaGermany"."""
+    await _open(page, "search-prefilled")
+    assert await page.locator(OPENER).input_value() == "Canada"
+
+    res = await record_choice(page, page, page.locator(OPENER), "Germany", None, OPENER)
+
+    assert res.outcome == "recorded" and res.option_typed is True
+    assert await page.evaluate("() => window.__boxAtPick") == "Germany"

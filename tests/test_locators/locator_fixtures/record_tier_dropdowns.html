@@ -58,6 +58,7 @@ var CFG = {
   'zwsp-both': { kind: 'reach', openerRole: 'button', opts: 'zwsp' },
   // react-select: the wrapper around the typed input echoes the typed text as data-value; the list shows other options
   'rs-wrapper': { kind: 'search', wrapAttr: true },
+  'search-prefilled': { kind: 'search', prefill: 'Canada' },
   // rows visible BEFORE the click are re-labelled by it: two now read "Germany" exactly
   'relabel': { kind: 'relabel' },
   'delay-300': { delay: 300 }, 'delay-1200': { delay: 1200 }, 'delay-2500': { delay: 2500 },
@@ -287,6 +288,7 @@ var build = {
   search: function (f, k, l) {
     f.appendChild(el('label', { 'for': k }, l));
     var inp = el('input', { id: k, role: 'combobox', 'aria-expanded': 'false', 'aria-controls': k + '-list', style: 'width:220px' });
+    if (C.prefill) inp.value = C.prefill;  // the box already holds text when the tier types
     var ul = el('ul', { id: k + '-list', role: 'listbox', hidden: '' });
     function render(items) { ul.innerHTML = ''; items.forEach(function (i) { ul.appendChild(i); }); ul.hidden = false; }
     function hint() { render([el('li', { role: 'option', 'aria-disabled': 'true' }, 'Type to search')]); }
@@ -297,7 +299,7 @@ var build = {
       var hits = OPTS.filter(function (o) { return C.wrapAttr || (q && o.toLowerCase().indexOf(q) >= 0); });
       render(hits.length ? hits.map(function (o) {
         var li = el('li', { role: 'option', 'class': 'opt' }, o);
-        li.addEventListener('click', function () { window.__picks.push(k + ':' + o); inp.value = o; ul.hidden = true; });
+        li.addEventListener('click', function () { window.__picks.push(k + ':' + o); window.__boxAtPick = inp.value; inp.value = o; ul.hidden = true; });
         return li;
       }) : [el('li', {}, 'No results')]);
     });

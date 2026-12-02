@@ -53,6 +53,11 @@ SHAPES = [
     # ... and when it is replaced AFTER the list opened: a fall-through, never a refusal
     pytest.param("late-rerender", "Germany", "nothing_opened", None, False, id="late-rerender"),
     pytest.param("search", "Germany", "recorded", "ship:Germany", True, id="search"),
+    # a role=combobox search still refuses an option its list proves absent
+    pytest.param("search", "Atlantis", "option_missing", None, True, id="search-missing"),
+    # an input that declares no popup (or backs its list with a native datalist) is never typed in
+    pytest.param("datalist", "Paris", "nothing_opened", None, False, id="datalist"),
+    pytest.param("plaininput", "Paris", "nothing_opened", None, False, id="plain-input"),
     pytest.param("delay-300", "Germany", "recorded", "ship:Germany", False, id="delay-300"),
     pytest.param("delay-1200", "Germany", "recorded", "ship:Germany", False, id="delay-1200"),
     pytest.param("delay-2500", "Germany", "recorded", "ship:Germany", False, id="delay-2500"),
@@ -100,7 +105,7 @@ async def test_record_outcome(page, shape, value, outcome, pick, typed):
     assert res.clicked is True
     assert res.option_typed is typed
     assert (res.option_locator is not None) == (outcome == "recorded")
-    assert res.shown_before == "Choose" or shape == "search"
+    assert res.shown_before == "Choose" or shape in ("search", "datalist", "plaininput")
     if shape not in ("tipbox", "shadow"):
         # A refusal presses Escape; a pick closes the list; a no_match / fall-through leaves it.
         if outcome in ("option_disabled", "option_missing", "recorded", "no_unique_locator"):
@@ -179,3 +184,12 @@ async def test_logs_hold_the_exception_type_never_its_message(page, caplog):
 
     assert res.outcome == "click_failed"
     assert "RuntimeError" in caplog.text and "MARKER" not in caplog.text
+
+
+@pytest.mark.parametrize("shape", ["datalist", "plaininput"])
+async def test_an_input_without_a_popup_is_left_untyped(page, shape):
+    await _open(page, shape)
+
+    await record_choice(page, page, page.locator(OPENER), "Paris", None, opener_selector=OPENER)
+
+    assert await page.locator(OPENER).input_value() == ""

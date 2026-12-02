@@ -2634,7 +2634,9 @@ def register_custom_actions(
                     result["interaction_status"] = interaction_status
                     if _record_out.get("outcome"):
                         _rt_root, _rt_loc = _step_locator(active_page, best_locator, iframe_context)
-                        await apply_record_result(result, _record_out, _rt_root, _rt_loc)
+                        await apply_record_result(
+                            result, _record_out, _rt_root, _rt_loc, iframe_context
+                        )
                         if "option_locator" in result:
                             logger.info(
                                 f"   record_tier=read_locator "

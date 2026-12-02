@@ -32,7 +32,7 @@ var CFG = {
   'quote': { opts: 'quote' }, 'backslash': { opts: 'backslash' },
   'disabled-attr': { dis: 'Germany' }, 'disabled-class': { kind: 'plain', dis: 'Germany' },
   'disabled-inner-link': { kind: 'link', dis: 'Germany' },
-  'tipbox': { kind: 'tipbox' }, 'search': { kind: 'search' }, 'shadow': { kind: 'shadow' }, 'other-list': { kind: 'other' }, 'rerender': { kind: 'rerender' }, 'late-rerender': { kind: 'late' }, 'selflabel': { selfLabel: true }, 'replace': { replace: true },
+  'tipbox': { kind: 'tipbox' }, 'search': { kind: 'search' }, 'datalist': { kind: 'datalist' }, 'plaininput': { kind: 'plaininput' },'shadow': { kind: 'shadow' }, 'other-list': { kind: 'other' }, 'rerender': { kind: 'rerender' }, 'late-rerender': { kind: 'late' }, 'selflabel': { selfLabel: true }, 'replace': { replace: true },
   'delay-300': { delay: 300 }, 'delay-1200': { delay: 1200 }, 'delay-2500': { delay: 2500 },
   'highlight': { kind: 'ts', opts: 'twonear' }
 };
@@ -242,6 +242,20 @@ var build = {
     });
     f.appendChild(inp); f.appendChild(ul);
     opens[k] = function () { return !ul.hidden; }; closers.push(function () { ul.hidden = true; });
+  },
+  // an input that declares no popup: a native <datalist> (no DOM list) and a plain text field
+  datalist: function (f, k, l) {
+    f.appendChild(el('label', { 'for': k }, l));
+    var inp = el('input', { id: k, list: k + '-opts', style: 'width:220px' });
+    var dl = el('datalist', { id: k + '-opts' });
+    ['Paris', 'Rome'].forEach(function (o) { dl.appendChild(el('option', { value: o })); });
+    f.appendChild(inp); f.appendChild(dl);
+    opens[k] = function () { return false; };
+  },
+  plaininput: function (f, k, l) {
+    f.appendChild(el('label', { 'for': k }, l));
+    f.appendChild(el('input', { id: k, style: 'width:220px' }));
+    opens[k] = function () { return false; };
   },
   // the aria widget inside an OPEN shadow root: the tier's document scans do not see into it
   shadow: function (f, k, l) {

@@ -4,7 +4,8 @@ The dropdown RECORD tier: choose an option on a non-native element and prove a l
 For a choose step whose element is not a ``<select>``, the tier takes a MARK of the options and
 lists already visible, clicks the opener, then polls for a NEW visible option whose whole text is
 the value (an exact match, else exactly one whole-word near match such as "Germany (DE)"). When
-the opener is an editable input and nothing matched, it inserts the value as text and looks
+the opener is an editable input that declares a popup (role=combobox, aria-autocomplete, aria-haspopup,
+aria-controls or aria-owns; never one with a ``list`` attribute) and nothing matched, it inserts the value as text and looks
 again. A list that opened but shows no match keeps being polled for up to 5 s in all (slow lists).
 A matched option that is disabled is refused, never clicked. Otherwise a locator for the option
 is built from a fixed candidate order; the first that counts exactly 1 and resolves to the
@@ -125,6 +126,10 @@ FIND = (
   // the opener's parent was replaced: nothing is known about the new one, never widen to the document
   if (B.scope && !B.scope.isConnected) { B.hit = null; return {exact: 0, near: 0, opened: false, contains: false, disabled: false, editable: false, text: null, lost: true}; }
   const sc = B.scope || d;
+  // typed into only when the input declares a popup and has no native list: a plain field or a datalist input is left alone
+  const popupInput = a => !a.hasAttribute('list') && (a.getAttribute('role') === 'combobox' || a.hasAttribute('aria-autocomplete')
+    || (a.hasAttribute('aria-haspopup') && a.getAttribute('aria-haspopup') !== 'false')
+    || a.hasAttribute('aria-controls') || a.hasAttribute('aria-owns'));
   const ex = exactOf(sc, v).filter(e => !B.ex.has(e));
   const near = nearOf(sc, v).filter(e => !B.near.has(e));
   B.opened = B.opened || listOf(sc).some(e => !B.list.has(e));  // sticky: seen once after the click counts
@@ -134,7 +139,7 @@ FIND = (
   const h = B.hit, a = d.activeElement;
   return {exact: ex.length, near: near.length, opened: B.opened, contains,
           disabled: !!(h && isDisabled(h)),
-          editable: !!a && a.tagName === 'INPUT' && !a.readOnly && !a.disabled,
+          editable: !!a && a.tagName === 'INPUT' && !a.readOnly && !a.disabled && popupInput(a),
           text: h ? norm(h.textContent) : null}; }"""
 )
 
@@ -316,7 +321,9 @@ REFUSAL_ERRORS = {
 }
 
 
-async def _read_locator(result: dict, record_out: dict, handle, root, opener_loc) -> str:
+async def _read_locator(
+    result: dict, record_out: dict, handle, root, opener_loc, iframe_context: str | None = None
+) -> str:
     """A locator for a later read of the field, proved on the page as it is after the pick ('' if none is).
 
     ``handle`` is the node the tier clicked. While it is still connected, the candidates are
@@ -325,7 +332,7 @@ async def _read_locator(result: dict, record_out: dict, handle, root, opener_loc
     replaced the node, "counts exactly 1" is no proof it is this field (a sibling widget can still show
     the old text), so only the combobox name and the stable id are accepted, each counting exactly 1;
     ``record_out["read_refused"]`` is set when other candidates were dropped for that."""
-    ctx = result.get("iframe_context")
+    ctx = iframe_context or result.get("iframe_context")  # some exits never set the key
     own: list[str] = []
     try:
         handle = handle or await opener_loc.element_handle(timeout=CLICK_MS)
@@ -361,7 +368,9 @@ async def _read_locator(result: dict, record_out: dict, handle, root, opener_loc
     return ""
 
 
-async def apply_record_result(result: dict, record_out: dict, root, opener_loc) -> None:
+async def apply_record_result(
+    result: dict, record_out: dict, root, opener_loc, iframe_context: str | None = None
+) -> None:
     """Put the record tier's outcome (``record_out``, filled by the step) on the element ``result``."""
     handle = record_out.pop("opener_handle", None)
     try:
@@ -377,7 +386,7 @@ async def apply_record_result(result: dict, record_out: dict, root, opener_loc) 
             result["option_locator"] = record_out["option_locator"]
             result["option_typed"] = bool(record_out.get("option_typed"))
             result["read_locator"] = await _read_locator(
-                result, record_out, handle, root, opener_loc
+                result, record_out, handle, root, opener_loc, iframe_context
             )
     finally:
         if handle is not None:

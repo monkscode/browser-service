@@ -168,9 +168,8 @@ async def test_read_locator_in_a_frame_is_frame_prefixed(page):
         f'{FRAME} >>> #ship:has-text("Choose")',
         [f'{FRAME} >>> #ship:has-text("Choose")', f'{FRAME} >>> [id="ship"]'],
     )
-    result["iframe_context"] = FRAME
 
-    await apply_record_result(result, record_out, root, root.locator(OPENER))
+    await apply_record_result(result, record_out, root, root.locator(OPENER), FRAME)
 
     assert result["option_locator"].startswith(f"{FRAME} >>> ")
     assert result["read_locator"] == f'{FRAME} >>> [id="ship"]'
@@ -335,8 +334,7 @@ async def test_a_replaced_opener_in_a_frame_gets_the_prefixed_name(page):
         refused_actions=set(),
     )
     result = _result(f"{FRAME} >>> div.box", [f"{FRAME} >>> div.box"])
-    result["iframe_context"] = FRAME
 
-    await apply_record_result(result, record_out, root, root.locator(OPENER))
+    await apply_record_result(result, record_out, root, root.locator(OPENER), FRAME)
 
     assert result["read_locator"] == f'{FRAME} >>> role=combobox[name="Shipping country"]'

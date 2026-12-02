@@ -30,6 +30,16 @@ from browser_service.locators.stability import (
 )
 
 
+def _refusal_stands(rejected_payloads: dict, elem_id, payload: dict) -> bool:
+    """True when the record tier refused ``elem_id`` (option absent / disabled) and ``payload`` is no
+    refusal itself: a retry's locator call still returns found, but the refusal stays final."""
+    return bool(
+        elem_id
+        and rejected_payloads.get(elem_id, {}).get("record_tier")
+        and not payload.get("record_tier")
+    )
+
+
 def rerank_sort_key(loc: dict) -> tuple:
     """
     PHASE-2 re-rank order (E1): stability tier first, quality score second.
@@ -1145,6 +1155,8 @@ def process_workflow_task(
                                 ):
                                     metadata = action_result.metadata
                                     elem_id = metadata.get("element_id")
+                                    if _refusal_stands(rejected_payloads, elem_id, metadata):
+                                        continue
 
                                     # Check if this is a custom action result with locator data
                                     if (
@@ -1358,6 +1370,8 @@ def process_workflow_task(
                     )
                     for direct_result in direct_results:
                         elem_id = direct_result.get("element_id")
+                        if _refusal_stands(rejected_payloads, elem_id, direct_result):
+                            continue
                         # Same gate as the primary path: a found claim without a
                         # locator is not a result. Accepting one here would let
                         # it be counted as successful with best_locator None.
@@ -1458,6 +1472,8 @@ def process_workflow_task(
                                     continue
 
                                 elem_id = parsed.get("element_id")
+                                if _refusal_stands(rejected_payloads, elem_id, parsed):
+                                    continue
                                 if elem_id and parsed.get("found"):
                                     # CRITICAL: Use validated locators from agent if available
                                     # The agent now validates locators during execution (while browser is open)
@@ -1784,6 +1800,8 @@ def process_workflow_task(
                         # Element found in result string - extract JSON data
                         try:
                             elem_data = extract_json_for_element(full_result_str, elem_id)
+                            if elem_data and _refusal_stands(rejected_payloads, elem_id, elem_data):
+                                continue
                             # Same gate as the other two paths.
                             if (
                                 elem_data

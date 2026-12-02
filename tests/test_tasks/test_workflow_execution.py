@@ -586,6 +586,53 @@ class TestResultExtraction:
         entry = self._final_record(workflow_harness, [refusal])
         assert entry["evidence"] == "none"
 
+    OPTION_REFUSAL = {
+        "element_id": "elem_2",
+        "found": False,
+        "best_locator": None,
+        "error": "option not shown in the list the click opened",
+        "record_tier": "option_missing",
+    }
+
+    def test_option_refusal_keeps_its_metadata(self, workflow_harness):
+        entry = self._final_record(workflow_harness, [self.OPTION_REFUSAL])
+        assert entry["found"] is False and entry["record_tier"] == "option_missing"
+        assert entry["error"] == "option not shown in the list the click opened"
+
+    def test_refusal_not_replaced_by_retry(self, workflow_harness):
+        """The retry's locator call still returns found: the refusal stands (primary path)."""
+        retry = locator_metadata("elem_2", "id=ship")
+        entry = self._final_record(workflow_harness, [self.OPTION_REFUSAL, retry])
+        assert entry["found"] is False and entry["record_tier"] == "option_missing"
+
+    def test_refusal_not_replaced_by_a_later_rejection(self, workflow_harness):
+        later = {"element_id": "elem_2", "found": False, "error": "Semantic mismatch"}
+        entry = self._final_record(workflow_harness, [self.OPTION_REFUSAL, later])
+        assert entry["record_tier"] == "option_missing"
+        assert entry["error"] == "option not shown in the list the click opened"
+
+    def test_refusal_not_replaced_by_retry_on_the_direct_and_string_paths(self):
+        """The same rule where the fallback extractors add a found result."""
+        from browser_service.tasks.workflow import _refusal_stands
+
+        rejected = {"elem_2": dict(self.OPTION_REFUSAL)}
+        assert _refusal_stands(rejected, "elem_2", locator_metadata("elem_2", "id=ship"))
+        assert _refusal_stands(rejected, "elem_2", {"element_id": "elem_2", "found": False})
+        assert not _refusal_stands(
+            rejected, "elem_2", dict(self.OPTION_REFUSAL)
+        )  # a refusal may replace
+        assert not _refusal_stands(rejected, "elem_3", locator_metadata("elem_3", "id=x"))
+        assert not _refusal_stands(
+            {"elem_2": {"found": False}}, "elem_2", locator_metadata("elem_2", "id=x")
+        )
+
+    def test_found_still_replaced_by_found(self, workflow_harness):
+        """Today's replace rule is unchanged: a found result with record fields, then a retry."""
+        first = dict(locator_metadata("elem_2", "id=first"), option_locator='role=option[name="A"]')
+        second = locator_metadata("elem_2", "id=second")
+        entry = self._final_record(workflow_harness, [first, second])
+        assert entry["best_locator"] == "id=second" and "option_locator" not in entry
+
     def test_failed_element_contributes_no_approach_metrics(self, workflow_harness):
         """element_approach_metrics stays what it has always been: located elements.
 

@@ -36,7 +36,7 @@ import logging
 import re
 from typing import Optional
 
-from browser_service.agent.record_tier import OPTION_SELECTORS, record_choice
+from browser_service.agent.record_tier import OPTION_SELECTORS, apply_record_result, record_choice
 from browser_service.locators.action_fit import IDENTITY_ACTIONS, PERFORMED_ACTIONS, READ_ACTIONS
 from browser_service.locators.css_tokens import css_attr
 from browser_service.locators.frame_locator import strip_frame
@@ -742,6 +742,12 @@ async def _record_tier_step(
         )
     except Exception:
         return None, None
+    opener_handle = None
+    if record_out is not None:  # the node the tier clicks: a later read locator must land on it
+        try:
+            opener_handle = await loc.element_handle(timeout=2000)
+        except Exception as e:
+            logger.debug("   record tier: opener handle (%s)", type(e).__name__)
     res = await record_choice(
         active_page,
         root,
@@ -759,6 +765,11 @@ async def _record_tier_step(
             shown_before=res.shown_before,
             field_name=res.field_name,
         )
+        if res.outcome == "recorded" and opener_handle is not None:
+            record_out["opener_handle"] = opener_handle  # apply_record_result disposes it
+            opener_handle = None
+    if opener_handle is not None:
+        await opener_handle.dispose()
     if res.outcome in _RECORD_DONE:
         performed_actions.add(element_id)
         return (
@@ -767,7 +778,8 @@ async def _record_tier_step(
         ), None
     if res.outcome in _RECORD_REFUSED:
         return (
-            f"\n⚠️ AUTO-SELECT FAILED: {_RECORD_REFUSED[res.outcome]} ({res.outcome})",
+            f"\n⚠️ AUTO-SELECT FAILED: {_RECORD_REFUSED[res.outcome]} ({res.outcome}). "
+            f"Do not retry it or select it yourself; move to the next element.",
             "auto_failed",
         ), None
     return None, counts if res.clicked else None
@@ -1201,6 +1213,7 @@ async def _do_interaction(
     iframe_context: str | None = None,
     secrets: dict[str, str] | None = None,
     record_out: dict | None = None,
+    refused_actions: set | None = None,
 ):
     """Orchestrate the interaction for one element — record tier, event path, Playwright fallback.
 
@@ -1211,8 +1224,10 @@ async def _do_interaction(
     A select step on a non-native element runs the record tier first (before browser-use's
     select event, which would pick some custom widgets by JS and skip it); ``record_out``, when
     given, is filled with its ``outcome``, ``option_locator``, ``option_typed``, ``shown_before``
-    and ``field_name``. A step it does not end goes on below, sharing its opener click."""
-    if element_id in performed_actions:
+    and ``field_name``. A step it does not end goes on below, sharing its opener click.
+    A step the tier refused (option absent or disabled) joins ``refused_actions`` and stays final:
+    a later call clicks nothing, so a retry never reaches the event path and picks at discovery."""
+    if element_id in performed_actions or element_id in (refused_actions or ()):
         return "", "not_applicable", "", ""
     spec = element_specs.get(element_id, {})
     action = spec.get("action", "get_text")
@@ -1275,6 +1290,8 @@ async def _do_interaction(
         if done:
             if done[1] == "auto_ok":
                 await _wait_for_page_stability(active_page)
+            elif refused_actions is not None:
+                refused_actions.add(element_id)
             return done[0], done[1], action, sent
 
     # check/uncheck skip the event path entirely — browser-use has no state-aware check event.
@@ -1439,6 +1456,8 @@ def register_custom_actions(
         _performed_actions: set = (
             set()
         )  # idempotency guard — per register_custom_actions() call = per workflow
+        # Elements whose option the record tier refused (absent / disabled): final, never retried.
+        _refused_actions: set = set()
         # F1: the page as it was right before the latest action bs performed —
         # {"element_id": ..., "html": ...}. A later read compares its OWN locator
         # against it (read_change.read_changed_since).
@@ -2595,6 +2614,7 @@ def register_custom_actions(
                     # Reached only on locator-find success — best_locator is non-None by construction here.
                     # Unpack 4-tuple — action and value come from _do_interaction directly so this block
                     # never needs to re-read _element_specs. Single source of truth for action/value.
+                    _record_out: dict = {}
                     interaction_note, interaction_status, _action, _value = await _do_interaction(
                         browser_session,
                         active_page,
@@ -2608,8 +2628,34 @@ def register_custom_actions(
                         datepicker_framework=result.get("datepicker_framework") or "",
                         iframe_context=iframe_context,
                         secrets=_secrets,
+                        record_out=_record_out,
+                        refused_actions=_refused_actions,
                     )
                     result["interaction_status"] = interaction_status
+                    if _record_out.get("outcome"):
+                        _rt_root, _rt_loc = _step_locator(active_page, best_locator, iframe_context)
+                        await apply_record_result(result, _record_out, _rt_root, _rt_loc)
+                        if "option_locator" in result:
+                            logger.info(
+                                f"   record_tier=read_locator "
+                                f"{'set' if result.get('read_locator') else 'none'} "
+                                f"element={params.element_id}"
+                            )
+                    if result.get("record_tier"):
+                        # The list proves the option is absent / disabled: NOT FOUND, final. Like the
+                        # verifier's NOT FOUND: no error (browser-use counts one as an agent failure) and
+                        # no long_term_memory (it would drop this message).
+                        _completed_elements.pop(params.element_id, None)
+                        _completed_quality.pop(params.element_id, None)
+                        return ActionResult(
+                            extracted_content=(
+                                f"'{params.element_id}': {result['error']}; it is recorded as NOT "
+                                f"FOUND. Do not retry it or select it yourself — move to the next "
+                                f"element."
+                            ),
+                            is_done=False,
+                            metadata=result,
+                        )
                     if _f1_acts and interaction_status != "not_applicable":
                         _kept_pages.append(_f1_html)  # None = a gap: performed, no page kept
                     if _f1_pending is not None and interaction_status != "not_applicable":

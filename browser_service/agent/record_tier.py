@@ -25,8 +25,13 @@ The value is never logged (it may be a password the caller already screens out),
 exception message (a Playwright call log names the candidate locator, which holds the value): the
 debug lines carry the exception type only.
 
+``apply_record_result`` puts what the tier recorded on the element's result: ``option_locator`` and
+``option_typed`` (recorded), ``read_locator`` (a locator for a LATER read of the field that does not
+hold the opener's pre-pick text), or a final NOT FOUND (``found`` False, ``record_tier``, ``error``)
+for ``option_missing`` / ``option_disabled``.
+
 Referenced by: agent/registration.py (the select branch)
-Depends on: locators/css_tokens.py, locators/frame_locator.py
+Depends on: locators/css_tokens.py, locators/frame_locator.py, locators/stability.py
 """
 
 import asyncio
@@ -35,7 +40,8 @@ import time
 from dataclasses import dataclass
 
 from browser_service.locators.css_tokens import css_attr, css_class, quote_value, robot_safe
-from browser_service.locators.frame_locator import add_frame
+from browser_service.locators.frame_locator import add_frame, strip_frame
+from browser_service.locators.stability import STABLE, score_stability
 
 logger = logging.getLogger(__name__)
 
@@ -300,3 +306,77 @@ async def record_choice(
     finally:
         if handle is not None:
             await handle.dispose()
+
+
+# The result's ``error`` for an option the list proves is not pickable (also true of a virtual list that
+# renders only part of its options, design §4.1).
+REFUSAL_ERRORS = {
+    "option_missing": "option not shown in the list the click opened",
+    "option_disabled": "option is disabled",
+}
+
+
+async def _read_locator(result: dict, record_out: dict, root, opener_loc) -> str:
+    """A locator for a later read of the field that does not hold ``shown_before`` ('' if none is proven).
+
+    Candidates in order: the result's ``all_locators``, the field's combobox name, the opener's id when
+    it is stable (#58). The first that does not contain the old text, counts exactly 1 and resolves to
+    the opener's node wins. The node is the one the tier clicked (``record_out["opener_handle"]``): the
+    old locator may no longer resolve once the widget shows the pick."""
+    ctx = result.get("iframe_context")
+    shown = record_out["shown_before"]
+    cands = [
+        strip_frame(e["locator"], ctx)
+        for e in result.get("all_locators") or []
+        if isinstance(e, dict) and isinstance(e.get("locator"), str)
+    ]
+    handle = record_out.get("opener_handle")
+    try:
+        handle = handle or await opener_loc.element_handle(timeout=CLICK_MS)
+        if field := quote_value(record_out.get("field_name", ""), collapse=True):
+            cands.append(f"role=combobox[name={field}]")
+        opener_id = await handle.get_attribute("id")
+        if opener_id and score_stability("id", opener_id) == STABLE:
+            cands.append(css_attr("id", opener_id))
+    except Exception as e:
+        logger.debug("record tier: read locator (%s)", type(e).__name__)
+        return ""
+    for cand in dict.fromkeys(cands):
+        if not cand or shown in cand or not robot_safe(cand):
+            continue
+        try:
+            loc = root.locator(cand)
+            if await loc.count() == 1 and await loc.evaluate(SAME_NODE, handle):
+                return add_frame(cand, ctx)
+        except Exception:
+            continue
+    return ""
+
+
+async def apply_record_result(result: dict, record_out: dict, root, opener_loc) -> None:
+    """Put the record tier's outcome (``record_out``, filled by the step) on the element ``result``."""
+    handle = record_out.pop("opener_handle", None)
+    try:
+        outcome = record_out.get("outcome")
+        if outcome in REFUSAL_ERRORS:
+            result.update(
+                found=False,
+                best_locator=None,
+                record_tier=outcome,
+                error=REFUSAL_ERRORS[outcome],
+            )
+        elif outcome == "recorded":
+            result["option_locator"] = record_out["option_locator"]
+            result["option_typed"] = bool(record_out.get("option_typed"))
+            if (shown := record_out.get("shown_before")) and shown in (
+                result.get("best_locator") or ""
+            ):
+                result["read_locator"] = await _read_locator(
+                    result, {**record_out, "opener_handle": handle}, root, opener_loc
+                )
+    finally:
+        if handle is not None:
+            try:
+                await handle.dispose()
+            except Exception as e:
+                logger.debug("record tier: dispose (%s)", type(e).__name__)

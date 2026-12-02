@@ -12,7 +12,7 @@ from unittest.mock import patch
 import pytest
 from playwright.async_api import async_playwright
 
-from browser_service.agent.record_tier import apply_record_result, holds_old_text
+from browser_service.agent.record_tier import apply_record_result
 from browser_service.agent.registration import _do_interaction
 
 pytestmark = pytest.mark.integration
@@ -226,30 +226,6 @@ async def test_refused_element_not_retried(page):
     assert await page.evaluate("() => window.__listOpen()") is False  # the opener was not clicked
 
 
-@pytest.mark.parametrize(
-    "locator, shown, expected",
-    [
-        ('text="Polygon"', "Polygon", True),
-        ("text=Polygon >> #x", "Polygon", True),
-        ("text='Polygon'", "Polygon ▾", True),
-        ('text="Please select a coun"', "Please select a country", True),  # bs's 20-char text=
-        ('#x:has-text("Polygon")', "Polygon ▾", True),
-        ('#x:text("polygon")', "Polygon", True),  # case-folded
-        ('#x:text-is("Poly  gon")', "Poly gon", True),  # whitespace-collapsed
-        ('text="Choose" >> #ship', "Choose", True),
-        ('[id="qty-1"]', "1", False),  # an attribute value is never text
-        ('[data-text="Polygon"]', "Polygon", False),
-        ('role=combobox[name="Polygon"]', "Polygon", False),
-        ('text="Other"', "Polygon", False),
-        ('text="Polygon"', "", False),
-        ('text=""', "Polygon", False),
-        ("#plain", "Polygon", False),
-    ],
-)
-def test_holds_old_text(locator, shown, expected):
-    assert holds_old_text(locator, shown) is expected
-
-
 async def test_a_text_free_best_that_still_lands_is_the_read_locator(page):
     record_out: dict = {}
     await _pick(page, "exact", "Germany", record_out)
@@ -288,38 +264,79 @@ async def test_a_best_named_by_the_old_shown_value_is_never_the_read_locator(pag
     assert result["read_locator"] == '[id="ship"]'
 
 
-async def test_an_opener_the_pick_replaces_accepts_a_text_free_id_on_the_new_node(page):
+# The pick REPLACES the opener node (fixture shape ``replace``): "counts exactly 1" is no proof the
+# locator is for this field, so only the combobox name and a stable id are accepted.
+
+
+async def _replaced(page, best, entries, field_name="Shipping country"):
     record_out: dict = {}
     await _pick(page, "replace", "Germany", record_out)
-    assert await page.evaluate("() => !!document.getElementById('ship').isConnected") is True
     assert await record_out["opener_handle"].evaluate("e => e.isConnected") is False
-    result = _result('[id="ship"]', ['[id="ship"]'])
-
+    record_out["field_name"] = field_name
+    result = _result(best, entries)
     await apply_record_result(result, record_out, page, page.locator(OPENER))
-
-    assert result["read_locator"] == '[id="ship"]'
-
-
-async def test_an_opener_the_pick_replaces_rejects_a_candidate_that_still_holds_the_old_text(page):
-    record_out: dict = {}
-    await _pick(page, "replace", "Germany", record_out)
-    old = '#ship-old:has-text("Choose")'  # the old text kept in a hidden element: counts 1
-    assert await page.locator(old).count() == 1
-    result = _result(old, [old, '[id="ship"]'])
-
-    await apply_record_result(result, record_out, page, page.locator(OPENER))
-
-    assert result["read_locator"] == '[id="ship"]'
+    return result, record_out
 
 
-async def test_an_opener_the_pick_replaces_with_only_an_old_text_candidate_proves_nothing(page):
-    record_out: dict = {}
-    await _pick(page, "replace", "Germany", record_out)
-    record_out["field_name"] = ""
-    old = '#ship-old:has-text("Choose")'
-    result = _result(old, [old])
+@pytest.mark.parametrize(
+    "other",
+    [
+        pytest.param("div.box:has-text('Choose')", id="class"),
+        pytest.param('xpath=//div[contains(text(), "Choose")]', id="xpath-contains-text"),
+    ],
+)
+async def test_a_replaced_opener_never_ships_a_locator_that_lands_on_another_widget(page, other):
+    """#country still shows "Choose": both candidates count 1 there and are neither a name nor an id."""
+    result, _ = await _replaced(page, other, [other], field_name="")
+    assert await page.locator(other).count() == 1  # the OTHER widget
+    assert result["read_locator"] == '[id="ship"]'  # only the safe list: the stable id
 
     with patch("browser_service.agent.record_tier.score_stability", return_value="volatile"):
-        await apply_record_result(result, record_out, page, page.locator(OPENER))
-
+        result, record_out = await _replaced(page, other, [other], field_name="")
     assert result["read_locator"] == ""
+    assert record_out["read_refused"] is True
+
+
+async def test_a_replaced_opener_accepts_the_combobox_name(page):
+    result, _ = await _replaced(page, "div.box", ["div.box"])
+    assert result["read_locator"] == 'role=combobox[name="Shipping country"]'
+
+
+async def test_a_replaced_opener_accepts_a_stable_id_on_the_new_node(page):
+    result, _ = await _replaced(page, '[id="ship"]', ['[id="ship"]'], field_name="")
+    assert result["read_locator"] == '[id="ship"]'
+
+
+async def test_a_replaced_opener_with_a_volatile_id_and_no_field_name_proves_nothing(page):
+    with patch("browser_service.agent.record_tier.score_stability", return_value="volatile"):
+        result, record_out = await _replaced(page, '[id="ship"]', ['[id="ship"]'], field_name="")
+    assert result["read_locator"] == ""
+    assert record_out["read_refused"] is True
+
+
+async def test_a_replaced_opener_in_a_frame_gets_the_prefixed_name(page):
+    await page.goto(
+        (FIXTURES_DIR / "record_tier_dropdowns_frame.html").resolve().as_uri() + "?shape=replace",
+        wait_until="load",
+    )
+    root = page.frame_locator(FRAME)
+    await root.locator(OPENER).wait_for(state="attached")
+    record_out: dict = {}
+    await _do_interaction(
+        None,
+        page,
+        f"{FRAME} >>> #ship",
+        "elem_1",
+        None,
+        {"elem_1": {"action": "select", "value": "Germany"}},
+        set(),
+        iframe_context=FRAME,
+        record_out=record_out,
+        refused_actions=set(),
+    )
+    result = _result(f"{FRAME} >>> div.box", [f"{FRAME} >>> div.box"])
+    result["iframe_context"] = FRAME
+
+    await apply_record_result(result, record_out, root, root.locator(OPENER))
+
+    assert result["read_locator"] == f'{FRAME} >>> role=combobox[name="Shipping country"]'

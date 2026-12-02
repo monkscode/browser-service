@@ -36,7 +36,6 @@ Depends on: locators/css_tokens.py, locators/frame_locator.py, locators/stabilit
 
 import asyncio
 import logging
-import re
 import time
 from dataclasses import dataclass
 
@@ -317,66 +316,41 @@ REFUSAL_ERRORS = {
 }
 
 
-# A text-bearing segment: ``text=<lit>`` or ``:has-text(<lit>)`` / ``:text(<lit>)`` / ``:text-is(<lit>)``,
-# the literal quoted or bare (bare ends at `` >>``, or at ``)``). An attribute value is never one.
-_TEXT_SEGMENT = re.compile(
-    r"""(?:(?<![\w-])text\s*=\s*|:(?:has-text|text-is|text)\(\s*)
-        (?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^>)"']+)(?=\s*(?:>>|\)|$)))""",
-    re.VERBOSE,
-)
-
-
-def _fold(s: str) -> str:
-    return " ".join(s.split()).casefold()
-
-
-def holds_old_text(locator: str, shown: str) -> bool:
-    """True when ``locator`` has a text-bearing segment whose literal is inside the opener's ``shown`` text.
-
-    Whitespace is collapsed and case folded on both sides; bs's own ``text=`` candidate is cut to its
-    first 20 characters, and ``:has-text`` may hold a fragment, so a substring counts. Empty ``shown``
-    or an empty literal never match."""
-    shown = _fold(shown)
-    if not shown:
-        return False
-    for m in _TEXT_SEGMENT.finditer(locator):
-        lit = _fold(next((g for g in m.groups() if g is not None), ""))
-        if lit and lit in shown:
-            return True
-    return False
-
-
-async def _read_locator(result: dict, record_out: dict, root, opener_loc) -> str:
+async def _read_locator(result: dict, record_out: dict, handle, root, opener_loc) -> str:
     """A locator for a later read of the field, proved on the page as it is after the pick ('' if none is).
 
-    Candidates in order: ``best_locator``, the rest of ``all_locators``, the field's combobox name, the
-    opener's id when it is stable (#58). The node is the one the tier clicked
-    (``record_out["opener_handle"]``). While it is still connected the first candidate that counts
-    exactly 1 and resolves to it wins (a locator holding the old text no longer resolves). When the pick
-    replaced the node, the first that counts exactly 1 and holds no old text wins (``holds_old_text``:
-    an old-text candidate that still counts 1 matches something else)."""
+    ``handle`` is the node the tier clicked. While it is still connected, the candidates are
+    ``best_locator``, the rest of ``all_locators``, the field's combobox name and the opener's id when it
+    is stable (#58): the first that counts exactly 1 and resolves to the node wins. When the pick
+    replaced the node, "counts exactly 1" is no proof it is this field (a sibling widget can still show
+    the old text), so only the combobox name and the stable id are accepted, each counting exactly 1;
+    ``record_out["read_refused"]`` is set when other candidates were dropped for that."""
     ctx = result.get("iframe_context")
-    shown = record_out.get("shown_before", "")
-    cands = [
+    own: list[str] = []
+    try:
+        handle = handle or await opener_loc.element_handle(timeout=CLICK_MS)
+        if field := quote_value(record_out.get("field_name", ""), collapse=True):
+            own.append(f"role=combobox[name={field}]")
+        opener_id = await handle.get_attribute("id")
+        if opener_id and score_stability("id", opener_id) == STABLE:
+            own.append(css_attr("id", opener_id))
+        connected = await handle.evaluate("e => e.isConnected")
+    except Exception as e:
+        logger.debug("record tier: read locator (%s)", type(e).__name__)
+        return ""
+    others = [
         strip_frame(loc, ctx)
         for loc in [result.get("best_locator")]
         + [e.get("locator") for e in result.get("all_locators") or [] if isinstance(e, dict)]
         if isinstance(loc, str)
     ]
-    handle = record_out.get("opener_handle")
-    try:
-        handle = handle or await opener_loc.element_handle(timeout=CLICK_MS)
-        if field := quote_value(record_out.get("field_name", ""), collapse=True):
-            cands.append(f"role=combobox[name={field}]")
-        opener_id = await handle.get_attribute("id")
-        if opener_id and score_stability("id", opener_id) == STABLE:
-            cands.append(css_attr("id", opener_id))
-        connected = await handle.evaluate("e => e.isConnected")
-    except Exception as e:
-        logger.debug("record tier: read locator (%s)", type(e).__name__)
-        return ""
+    if connected:
+        cands = others + own
+    else:
+        cands = own
+        record_out["read_refused"] = bool(others)
     for cand in dict.fromkeys(cands):
-        if not cand or not robot_safe(cand) or (not connected and holds_old_text(cand, shown)):
+        if not cand or not robot_safe(cand):
             continue
         try:
             loc = root.locator(cand)
@@ -403,7 +377,7 @@ async def apply_record_result(result: dict, record_out: dict, root, opener_loc) 
             result["option_locator"] = record_out["option_locator"]
             result["option_typed"] = bool(record_out.get("option_typed"))
             result["read_locator"] = await _read_locator(
-                result, {**record_out, "opener_handle": handle}, root, opener_loc
+                result, record_out, handle, root, opener_loc
             )
     finally:
         if handle is not None:

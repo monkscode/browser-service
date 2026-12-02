@@ -2641,6 +2641,11 @@ def register_custom_actions(
                                 f"{'set' if result.get('read_locator') else 'none'} "
                                 f"element={params.element_id}"
                             )
+                            if _record_out.get("read_refused"):
+                                logger.info(
+                                    f"   record_tier=read_locator refused_replaced "
+                                    f"element={params.element_id}"
+                                )
                     if result.get("record_tier"):
                         # The list proves the option is absent / disabled: NOT FOUND, final. Like the
                         # verifier's NOT FOUND: no error (browser-use counts one as an agent failure) and

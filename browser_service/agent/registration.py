@@ -764,6 +764,7 @@ async def _record_tier_step(
             option_typed=res.option_typed,
             shown_before=res.shown_before,
             field_name=res.field_name,
+            own_counts=res.own_counts,
         )
         if res.outcome == "recorded" and opener_handle is not None:
             record_out["opener_handle"] = opener_handle  # apply_record_result disposes it

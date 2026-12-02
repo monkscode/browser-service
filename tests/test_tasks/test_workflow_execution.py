@@ -605,6 +605,16 @@ class TestResultExtraction:
         entry = self._final_record(workflow_harness, [self.OPTION_REFUSAL, retry])
         assert entry["found"] is False and entry["record_tier"] == "option_missing"
 
+    def test_disabled_refusal_not_replaced_by_retry(self, workflow_harness):
+        """An option_disabled refusal is final too, like option_missing."""
+        disabled = dict(
+            self.OPTION_REFUSAL, error="option is disabled", record_tier="option_disabled"
+        )
+        retry = locator_metadata("elem_2", "id=ship")
+        entry = self._final_record(workflow_harness, [disabled, retry])
+        assert entry["found"] is False and entry["record_tier"] == "option_disabled"
+        assert entry["error"] == "option is disabled"
+
     def test_refusal_not_replaced_by_a_later_rejection(self, workflow_harness):
         later = {"element_id": "elem_2", "found": False, "error": "Semantic mismatch"}
         entry = self._final_record(workflow_harness, [self.OPTION_REFUSAL, later])

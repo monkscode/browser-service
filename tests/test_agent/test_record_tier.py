@@ -12,7 +12,7 @@ a backslash), so every locator candidate is skipped — the option is still clic
 """
 
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from playwright.async_api import async_playwright
@@ -77,6 +77,17 @@ SHAPES = [
     pytest.param("highlight", "Germany", "no_match", None, False, id="highlight"),
     pytest.param("aria-live", "Atlantis", "option_missing", None, False, id="aria-live"),
     pytest.param("shadow", "Germany", "nothing_opened", None, False, id="shadow"),
+    # an option that shows "Germany" and keeps the code "de" (data-value / value, any case): the value names
+    # it for browser-use's own select, so the tier falls through instead of refusing
+    pytest.param("code-data", "de", "no_match", None, False, id="code-data"),
+    pytest.param("code-data", " DE ", "no_match", None, False, id="code-data-case-trim"),
+    pytest.param("code-value", "de", "no_match", None, False, id="code-value"),
+    pytest.param("code-hidden-option", "de", "no_match", None, False, id="code-hidden-option"),
+    # ... a value no code names is still refused, and a typed value copied into an input's value attribute is no code
+    pytest.param("code-data", "Atlantis", "option_missing", None, False, id="code-data-missing"),
+    pytest.param("search-attr", "Atlantis", "option_missing", None, True, id="search-attr-missing"),
+    # two new exact options: ambiguous, nothing is clicked
+    pytest.param("two-exact", "Germany", "no_match", None, False, id="two-exact"),
 ]
 RECORDED = [p for p in SHAPES if p.values[2] == "recorded"]
 
@@ -115,6 +126,7 @@ async def test_record_outcome(page, shape, value, outcome, pick, typed):
     assert (res.option_locator is not None) == (outcome == "recorded")
     assert res.shown_before == "Choose" or shape in (
         "search",
+        "search-attr",
         "datalist",
         "plaininput",
         "suggest",
@@ -208,3 +220,39 @@ async def test_an_input_without_a_popup_is_left_untyped(page, shape):
     await record_choice(page, page, page.locator(OPENER), "Paris", None, opener_selector=OPENER)
 
     assert await page.locator(OPENER).input_value() == ""
+
+
+@pytest.mark.parametrize(
+    "shape, value", [("code-data", "de"), ("two-exact", "Germany"), ("twonear", "Germany")]
+)
+async def test_a_fall_through_leaves_the_list_open_and_types_nothing(page, shape, value):
+    """A named code and an ambiguous match both hand the step on: no Escape, no typing, no option click."""
+    await _open(page, shape)
+
+    res = await record_choice(page, page, page.locator(OPENER), value, None, opener_selector=OPENER)
+
+    assert res.outcome == "no_match" and res.clicked is True and res.option_typed is False
+    assert await page.evaluate("() => window.__listOpen()") is True
+    assert await page.evaluate("() => window.__picks") == []
+
+
+async def test_the_option_is_clicked_by_the_handle_that_was_proved(page):
+    """The list re-renders between the proof and the click: a same-text node now sits where the
+    selector points, but it is not the option that was proved, so nothing is clicked."""
+    await _open(page, "exact")
+
+    async def proved_then_rerendered(root, handle, opener_selector, info, text):
+        await handle.evaluate(
+            """e => { const n = e.cloneNode(true);
+              n.addEventListener('click', () => window.__picks.push('ship:rerendered'));
+              e.replaceWith(n); }"""
+        )
+        return f"role=option[name={text!r}]".replace("'", '"')
+
+    with patch("browser_service.agent.record_tier._option_locator", proved_then_rerendered):
+        res = await record_choice(
+            page, page, page.locator(OPENER), "Germany", None, opener_selector=OPENER
+        )
+
+    assert res.outcome == "click_failed" and res.option_locator is None
+    assert await page.evaluate("() => window.__picks") == []

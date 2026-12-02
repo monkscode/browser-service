@@ -19,6 +19,9 @@ click-opened list is all there is to go on: only a value typed into a popup inpu
 there; a read-only or disabled input is no such opener; the caller falls through), no_match (a list
 opened, it holds the value only as a fragment, as a longer word or in several options),
 click_failed, frame_unreachable (the first evaluate raised, nothing was clicked).
+A value that is no option's text but is the ``data-value`` / ``value`` code of an option in the scope is
+never refused (browser-use's select matches it too): no_match. Two or more new exact matches are
+ambiguous: no_match, nothing clicked. The option is clicked through the handle that was proved.
 option_missing and option_disabled press Escape before returning.
 
 Locator text goes through bs #43 / #60's ``quote_value``: a value Robot would change (a
@@ -40,7 +43,7 @@ Depends on: locators/css_tokens.py, locators/frame_locator.py, locators/stabilit
 import asyncio
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from browser_service.locators.css_tokens import css_attr, css_class, quote_value, robot_safe
 from browser_service.locators.frame_locator import add_frame, strip_frame
@@ -108,7 +111,7 @@ OPENER_JS = """e => {
   const inner = e.querySelector('[aria-controls],[aria-owns]');
   if (inner) owned.push(inner.getAttribute('aria-controls'), inner.getAttribute('aria-owns'));
   const textInput = e.tagName === 'INPUT' && !e.readOnly && !e.disabled && !['button', 'submit', 'reset', 'image', 'checkbox', 'radio', 'file', 'range', 'color'].includes(e.type);
-  return {shown: norm(e.innerText || e.value), name, owned: owned.filter(Boolean), textInput};
+  return {shown: norm(e.innerText || e.value), name, owned: owned.filter(Boolean), textInput, id: e.id || ''};
 }"""
 
 MARK = (
@@ -127,7 +130,7 @@ FIND = (
     + """
   const d = r.ownerDocument, W = d.defaultView, B = W.__rr;
   // the opener's parent was replaced: nothing is known about the new one, never widen to the document
-  if (B.scope && !B.scope.isConnected) { B.hit = null; return {exact: 0, near: 0, opened: false, contains: false, disabled: false, editable: false, text: null, lost: true}; }
+  if (B.scope && !B.scope.isConnected) { B.hit = null; return {exact: 0, near: 0, opened: false, contains: false, code: false, disabled: false, editable: false, text: null, lost: true}; }
   const sc = B.scope || d;
   // typed into only when the input declares a popup and has no native list: a plain field or a datalist input is left alone
   const popupInput = a => !a.hasAttribute('list') && (a.getAttribute('role') === 'combobox' || a.hasAttribute('aria-autocomplete')
@@ -138,9 +141,14 @@ FIND = (
   B.opened = B.opened || listOf(sc).some(e => !B.list.has(e));  // sticky: seen once after the click counts
   const lv = v.toLowerCase();
   const contains = all(sc).some(e => !B.seen.has(e) && shown(e) && !live(e) && norm(e.textContent).toLowerCase().includes(lv));
-  B.hit = ex[0] || (near.length === 1 ? near[0] : null);
+  // the value as a code some option keeps (data-value / value): browser-use's own select matches it, so it is no refusal.
+  // Never an input's value attribute: React copies a typed value there.
+  const code = Array.from(sc.querySelectorAll('[data-value],[value]')).some(e => !['INPUT', 'TEXTAREA'].includes(e.tagName)
+    && [e.getAttribute('data-value'), e.getAttribute('value')].some(c => c !== null && c.trim().toLowerCase() === lv.trim()));
+  // two or more new exact options are ambiguous: no hit, never the first of them
+  B.hit = ex.length === 1 ? ex[0] : (!ex.length && near.length === 1 ? near[0] : null);
   const h = B.hit, a = d.activeElement;
-  return {exact: ex.length, near: near.length, opened: B.opened, contains,
+  return {exact: ex.length, near: near.length, opened: B.opened, contains, code,
           disabled: !!(h && isDisabled(h)),
           editable: !!a && a.tagName === 'INPUT' && !a.readOnly && !a.disabled && popupInput(a),
           text: h ? norm(h.textContent) : null}; }"""
@@ -168,6 +176,14 @@ class RecordResult:
     clicked: bool = False  # the opener was clicked
     shown_before: str = ""  # the opener's normalised text / value before the click
     field_name: str = ""  # the field's name read from the opener
+    # how many nodes each own read-locator candidate matched BEFORE the opener click (candidate -> count)
+    own_counts: dict[str, int] = field(default_factory=dict)
+
+
+def _has_pick(st: dict, exact_only: bool = False) -> bool:
+    """FIND named one option to pick: exactly one exact match, else (unless ``exact_only``) exactly one near
+    match. Two or more exact matches are ambiguous, the same as two near ones."""
+    return st["exact"] == 1 or (not exact_only and st["exact"] == 0 and st["near"] == 1)
 
 
 async def _poll(root, value: str, secs: float, exact_only: bool = False) -> dict:
@@ -181,13 +197,36 @@ async def _poll(root, value: str, secs: float, exact_only: bool = False) -> dict
         last = sig
         if st.get("lost"):
             return st
-        if st["exact"] or (not exact_only and st["near"] == 1):
+        if _has_pick(st, exact_only):
             return st
         if st["opened"] and st["near"] == 1 and stable >= STABLE_POLLS:
             return st
         if time.monotonic() - start >= secs:
             return st
         await asyncio.sleep(POLL_S)
+
+
+def _own_candidates(field_name: str, opener_id: str | None) -> list[str]:
+    """The field's own read-locator candidates: its combobox name and, when stable (#58), its id.
+
+    One builder for the count taken before the click and the proof after the pick, so the strings match."""
+    own: list[str] = []
+    if name := quote_value(field_name, collapse=True):
+        own.append(f"role=combobox[name={name}]")
+    if opener_id and score_stability("id", opener_id) == STABLE:
+        own.append(css_attr("id", opener_id))
+    return own
+
+
+async def _own_counts(root, field_name: str, opener_id: str | None) -> dict[str, int]:
+    """How many nodes each own candidate matches now; a candidate that cannot be counted has no entry."""
+    counts: dict[str, int] = {}
+    for cand in _own_candidates(field_name, opener_id):
+        try:
+            counts[cand] = await root.locator(cand).count()
+        except Exception as e:
+            logger.debug("record tier: own count (%s)", type(e).__name__)
+    return counts
 
 
 async def _escape(page) -> None:
@@ -261,6 +300,7 @@ async def record_choice(
     res = RecordResult(
         "click_failed", shown_before=info.get("shown", ""), field_name=info.get("name", "")
     )
+    res.own_counts = await _own_counts(root, res.field_name, info.get("id"))
     handle = None
     try:
         await loc.click(timeout=CLICK_MS)
@@ -274,9 +314,9 @@ async def record_choice(
         opened = (
             st["opened"] or res.option_typed
         )  # typing the value and finding nothing is evidence too
-        if not (st["exact"] or st["near"] == 1) and opened:
+        if not _has_pick(st) and opened:
             st = await _poll(root, value, max(0.0, TOTAL_S - (time.monotonic() - start)))
-        if not (st["exact"] or st["near"] == 1):
+        if not _has_pick(st):
             if not opened or st.get(
                 "lost"
             ):  # a lost scope never refuses: the caller's own path decides
@@ -286,6 +326,9 @@ async def record_choice(
             elif info.get("textInput") and not res.option_typed:
                 # a text input's own list may show only some options: only a typed value is proof
                 res.outcome = "nothing_opened"
+            elif st["code"]:
+                # the value is a code an option keeps (data-value / value): browser-use's select matches it, so no refusal
+                res.outcome = "no_match"
             else:
                 res.outcome = "option_missing"
                 await _escape(active_page)
@@ -304,7 +347,8 @@ async def record_choice(
             await handle.click(timeout=CLICK_MS)
             res.outcome = "no_unique_locator"
             return res
-        await root.locator(cand).click(timeout=CLICK_MS)
+        # the node that was proved: a re-render must not redirect the click
+        await handle.click(timeout=CLICK_MS)
         res.option_locator = add_frame(cand, iframe_context)
         res.outcome = "recorded"
         return res
@@ -332,21 +376,37 @@ async def _read_locator(
 ) -> str:
     """A locator for a later read of the field, proved on the page as it is after the pick ('' if none is).
 
-    ``handle`` is the node the tier clicked. While it is still connected, the candidates are
+    A ``handle`` passed in stays the caller's; one fetched here from ``opener_loc`` is disposed here."""
+    acquired = None
+    try:
+        if handle is None:
+            handle = acquired = await opener_loc.element_handle(timeout=CLICK_MS)
+        return await _prove_read_locator(result, record_out, handle, root, iframe_context)
+    except Exception as e:
+        logger.debug("record tier: read locator (%s)", type(e).__name__)
+        return ""
+    finally:
+        if acquired is not None:
+            try:
+                await acquired.dispose()
+            except Exception as e:
+                logger.debug("record tier: dispose (%s)", type(e).__name__)
+
+
+async def _prove_read_locator(
+    result: dict, record_out: dict, handle, root, iframe_context: str | None
+) -> str:
+    """``handle`` is the node the tier clicked. While it is still connected, the candidates are
     ``best_locator``, the rest of ``all_locators``, the field's combobox name and the opener's id when it
     is stable (#58): the first that counts exactly 1 and resolves to the node wins. When the pick
     replaced the node, "counts exactly 1" is no proof it is this field (a sibling widget can still show
-    the old text), so only the combobox name and the stable id are accepted, each counting exactly 1;
+    the old text), so only the combobox name and the stable id are accepted, each counting exactly 1
+    now AND before the pick (``record_out["own_counts"]``, a missing count is no proof; a name two fields
+    shared would otherwise be accepted the moment the other one goes);
     ``record_out["read_refused"]`` is set when other candidates were dropped for that."""
     ctx = iframe_context or result.get("iframe_context")  # some exits never set the key
-    own: list[str] = []
     try:
-        handle = handle or await opener_loc.element_handle(timeout=CLICK_MS)
-        if field := quote_value(record_out.get("field_name", ""), collapse=True):
-            own.append(f"role=combobox[name={field}]")
-        opener_id = await handle.get_attribute("id")
-        if opener_id and score_stability("id", opener_id) == STABLE:
-            own.append(css_attr("id", opener_id))
+        own = _own_candidates(record_out.get("field_name", ""), await handle.get_attribute("id"))
         connected = await handle.evaluate("e => e.isConnected")
     except Exception as e:
         logger.debug("record tier: read locator (%s)", type(e).__name__)
@@ -362,8 +422,9 @@ async def _read_locator(
     else:
         cands = own
         record_out["read_refused"] = bool(others)
+    before = record_out.get("own_counts") or {}
     for cand in dict.fromkeys(cands):
-        if not cand or not robot_safe(cand):
+        if not cand or not robot_safe(cand) or (not connected and before.get(cand) != 1):
             continue
         try:
             loc = root.locator(cand)

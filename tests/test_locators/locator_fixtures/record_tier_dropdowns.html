@@ -24,8 +24,11 @@ var SETS = {
   twonear: ['India', 'East Germany', 'West Germany', 'Brazil'],
   partial: ['Alpha', 'Beta', 'Gamma'],
   quote: ['India', 'O\'Brien "Q"', 'Brazil'],
-  backslash: ['India', '$5 \\ Plan', 'Brazil']
+  backslash: ['India', '$5 \\ Plan', 'Brazil'],
+  twoexact: ['India', 'Germany', 'Germany', 'Brazil']
 };
+// the codes some widgets keep on an option (data-value / value) while it shows the name
+var CODES = { India: 'in', Canada: 'ca', Germany: 'de', Brazil: 'br' };
 // shape -> {kind, opts, delay, dis}
 var CFG = {
   'near': { opts: 'near' }, 'twonear': { opts: 'twonear' }, 'case': { opts: 'case' }, 'partial': { opts: 'partial' },
@@ -33,13 +36,17 @@ var CFG = {
   'disabled-attr': { dis: 'Germany' }, 'disabled-class': { kind: 'plain', dis: 'Germany' },
   'disabled-inner-link': { kind: 'link', dis: 'Germany' },
   'tipbox': { kind: 'tipbox' }, 'search': { kind: 'search' }, 'datalist': { kind: 'datalist' }, 'plaininput': { kind: 'plaininput' }, 'suggest': { kind: 'suggest' }, 'readonly': { kind: 'readonly' }, 'suggest-dis': { kind: 'suggest', dis: 'Paris', focus: ['Paris', 'Rome'] }, 'shadow': { kind: 'shadow' }, 'other-list': { kind: 'other' }, 'rerender': { kind: 'rerender' }, 'late-rerender': { kind: 'late' }, 'selflabel': { selfLabel: true }, 'replace': { replace: true },
+  'replace-dup': { replace: true, sameName: true },
+  'two-exact': { opts: 'twoexact' },
+  'code-data': { codes: 'data-value' }, 'code-value': { codes: 'value' },
+  'code-hidden-option': { hiddenSelect: true }, 'search-attr': { kind: 'search', copyAttr: true },
   'delay-300': { delay: 300 }, 'delay-1200': { delay: 1200 }, 'delay-2500': { delay: 2500 },
   'highlight': { kind: 'ts', opts: 'twonear' }
 };
 var C = CFG[SHAPE] || {};
 var KIND = C.kind || 'aria';
 var OPTS = SETS[C.opts] || BASE;
-var FIELDS = [['country', 'Country'], ['ship', 'Shipping country']];
+var FIELDS = [['country', 'Country'], ['ship', C.sameName ? 'Country' : 'Shipping country']];
 var closers = [], opens = {};
 
 function el(tag, attrs, text) {
@@ -78,6 +85,7 @@ var build = {
     OPTS.forEach(function (o) {
       var d = el('div', { role: 'option', 'class': 'opt' }, o);
       if (C.dis === o) d.setAttribute('aria-disabled', 'true');
+      if (C.codes) d.setAttribute(C.codes, CODES[o]);
       d.addEventListener('click', function () {
         if (d.getAttribute('aria-disabled') === 'true') return;
         choose(k, c, o, function () { show(false); });
@@ -91,6 +99,9 @@ var build = {
     }
     c.addEventListener('click', function () { show(list.hidden); });
     f.appendChild(c); f.appendChild(list); if (live) f.appendChild(live);
+    if (C.hiddenSelect) {  // a hidden native select behind the widget, holding the code
+      var hs = el('select', { hidden: '' }); hs.appendChild(el('option', { value: 'de' }, 'Deutschland')); f.appendChild(hs);
+    }
     opens[k] = function () { return !list.hidden; }; closers.push(function () { show(false); });
   },
   plain: function (f, k, l) {
@@ -233,6 +244,7 @@ var build = {
     inp.addEventListener('focus', hint); inp.addEventListener('click', hint);
     inp.addEventListener('input', function () {
       var q = inp.value.trim().toLowerCase();
+      if (C.copyAttr) inp.setAttribute('value', inp.value);  // what React does with a controlled input
       var hits = OPTS.filter(function (o) { return q && o.toLowerCase().indexOf(q) >= 0; });
       render(hits.length ? hits.map(function (o) {
         var li = el('li', { role: 'option', 'class': 'opt' }, o);

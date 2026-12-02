@@ -7,7 +7,7 @@ Pages are the record tier's own fixture (``record_tier_dropdowns.html?shape=<key
 """
 
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from playwright.async_api import async_playwright
@@ -338,3 +338,52 @@ async def test_a_replaced_opener_in_a_frame_gets_the_prefixed_name(page):
     await apply_record_result(result, record_out, root, root.locator(OPENER), FRAME)
 
     assert result["read_locator"] == f'{FRAME} >>> role=combobox[name="Shipping country"]'
+
+
+async def test_a_replaced_opener_never_takes_a_name_that_only_became_unique(page):
+    """Two comboboxes are named "Country" before the pick. The other one goes away afterwards, so the
+    name counts 1 now, but it counted 2 before: it is no proof of this field. The stable id still is."""
+    record_out: dict = {}
+    await _pick(page, "replace-dup", "Germany", record_out)
+    assert record_out["field_name"] == "Country"
+    await page.evaluate("() => document.getElementById('country').remove()")
+    assert await page.locator('role=combobox[name="Country"]').count() == 1
+    result = _result("div.box", ["div.box"])
+
+    await apply_record_result(result, record_out, page, page.locator(OPENER))
+
+    assert result["read_locator"] == '[id="ship"]'
+
+
+async def test_a_replaced_opener_with_no_count_from_before_the_pick_accepts_nothing(page):
+    record_out: dict = {}
+    await _pick(page, "replace", "Germany", record_out)
+    record_out.pop("own_counts")
+    result = _result("div.box", ["div.box"])
+
+    await apply_record_result(result, record_out, page, page.locator(OPENER))
+
+    assert result["read_locator"] == ""
+
+
+async def test_the_handle_the_read_locator_acquires_itself_is_disposed(page):
+    """No handle from before the pick: the opener's own is fetched, used, and not left behind."""
+    record_out: dict = {}
+    await _pick(page, "exact", "Germany", record_out)
+    await record_out.pop("opener_handle").dispose()
+    acquired = []
+    real = page.locator(OPENER)
+
+    async def element_handle(**kwargs):
+        acquired.append(await real.element_handle(**kwargs))
+        return acquired[0]
+
+    opener = MagicMock(wraps=real)
+    opener.element_handle = element_handle
+    result = _result(OPENER, [OPENER])
+
+    await apply_record_result(result, record_out, page, opener)
+
+    assert result["read_locator"] == OPENER and len(acquired) == 1
+    with pytest.raises(Exception):
+        await acquired[0].evaluate("e => e.tagName")

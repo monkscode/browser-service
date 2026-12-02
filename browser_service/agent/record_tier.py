@@ -66,7 +66,7 @@ STABLE_POLLS = 3  # an open list that held still this long with one near match i
 CLICK_MS = 3000
 
 _JS = r"""
-const norm = s => (s || '').replace(/\s+/g, ' ').trim();
+const norm = s => (s || '').replace(/[\u200b\u00ad]/g, '').trim().replace(/\s+/g, ' ');  // Playwright's normalizeWhiteSpace
 const shown = e => { const r = e.getBoundingClientRect(); if (r.width < 2 || r.height < 2) return false;
   return e.checkVisibility ? e.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}) : true; };
 const all = d => Array.from(d.querySelectorAll(d.nodeType === 9 ? 'body *' : '*')).filter(e => !['SCRIPT', 'STYLE', 'OPTION', 'SELECT'].includes(e.tagName));
@@ -211,7 +211,7 @@ async def _poll(root, value: str, secs: float, exact_only: bool = False) -> dict
 # whitespace-normalised label). True when either holds the value.
 TODAY_ROUTES = r"""(e, v) => {
   const t = v.toLowerCase();
-  const norm = s => (s || '').replace(/\s+/g, ' ').trim();
+  const norm = s => (s || '').replace(/[\u200b\u00ad]/g, '').trim().replace(/\s+/g, ' ');  // Playwright's normalizeWhiteSpace
   const hasItem = items => Array.from(items).some(i => i.textContent
     && (i.textContent.trim().toLowerCase() === t || (i.getAttribute('data-value') || '').toLowerCase() === t));
   const attempt = el => {  // null: not a dropdown
@@ -234,7 +234,7 @@ TODAY_ROUTES = r"""(e, v) => {
     const label = el.closest('label');
     if (label && label.control) el = label.control;
   }
-  return el.tagName === 'SELECT' && Array.from(el.options).some(o => o.value === v || o.label === v || norm(o.label) === norm(v));
+  return el.nodeName.toLowerCase() === 'select' && Array.from(el.options).some(o => o.value === v || o.label === v || norm(o.label) === norm(v));  // nodeName: XHTML keeps the case of tagName
 }"""
 
 

@@ -25,7 +25,8 @@ var SETS = {
   partial: ['Alpha', 'Beta', 'Gamma'],
   quote: ['India', 'O\'Brien "Q"', 'Brazil'],
   backslash: ['India', '$5 \\ Plan', 'Brazil'],
-  twoexact: ['India', 'Germany', 'Germany', 'Brazil']
+  twoexact: ['India', 'Germany', 'Germany', 'Brazil'],
+  shy: ['India', 'Ger' + String.fromCharCode(173) + 'many', 'Brazil']
 };
 // the codes some widgets keep on an option (data-value / value) while it shows the name
 var CODES = { India: 'in', Canada: 'ca', Germany: 'de', Brazil: 'br' };
@@ -47,6 +48,9 @@ var CFG = {
   'reach-select': { kind: 'reach', inner: '<div><div><select hidden><option value="de">Deutschland</option></select></div></div>' },
   'reach-hidden-text': { kind: 'reach', openerRole: 'listbox', inner: '<div role="option" hidden>Atlantis</div>' },
   'reach-label': { kind: 'reach', inLabel: '<select hidden><option value="de">Deutschland</option></select>' },
+  // Playwright's text normalisation drops soft hyphens: the label's select option and the listed option both read "Germany"
+  'reach-label-shy': { kind: 'reach', opts: 'partial', inLabel: '<select hidden><option>India</option><option>Ger&shy;many</option></select>' },
+  'shy-list': { opts: 'shy' },
   // react-select: the wrapper around the typed input echoes the typed text as data-value; the list shows other options
   'rs-wrapper': { kind: 'search', wrapAttr: true },
   // rows visible BEFORE the click are re-labelled by it: two now read "Germany" exactly

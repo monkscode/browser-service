@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from playwright.async_api import async_playwright
 
-from browser_service.agent.record_tier import record_choice
+from browser_service.agent.record_tier import TODAY_ROUTES, record_choice
 from browser_service.locators.frame_locator import strip_frame
 
 pytestmark = pytest.mark.integration
@@ -104,6 +104,19 @@ SHAPES = [
     pytest.param("two-exact", "Germany", "no_match", None, False, id="two-exact"),
     # rows visible before the click, re-labelled by it so two read "Germany": ambiguous, never a refusal
     pytest.param("relabel", "Germany", "no_match", None, False, id="relabelled-rows"),
+    # Playwright drops soft hyphens when it normalises text: a select option "Ger-soft-hyphen-many" is "Germany" to select_option
+    pytest.param(
+        "reach-label-shy", "Germany", "no_match", None, False, id="label-select-soft-hyphen"
+    ),
+    # ... and a listed option "Ger-soft-hyphen-many" is the exact text "Germany" to Tier 2's get_by_text
+    pytest.param(
+        "shy-list",
+        "Germany",
+        "recorded",
+        "ship:Ger\N{SOFT HYPHEN}many",
+        False,
+        id="list-soft-hyphen",
+    ),
 ]
 RECORDED = [p for p in SHAPES if p.values[2] == "recorded"]
 
@@ -272,3 +285,18 @@ async def test_the_option_is_clicked_by_the_handle_that_was_proved(page):
 
     assert res.outcome == "click_failed" and res.option_locator is None
     assert await page.evaluate("() => window.__picks") == []
+
+
+async def test_the_select_check_reads_a_select_in_an_xhtml_document(page, tmp_path):
+    """XHTML keeps a tag's case, so ``tagName`` of a select is "select": the label's select must still be found."""
+    doc = tmp_path / "page.xhtml"
+    doc.write_text(
+        '<html xmlns="http://www.w3.org/1999/xhtml"><body><label><div id="ship">Choose</div>'
+        '<select style="display:none"><option value="de">Deutschland</option></select></label></body></html>',
+        encoding="utf-8",
+    )
+    await page.goto(doc.as_uri(), wait_until="load")
+    assert await page.evaluate("() => document.getElementById('ship').nodeName") == "div"
+
+    assert await page.locator(OPENER).evaluate(TODAY_ROUTES, "de") is True
+    assert await page.locator(OPENER).evaluate(TODAY_ROUTES, "Atlantis") is False

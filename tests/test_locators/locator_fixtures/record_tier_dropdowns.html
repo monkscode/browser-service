@@ -32,7 +32,7 @@ var CFG = {
   'quote': { opts: 'quote' }, 'backslash': { opts: 'backslash' },
   'disabled-attr': { dis: 'Germany' }, 'disabled-class': { kind: 'plain', dis: 'Germany' },
   'disabled-inner-link': { kind: 'link', dis: 'Germany' },
-  'tipbox': { kind: 'tipbox' }, 'search': { kind: 'search' }, 'datalist': { kind: 'datalist' }, 'plaininput': { kind: 'plaininput' },'shadow': { kind: 'shadow' }, 'other-list': { kind: 'other' }, 'rerender': { kind: 'rerender' }, 'late-rerender': { kind: 'late' }, 'selflabel': { selfLabel: true }, 'replace': { replace: true },
+  'tipbox': { kind: 'tipbox' }, 'search': { kind: 'search' }, 'datalist': { kind: 'datalist' }, 'plaininput': { kind: 'plaininput' }, 'suggest': { kind: 'suggest' }, 'suggest-dis': { kind: 'suggest', dis: 'Paris', focus: ['Paris', 'Rome'] }, 'shadow': { kind: 'shadow' }, 'other-list': { kind: 'other' }, 'rerender': { kind: 'rerender' }, 'late-rerender': { kind: 'late' }, 'selflabel': { selfLabel: true }, 'replace': { replace: true },
   'delay-300': { delay: 300 }, 'delay-1200': { delay: 1200 }, 'delay-2500': { delay: 2500 },
   'highlight': { kind: 'ts', opts: 'twonear' }
 };
@@ -256,6 +256,31 @@ var build = {
     f.appendChild(el('label', { 'for': k }, l));
     f.appendChild(el('input', { id: k, style: 'width:220px' }));
     opens[k] = function () { return false; };
+  },
+  // a plain text field (no ARIA) whose list on focus shows only SOME options; typing filters the full set
+  suggest: function (f, k, l) {
+    f.appendChild(el('label', { 'for': k }, l));
+    var inp = el('input', { id: k, style: 'width:220px' });
+    var ul = el('ul', { id: k + '-list', hidden: '' });
+    var FULL = ['Paris', 'Rome', 'Berlin', 'Madrid', 'Lisbon'];
+    function render(items) {
+      ul.innerHTML = '';
+      items.forEach(function (o) {
+        var li = el('li', { 'class': 'opt' }, o);
+        if (C.dis === o) li.setAttribute('aria-disabled', 'true');
+        else li.addEventListener('click', function () { window.__picks.push(k + ':' + o); inp.value = o; ul.hidden = true; });
+        ul.appendChild(li);
+      });
+      ul.hidden = false;
+    }
+    function some() { render(C.focus || ['Rome', 'Berlin']); }
+    inp.addEventListener('focus', some); inp.addEventListener('click', some);
+    inp.addEventListener('input', function () {
+      var q = inp.value.trim().toLowerCase();
+      render(FULL.filter(function (o) { return q && o.toLowerCase().indexOf(q) >= 0; }));
+    });
+    f.appendChild(inp); f.appendChild(ul);
+    opens[k] = function () { return !ul.hidden; }; closers.push(function () { ul.hidden = true; });
   },
   // the aria widget inside an OPEN shadow root: the tier's document scans do not see into it
   shadow: function (f, k, l) {

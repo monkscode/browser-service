@@ -14,7 +14,8 @@ replay (opener click, optional text, option click).
 
 Outcomes (``RecordResult.outcome``): recorded, no_unique_locator (the option was clicked by
 handle, no locator), option_missing (a list opened and nothing in it contains the value),
-option_disabled, nothing_opened (no list opened: the caller falls through), no_match (a list
+option_disabled, nothing_opened (no list opened, or a text input opener whose own click-opened list is all there is
+to go on: only a value typed into a popup input proves an option missing there; the caller falls through), no_match (a list
 opened, it holds the value only as a fragment, as a longer word or in several options),
 click_failed, frame_unreachable (the first evaluate raised, nothing was clicked).
 option_missing and option_disabled press Escape before returning.
@@ -105,7 +106,8 @@ OPENER_JS = """e => {
   const owned = [e.getAttribute('aria-controls'), e.getAttribute('aria-owns')];
   const inner = e.querySelector('[aria-controls],[aria-owns]');
   if (inner) owned.push(inner.getAttribute('aria-controls'), inner.getAttribute('aria-owns'));
-  return {shown: norm(e.innerText || e.value), name, owned: owned.filter(Boolean)};
+  const textInput = e.tagName === 'INPUT' && !['button', 'submit', 'reset', 'image', 'checkbox', 'radio', 'file', 'range', 'color'].includes(e.type);
+  return {shown: norm(e.innerText || e.value), name, owned: owned.filter(Boolean), textInput};
 }"""
 
 MARK = (
@@ -280,6 +282,9 @@ async def record_choice(
                 res.outcome = "nothing_opened"
             elif st["contains"]:
                 res.outcome = "no_match"
+            elif info.get("textInput") and not res.option_typed:
+                # a text input's own list may show only some options: only a typed value is proof
+                res.outcome = "nothing_opened"
             else:
                 res.outcome = "option_missing"
                 await _escape(active_page)

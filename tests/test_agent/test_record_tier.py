@@ -58,6 +58,11 @@ SHAPES = [
     # an input that declares no popup (or backs its list with a native datalist) is never typed in
     pytest.param("datalist", "Paris", "nothing_opened", None, False, id="datalist"),
     pytest.param("plaininput", "Paris", "nothing_opened", None, False, id="plain-input"),
+    # a plain text input whose click lists only SOME options is no proof the option is missing: a fall-through
+    pytest.param("suggest", "Paris", "nothing_opened", None, False, id="suggest-partial"),
+    pytest.param("suggest", "Atlantis", "nothing_opened", None, False, id="suggest-absent"),
+    # ... but an option it lists and disables is still refused
+    pytest.param("suggest-dis", "Paris", "option_disabled", None, False, id="suggest-disabled"),
     pytest.param("delay-300", "Germany", "recorded", "ship:Germany", False, id="delay-300"),
     pytest.param("delay-1200", "Germany", "recorded", "ship:Germany", False, id="delay-1200"),
     pytest.param("delay-2500", "Germany", "recorded", "ship:Germany", False, id="delay-2500"),
@@ -105,7 +110,13 @@ async def test_record_outcome(page, shape, value, outcome, pick, typed):
     assert res.clicked is True
     assert res.option_typed is typed
     assert (res.option_locator is not None) == (outcome == "recorded")
-    assert res.shown_before == "Choose" or shape in ("search", "datalist", "plaininput")
+    assert res.shown_before == "Choose" or shape in (
+        "search",
+        "datalist",
+        "plaininput",
+        "suggest",
+        "suggest-dis",
+    )
     if shape not in ("tipbox", "shadow"):
         # A refusal presses Escape; a pick closes the list; a no_match / fall-through leaves it.
         if outcome in ("option_disabled", "option_missing", "recorded", "no_unique_locator"):
@@ -186,7 +197,7 @@ async def test_logs_hold_the_exception_type_never_its_message(page, caplog):
     assert "RuntimeError" in caplog.text and "MARKER" not in caplog.text
 
 
-@pytest.mark.parametrize("shape", ["datalist", "plaininput"])
+@pytest.mark.parametrize("shape", ["datalist", "plaininput", "suggest"])
 async def test_an_input_without_a_popup_is_left_untyped(page, shape):
     await _open(page, shape)
 

@@ -1,0 +1,425 @@
+<!doctype html>
+<!-- Fixture for the dropdown record tier (agent/record_tier.py). ONE page; ?shape=<key> picks the widget
+     and its option set, so each test loads a fresh document. Two fields, "country" and "ship"
+     (Shipping country); the tests act on #ship. An option click pushes "<field>:<option>" onto
+     window.__picks and closes the list; window.__listOpen() says whether #ship's list is showing.
+     Hand-written widgets only: aria combobox, plain ul, link menu, Tom Select-like, type-to-search, shadow root,
+     reach (an opener holding hidden children, or inside a label), relabel (rows re-labelled by the click),
+     btn (a button opener beside a combobox of the same name). -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>record tier dropdowns</title>
+<style>
+  .field { margin: 24px 0; }
+  .box { border: 1px solid #999; padding: 8px; width: 220px; cursor: pointer; }
+  .opt { padding: 6px; cursor: pointer; }
+</style>
+<script>
+window.__picks = [];
+var Q = new URLSearchParams(location.search);
+var SHAPE = Q.get('shape') || 'exact';
+var BASE = ['India', 'Canada', 'Germany', 'Brazil'];
+var SETS = {
+  near: ['India', 'Canada', 'Germany (DE)', 'Brazil'],
+  case: ['India', 'Canada', 'GERMANY', 'Brazil'],
+  twonear: ['India', 'East Germany', 'West Germany', 'Brazil'],
+  partial: ['Alpha', 'Beta', 'Gamma'],
+  quote: ['India', 'O\'Brien "Q"', 'Brazil'],
+  backslash: ['India', '$5 \\ Plan', 'Brazil'],
+  twoexact: ['India', 'Germany', 'Germany', 'Brazil'],
+  shy: ['India', 'Ger' + String.fromCharCode(173) + 'many', 'Brazil'],
+  zwsp: ['India', 'Ger' + String.fromCharCode(8203) + 'many', 'Brazil']
+};
+// the codes some widgets keep on an option while it shows the name (only data-value is used: shape code-data)
+var CODES = { India: 'in', Canada: 'ca', Germany: 'de', Brazil: 'br' };
+// shape -> {kind, opts, delay, dis}
+var CFG = {
+  'near': { opts: 'near' }, 'twonear': { opts: 'twonear' }, 'case': { opts: 'case' }, 'partial': { opts: 'partial' },
+  'quote': { opts: 'quote' }, 'backslash': { opts: 'backslash' },
+  'disabled-attr': { dis: 'Germany' }, 'disabled-class': { kind: 'plain', dis: 'Germany' },
+  'disabled-inner-link': { kind: 'link', dis: 'Germany' },
+  'tipbox': { kind: 'tipbox' }, 'search': { kind: 'search' }, 'datalist': { kind: 'datalist' }, 'plaininput': { kind: 'plaininput' }, 'suggest': { kind: 'suggest' }, 'readonly': { kind: 'readonly' }, 'suggest-dis': { kind: 'suggest', dis: 'Paris', focus: ['Paris', 'Rome'] }, 'shadow': { kind: 'shadow' }, 'other-list': { kind: 'other' }, 'rerender': { kind: 'rerender' }, 'late-rerender': { kind: 'late' }, 'selflabel': { selfLabel: true }, 'replace': { replace: true },
+  'replace-dup': { replace: true, sameName: true },
+  // the opener is a button named "Country" that the pick replaces; the other field is a combobox named "Country"
+  'replace-button': { kind: 'btn', replace: true },
+  'two-exact': { opts: 'twoexact' },
+  // a data-value code on an option of a list OUTSIDE the opener: out of every route today's path has
+  'code-data': { codes: 'data-value' },
+  // the opener itself holds (hidden) what browser-use's select / Playwright's select_option can match
+  'reach-listbox': { kind: 'reach', openerRole: 'listbox', inner: '<div role="option" data-value="de" hidden>Deutschland</div>' },
+  'reach-combobox': { kind: 'reach', openerRole: 'combobox', inner: '<div role="option" data-value="de" hidden>Deutschland</div>' },
+  'reach-dropdown': { kind: 'reach', openerClass: 'dropdown', inner: '<span data-value="de" hidden>Deutschland</span>' },
+  'reach-select': { kind: 'reach', inner: '<div><div><select hidden><option value="de">Deutschland</option></select></div></div>' },
+  'reach-hidden-text': { kind: 'reach', openerRole: 'listbox', inner: '<div role="option" hidden>Atlantis</div>' },
+  'reach-label': { kind: 'reach', inLabel: '<select hidden><option value="de">Deutschland</option></select>' },
+  // Playwright's text normalisation drops soft hyphens: the label's select option and the listed option both read "Germany"
+  'reach-label-shy': { kind: 'reach', opts: 'partial', inLabel: '<select hidden><option>India</option><option>Ger&shy;many</option></select>' },
+  'shy-list': { opts: 'shy' },
+  // a role=button opener whose click shows a sibling listbox; the value and the option each carry an invisible character
+  'reach-button': { kind: 'reach', openerRole: 'button' },
+  'shy-both': { kind: 'reach', openerRole: 'button', opts: 'shy' },
+  'zwsp-both': { kind: 'reach', openerRole: 'button', opts: 'zwsp' },
+  // react-select: the wrapper around the typed input echoes the typed text as data-value; the list shows other options
+  'rs-wrapper': { kind: 'search', wrapAttr: true },
+  'search-prefilled': { kind: 'search', prefill: 'Canada' },
+  // rows visible BEFORE the click are re-labelled by it: two now read "Germany" exactly
+  'relabel': { kind: 'relabel' },
+  'delay-300': { delay: 300 }, 'delay-1200': { delay: 1200 }, 'delay-2500': { delay: 2500 },
+  'highlight': { kind: 'ts', opts: 'twonear' }
+};
+var C = CFG[SHAPE] || {};
+var KIND = C.kind || 'aria';
+var OPTS = SETS[C.opts] || BASE;
+var FIELDS = [['country', 'Country'], ['ship', C.sameName ? 'Country' : 'Shipping country']];
+var closers = [], opens = {};
+
+function el(tag, attrs, text) {
+  var e = document.createElement(tag);
+  for (var k in (attrs || {})) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function choose(field, opener, text, closeFn) {
+  window.__picks.push(field + ':' + text);
+  if (C.replace && field === 'ship') {  // the pick swaps the opener node; the old text stays in a hidden span
+    var n = opener.cloneNode(false); n.textContent = text; opener.replaceWith(n);
+    n.parentNode.appendChild(el('span', { id: 'ship-old', hidden: '' }, 'Choose'));
+  } else opener.textContent = text;
+  closeFn();
+}
+window.__listOpen = function () { return !!opens.ship && opens.ship(); };
+document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closers.forEach(function (f) { f(); }); });
+
+// delayed options: the list shows "Loading…" at once, the options only after C.delay ms
+function delayed(items, container) {
+  if (!C.delay) return;
+  items.forEach(function (i) { i.style.display = 'none'; });
+  var ld = el('div', {}, 'Loading…');
+  container.prepend(ld);
+  setTimeout(function () { ld.remove(); items.forEach(function (i) { i.style.display = ''; }); }, C.delay);
+}
+
+var build = {
+  aria: function (f, k, l) {
+    f.appendChild(el('span', { id: k + '-l' }, l));
+    var c = el('div', { id: k, role: 'combobox', tabindex: '0', 'aria-haspopup': 'listbox', 'aria-expanded': 'false',
+      'aria-controls': k + '-list', 'aria-labelledby': k + '-l' + (C.selfLabel ? ' ' + k : ''), 'class': 'box' }, 'Choose');
+    var list = el('div', { id: k + '-list', role: 'listbox', 'aria-label': l, hidden: '' });
+    var live = SHAPE === 'aria-live' ? el('span', { 'aria-live': 'polite' }) : null;
+    OPTS.forEach(function (o) {
+      var d = el('div', { role: 'option', 'class': 'opt' }, o);
+      if (C.dis === o) d.setAttribute('aria-disabled', 'true');
+      if (C.codes) d.setAttribute(C.codes, CODES[o]);
+      d.addEventListener('click', function () {
+        if (d.getAttribute('aria-disabled') === 'true') return;
+        choose(k, c, o, function () { show(false); });
+      });
+      list.appendChild(d);
+    });
+    function show(on) {
+      list.hidden = !on; c.setAttribute('aria-expanded', String(on));
+      if (on) delayed([].slice.call(list.querySelectorAll('[role=option]')), list);
+      if (on && live) live.textContent = 'search term Atlantis';
+    }
+    c.addEventListener('click', function () { show(list.hidden); });
+    f.appendChild(c); f.appendChild(list); if (live) f.appendChild(live);
+    opens[k] = function () { return !list.hidden; }; closers.push(function () { show(false); });
+  },
+  // #ship is a <button aria-label="Country"> whose click shows a sibling listbox; #country is a list-less
+  // role=combobox with the same aria-label (both ignore the field label l)
+  btn: function (f, k, l) {
+    if (k === 'country') {
+      f.appendChild(el('div', { id: k, role: 'combobox', tabindex: '0', 'aria-label': 'Country', 'class': 'box' }, 'Choose'));
+      return;
+    }
+    var c = el('button', { id: k, type: 'button', 'aria-label': 'Country', 'class': 'box' }, 'Choose');
+    var list = el('div', { role: 'listbox', hidden: '' });
+    OPTS.forEach(function (o) {
+      var d = el('div', { role: 'option', 'class': 'opt' }, o);
+      d.addEventListener('click', function () { choose(k, c, o, function () { list.hidden = true; }); });
+      list.appendChild(d);
+    });
+    c.addEventListener('click', function () { list.hidden = !list.hidden; });
+    f.appendChild(c); f.appendChild(list);
+    opens[k] = function () { return !list.hidden; }; closers.push(function () { list.hidden = true; });
+  },
+  // the opener holds hidden children (C.inner) the click never shows; its click lists OPTS in a sibling listbox.
+  // C.inLabel: the opener sits in a <label> whose control is the hidden native select C.inLabel
+  reach: function (f, k, l) {
+    f.appendChild(el('span', { id: k + '-l' }, l));
+    var c = el('div', { id: k, 'class': 'box' + (C.openerClass ? ' ' + C.openerClass : ''), tabindex: '0' }, 'Choose');
+    if (C.openerRole) c.setAttribute('role', C.openerRole);
+    if (C.inner) c.insertAdjacentHTML('beforeend', C.inner);
+    var list = el('div', { id: k + '-list', role: 'listbox', 'aria-label': l, hidden: '' });
+    OPTS.forEach(function (o) {
+      var d = el('div', { role: 'option', 'class': 'opt' }, o);
+      d.addEventListener('click', function () { choose(k, c, o, function () { list.hidden = true; }); });
+      list.appendChild(d);
+    });
+    c.addEventListener('click', function () { list.hidden = !list.hidden; });
+    if (C.inLabel) { var lb = el('label'); lb.appendChild(c); lb.insertAdjacentHTML('beforeend', C.inLabel); f.appendChild(lb); }
+    else f.appendChild(c);
+    f.appendChild(list);
+    opens[k] = function () { return !list.hidden; }; closers.push(function () { list.hidden = true; });
+  },
+  // rows visible before the click; the click re-labels them (two read "Germany") and adds a new row
+  relabel: function (f, k, l) {
+    f.appendChild(el('span', {}, l));
+    var c = el('div', { id: k, 'class': 'box' }, 'Choose');
+    var ul = el('ul', { role: 'listbox', 'aria-label': l });
+    ['India', 'Canada', 'Brazil'].forEach(function (o) { ul.appendChild(el('li', { role: 'option' }, o)); });
+    c.addEventListener('click', function () {
+      ul.children[0].textContent = 'Germany'; ul.children[1].textContent = 'Germany';
+      ul.appendChild(el('li', { role: 'option' }, 'Select a country'));
+    });
+    f.appendChild(c); f.appendChild(ul);
+    opens[k] = function () { return false; };
+  },
+  plain: function (f, k, l) {
+    f.appendChild(el('span', {}, l));
+    var c = el('div', { id: k, 'class': 'box selected' }, 'Choose');
+    var u = el('ul', { 'class': 'choices', style: 'display:none' });
+    OPTS.forEach(function (o) {
+      var li = el('li', { 'class': 'opt' + (C.dis === o ? ' disabled' : '') }, o);
+      li.addEventListener('click', function () {
+        if (li.classList.contains('disabled')) return;
+        choose(k, c, o, function () { u.style.display = 'none'; });
+      });
+      u.appendChild(li);
+    });
+    c.addEventListener('click', function () { u.style.display = u.style.display === 'none' ? 'block' : 'none'; });
+    f.appendChild(c); f.appendChild(u);
+    opens[k] = function () { return u.style.display !== 'none'; }; closers.push(function () { u.style.display = 'none'; });
+  },
+  // the disabled mark sits on an inner link, not on the option
+  link: function (f, k, l) {
+    f.appendChild(el('div', {}, l));
+    var b = el('button', { id: k, type: 'button' }, 'Choose');
+    var u = el('ul', { 'class': 'menu', hidden: '' });
+    OPTS.forEach(function (o) {
+      var li = el('li', { role: 'option' });
+      var a = el('a', { href: '#' }, o);
+      if (C.dis === o) a.setAttribute('aria-disabled', 'true');
+      a.addEventListener('click', function (e) {
+        e.preventDefault();
+        if (a.getAttribute('aria-disabled') === 'true') return;
+        choose(k, b, o, function () { u.hidden = true; });
+      });
+      li.appendChild(a); u.appendChild(li);
+    });
+    b.addEventListener('click', function () { u.hidden = !u.hidden; });
+    f.appendChild(b); f.appendChild(u);
+    opens[k] = function () { return !u.hidden; }; closers.push(function () { u.hidden = true; });
+  },
+  // a Tom Select-like list: the matched part of an option sits in <span class="highlight">
+  ts: function (f, k, l) {
+    f.appendChild(el('span', {}, l));
+    var c = el('div', { id: k, 'class': 'box ts-control', tabindex: '0' }, 'Choose');
+    var dd = el('div', { 'class': 'ts-dropdown', style: 'display:none' });
+    var content = el('div', { 'class': 'ts-dropdown-content' });
+    OPTS.forEach(function (o) {
+      var d = el('div', { role: 'option', 'class': 'option' });
+      var m = o.match(/^(East |West )(Germany)$/);
+      if (m) { d.appendChild(document.createTextNode(m[1])); d.appendChild(el('span', { 'class': 'highlight' }, m[2])); }
+      else d.textContent = o;
+      d.addEventListener('click', function () { choose(k, c, o, function () { dd.style.display = 'none'; }); });
+      content.appendChild(d);
+    });
+    dd.appendChild(content);
+    c.addEventListener('click', function () { dd.style.display = dd.style.display === 'none' ? 'block' : 'none'; });
+    f.appendChild(c); f.appendChild(dd);
+    opens[k] = function () { return dd.style.display !== 'none'; }; closers.push(function () { dd.style.display = 'none'; });
+  },
+  // the opener's parent holds a HIDDEN .dropdown-menu (never opened); its click shows a same-text listbox at the end
+  // of <main>, outside that parent: not this opener's own list (bs #40's scope rule)
+  other: function (f, k, l) {
+    f.appendChild(el('span', {}, l));
+    var c = el('div', { id: k, 'class': 'box' }, 'Choose');
+    var list = el('ul', { role: 'listbox', 'aria-label': 'Other', hidden: '' });
+    OPTS.forEach(function (o) {
+      var li = el('li', { role: 'option' }, o);
+      li.addEventListener('click', function () { choose(k, c, o, function () { list.hidden = true; }); });
+      list.appendChild(li);
+    });
+    c.addEventListener('click', function () { list.hidden = false; });
+    f.appendChild(c); f.appendChild(el('div', { 'class': 'dropdown-menu', hidden: '' }));
+    document.getElementById('main').appendChild(list);
+    opens[k] = function () { return !list.hidden; }; closers.push(function () { list.hidden = true; });
+  },
+  // like "other", but the click REPLACES the opener's parent (a re-render); a visible same-text list sits earlier
+  // on the page (#recent): the lost scope must not widen the search to it
+  rerender: function (f, k, l) {
+    if (k !== 'ship') return;
+    var recent = el('ul', { id: 'recent' });
+    var r = el('li', {}, 'Germany');
+    r.addEventListener('click', function () { window.__picks.push('recent:Germany'); });
+    recent.appendChild(r); f.appendChild(recent);
+    var wrap = el('div', { id: 'wrap' });
+    wrap.appendChild(el('div', { id: k, 'class': 'box' }, 'Choose'));
+    wrap.appendChild(el('div', { 'class': 'dropdown-menu', hidden: '' }));
+    f.appendChild(wrap);
+    wrap.firstChild.addEventListener('click', function () {
+      var n = el('div', { id: 'wrap' });
+      n.appendChild(el('div', { id: k, 'class': 'box' }, 'Choose'));
+      var ul = el('ul', { 'class': 'dropdown-menu' });
+      ['India', 'Germany'].forEach(function (o) {
+        var li = el('li', {}, o);
+        li.addEventListener('click', function () { window.__picks.push(k + ':' + o); });
+        ul.appendChild(li);
+      });
+      n.appendChild(ul); wrap.replaceWith(n);
+    });
+    opens[k] = function () { return false; };
+  },
+  // the click shows a "Loading…" list in the opener's parent; 2.5 s later the parent is REPLACED by one whose list
+  // holds the options: the scope is lost after the list opened, which must fall through, never refuse
+  late: function (f, k, l) {
+    if (k !== 'ship') return;
+    var wrap = el('div', { id: 'wrap' });
+    var c = el('div', { id: k, 'class': 'box' }, 'Choose');
+    var ul = el('ul', { 'class': 'dropdown-menu', hidden: '' });
+    ul.appendChild(el('li', {}, 'Loading…'));
+    wrap.appendChild(c); wrap.appendChild(ul); f.appendChild(wrap);
+    c.addEventListener('click', function () {
+      ul.hidden = false;
+      setTimeout(function () {
+        var n = el('div', { id: 'wrap' });
+        n.appendChild(el('div', { id: k, 'class': 'box' }, 'Choose'));
+        var u2 = el('ul', { 'class': 'dropdown-menu' });
+        ['India', 'Germany'].forEach(function (o) {
+          var li = el('li', {}, o);
+          li.addEventListener('click', function () { window.__picks.push(k + ':' + o); });
+          u2.appendChild(li);
+        });
+        n.appendChild(u2); wrap.replaceWith(n);
+      }, 2500);
+    });
+    opens[k] = function () { return false; };
+  },
+  // a control whose click opens NO list: it shows an alert
+  tipbox: function (f, k, l) {
+    f.appendChild(el('span', {}, l));
+    var c = el('div', { id: k, 'class': 'box' }, 'Choose');
+    var a = el('div', { role: 'alert', hidden: '' }, 'Please sign in before choosing');
+    c.addEventListener('click', function () { a.hidden = false; });
+    f.appendChild(c); f.appendChild(a);
+    opens[k] = function () { return false; };
+  },
+  // a type-to-search combobox: the list says "Type to search" until text is typed
+  search: function (f, k, l) {
+    f.appendChild(el('label', { 'for': k }, l));
+    var inp = el('input', { id: k, role: 'combobox', 'aria-expanded': 'false', 'aria-controls': k + '-list', style: 'width:220px' });
+    if (C.prefill) inp.value = C.prefill;  // the box already holds text when the tier types
+    var ul = el('ul', { id: k + '-list', role: 'listbox', hidden: '' });
+    function render(items) { ul.innerHTML = ''; items.forEach(function (i) { ul.appendChild(i); }); ul.hidden = false; }
+    function hint() { render([el('li', { role: 'option', 'aria-disabled': 'true' }, 'Type to search')]); }
+    inp.addEventListener('focus', hint); inp.addEventListener('click', hint);
+    inp.addEventListener('input', function () {
+      var q = inp.value.trim().toLowerCase();
+      if (C.wrapAttr) inp.parentNode.setAttribute('data-value', inp.value);
+      var hits = OPTS.filter(function (o) { return C.wrapAttr || (q && o.toLowerCase().indexOf(q) >= 0); });
+      render(hits.length ? hits.map(function (o) {
+        var li = el('li', { role: 'option', 'class': 'opt' }, o);
+        li.addEventListener('click', function () { window.__picks.push(k + ':' + o); window.__boxAtPick = inp.value; inp.value = o; ul.hidden = true; });
+        return li;
+      }) : [el('li', {}, 'No results')]);
+    });
+    if (C.wrapAttr) { var w = el('div', {}); w.appendChild(inp); f.appendChild(w); } else f.appendChild(inp);
+    f.appendChild(ul);
+    opens[k] = function () { return !ul.hidden; }; closers.push(function () { ul.hidden = true; });
+  },
+  // an input that declares no popup: a native <datalist> (no DOM list) and a plain text field
+  datalist: function (f, k, l) {
+    f.appendChild(el('label', { 'for': k }, l));
+    var inp = el('input', { id: k, list: k + '-opts', style: 'width:220px' });
+    var dl = el('datalist', { id: k + '-opts' });
+    ['Paris', 'Rome'].forEach(function (o) { dl.appendChild(el('option', { value: o })); });
+    f.appendChild(inp); f.appendChild(dl);
+    opens[k] = function () { return false; };
+  },
+  plaininput: function (f, k, l) {
+    f.appendChild(el('label', { 'for': k }, l));
+    f.appendChild(el('input', { id: k, style: 'width:220px' }));
+    opens[k] = function () { return false; };
+  },
+  // a plain text field (no ARIA) whose list on focus shows only SOME options; typing filters the full set
+  suggest: function (f, k, l) {
+    f.appendChild(el('label', { 'for': k }, l));
+    var inp = el('input', { id: k, style: 'width:220px' });
+    var ul = el('ul', { id: k + '-list', hidden: '' });
+    var FULL = ['Paris', 'Rome', 'Berlin', 'Madrid', 'Lisbon'];
+    function render(items) {
+      ul.innerHTML = '';
+      items.forEach(function (o) {
+        var li = el('li', { 'class': 'opt' }, o);
+        if (C.dis === o) li.setAttribute('aria-disabled', 'true');
+        else li.addEventListener('click', function () { window.__picks.push(k + ':' + o); inp.value = o; ul.hidden = true; });
+        ul.appendChild(li);
+      });
+      ul.hidden = false;
+    }
+    function some() { render(C.focus || ['Rome', 'Berlin']); }
+    inp.addEventListener('focus', some); inp.addEventListener('click', some);
+    inp.addEventListener('input', function () {
+      var q = inp.value.trim().toLowerCase();
+      render(FULL.filter(function (o) { return q && o.toLowerCase().indexOf(q) >= 0; }));
+    });
+    f.appendChild(inp); f.appendChild(ul);
+    opens[k] = function () { return !ul.hidden; }; closers.push(function () { ul.hidden = true; });
+  },
+  // an Element UI / AntD-style select: a READ-ONLY input opener (it cannot be filled) whose click lists every option
+  readonly: function (f, k, l) {
+    f.appendChild(el('label', { 'for': k }, l));
+    var inp = el('input', { id: k, readonly: '', style: 'width:220px' });
+    var ul = el('ul', { id: k + '-list', role: 'listbox', hidden: '' });
+    OPTS.forEach(function (o) {
+      var li = el('li', { role: 'option', 'class': 'opt' }, o);
+      li.addEventListener('click', function () { window.__picks.push(k + ':' + o); inp.value = o; ul.hidden = true; });
+      ul.appendChild(li);
+    });
+    inp.addEventListener('click', function () { ul.hidden = !ul.hidden; });
+    f.appendChild(inp); f.appendChild(ul);
+    opens[k] = function () { return !ul.hidden; }; closers.push(function () { ul.hidden = true; });
+  },
+  // the aria widget inside an OPEN shadow root: the tier's document scans do not see into it
+  shadow: function (f, k, l) {
+    f.appendChild(el('span', {}, l));
+    var host = el('div', {}); f.appendChild(host);
+    var sr = host.attachShadow({ mode: 'open' });
+    var c = el('div', { id: k, role: 'combobox', tabindex: '0', 'aria-label': l, 'class': 'box' }, 'Choose');
+    var list = el('div', { role: 'listbox', 'aria-label': l, hidden: '' });
+    OPTS.forEach(function (o) {
+      var d = el('div', { role: 'option', 'class': 'opt' }, o);
+      d.addEventListener('click', function () { choose(k, c, o, function () { list.hidden = true; }); });
+      list.appendChild(d);
+    });
+    c.addEventListener('click', function () { list.hidden = !list.hidden; });
+    sr.appendChild(c); sr.appendChild(list);
+    opens[k] = function () { return !list.hidden; };
+  }
+};
+
+window.addEventListener('DOMContentLoaded', function () {
+  var main = document.getElementById('main');
+  if (SHAPE === 'sentence') main.appendChild(el('p', {}, 'We deliver to Germany within two days.'));
+  if (SHAPE === 'unrelated-visible') {
+    var ex = el('div', { id: 'extra' });
+    ex.appendChild(el('p', {}, 'Recently used'));
+    var ul = el('ul', { role: 'listbox', 'aria-label': 'Recent' });
+    OPTS.forEach(function (o) { ul.appendChild(el('li', { role: 'option' }, o)); });
+    ex.appendChild(ul); main.appendChild(ex);
+  }
+  FIELDS.forEach(function (p) {
+    var f = el('div', { 'class': 'field' });
+    main.appendChild(f);
+    build[KIND](f, p[0], p[1]);
+  });
+  window.__ready = true;
+});
+</script>
+</head>
+<body>
+<main id="main"><h1>Checkout</h1></main>
+</body>
+</html>

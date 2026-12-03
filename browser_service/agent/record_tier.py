@@ -38,12 +38,19 @@ and ``read_locator`` (recorded; a locator for a LATER read of the field, proved 
 pick, "" when none is), or a final NOT FOUND (``found`` False, ``record_tier``, ``error``) for
 ``option_missing`` / ``option_disabled``.
 
+For the read proof of a recorded pick the tier also captures, without acting on it: before the opener
+click, the read (``READ_JS``) of each ``read_listed`` / own candidate string (``before_listed``) and a
+snapshot of the opener, its descendants and its parents with their reads (``window.__rrd``, read back
+with ``SNAP_JS`` / ``SNAP_AFTER_JS``); with the hit, the scope's option texts (``option_texts``) and the
+hit's text (``picked_text``). ``shows`` / ``shows_other`` are NLRF's whole-word check on such a read.
+
 Referenced by: agent/registration.py (the select branch)
 Depends on: locators/css_tokens.py, locators/frame_locator.py, locators/stability.py
 """
 
 import asyncio
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 
@@ -124,6 +131,7 @@ MARK = (
   const d = r.ownerDocument, W = d.defaultView, sc = r === d.documentElement ? d : r;  // sc: the scope, the document or the opener's parent
   W.__rr = {ex: new Set(exactOf(sc, v)), near: new Set(nearOf(sc, v)), list: new Set(listOf(sc)),
             seen: new Set(all(sc).filter(shown)), scope: sc === d ? null : sc, hit: null, opened: false};
+  W.__rrd = null;  // an earlier call's snapshot is never this one's
 }"""
 )
 
@@ -148,10 +156,13 @@ FIND = (
   // two or more new exact options are ambiguous: no hit, never the first of them
   B.hit = ex.length === 1 ? ex[0] : (!ex.length && near.length === 1 ? near[0] : null);
   const h = B.hit, a = d.activeElement;
+  // with the hit: the scope's whole options as shown now (their own text, de-duplicated, the first 500)
+  const options = h ? uniq(Array.from(sc.querySelectorAll(OPTSEL)).filter(e => shown(e) && !live(e))
+    .map(e => norm(e.textContent)).filter(Boolean)).slice(0, 500) : [];
   return {exact: ex.length, near: near.length, opened: B.opened, contains,
           disabled: !!(h && isDisabled(h)),
           editable: !!a && a.tagName === 'INPUT' && !a.readOnly && !a.disabled && popupInput(a),
-          text: h ? norm(h.textContent) : null}; }"""
+          text: h ? norm(h.textContent) : null, options}; }"""
 )
 
 HIT = "(r) => r.ownerDocument.defaultView.__rr.hit"
@@ -164,6 +175,71 @@ CHAIN = r"""e => { const out = []; let n = e.parentElement;
   } return out; }"""
 
 SAME_NODE = "(a, b) => a === b || a.contains(b) || b.contains(a)"
+
+# What Browser's ``Get Text`` reads: an input's / textarea's value, else innerText.
+READ_JS = "e => (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') ? e.value : e.innerText"
+# Every text node under the element, hidden ones included, joined by spaces (textContent glues
+# "India" and "Canada" into one word).
+ALL_TEXT_JS = """e => { const w = e.ownerDocument.createTreeWalker(e, NodeFilter.SHOW_TEXT), out = [];
+  while (w.nextNode()) out.push(w.currentNode.nodeValue); return out.join(' '); }"""
+
+# Taken on the opener before its click, kept on its document as window.__rrd: the opener ("node"), its
+# descendants to depth 3 in document order ("inner"; a select, option, [aria-live], script or style is
+# skipped with all it holds) and its parents 1..3 ("parent", never body), each with its read.
+_SNAP_TAKE_JS = (
+    "e => { const rd = "
+    + READ_JS
+    + """;
+  const d = e.ownerDocument, out = [{n: e, kind: 'node'}];
+  const walk = (p, depth) => { for (const c of p.children) {
+    if (c.matches('select,option,[aria-live],script,style')) continue;
+    out.push({n: c, kind: 'inner'}); if (depth < 3) walk(c, depth + 1); } };
+  walk(e, 1);
+  for (let p = e.parentElement, i = 0; p && p !== d.body && p !== d.documentElement && i < 3; p = p.parentElement, i++)
+    out.push({n: p, kind: 'parent'});
+  out.forEach(x => { x.read = rd(x.n); });
+  d.defaultView.__rrd = out; }"""
+)
+# Read back on any node of that document (``root.locator(":root")``), one entry per snapshot index:
+# SNAP_JS the snapshot as taken, SNAP_AFTER_JS each node as it is now.
+SNAP_JS = "r => (r.ownerDocument.defaultView.__rrd || []).map(x => ({kind: x.kind, tag: x.n.tagName, read: x.read}))"
+SNAP_AFTER_JS = (
+    "r => { const rd = "
+    + READ_JS
+    + ", all = "
+    + ALL_TEXT_JS
+    + """;
+  return (r.ownerDocument.defaultView.__rrd || []).map(x => ({connected: x.n.isConnected,
+    shadow: !!x.n.getRootNode().host, read: rd(x.n), all: all(x.n)})); }"""
+)
+
+# NLRF's whole-word check on a read: a word character next to the value on an end where the value
+# itself ends in one (`robot_code_normalizer._whole_word_pattern`).
+_WORD = "[0-9a-z_]"
+
+
+def _collapse(s: str) -> str:
+    return " ".join(s.split())
+
+
+def shows(text: str | None, value: str) -> bool:
+    """True when ``text`` passes NLRF's check for ``value``: ``(?i)(?<![0-9a-z_])V(?![0-9a-z_])``, V the
+    value with its spaces collapsed, each guard only on an end where V is a word character."""
+    v = _collapse(value)
+    if not text or not v:
+        return False
+    head = f"(?<!{_WORD})" if v[0].isalnum() or v[0] == "_" else ""
+    tail = f"(?!{_WORD})" if v[-1].isalnum() or v[-1] == "_" else ""
+    return re.search(f"(?i){head}{re.escape(v)}{tail}", text) is not None
+
+
+def shows_other(text: str | None, picked: str, options: list[str]) -> bool:
+    """True when ``text`` (its whitespace collapsed) shows an option text that is not contained in
+    ``picked`` (case-insensitive, whitespace-collapsed): "Red" inside a picked "Dark Red" is no other option."""
+    if not text:
+        return False
+    t, p = _collapse(text), _collapse(picked).lower()
+    return any(shows(t, o) for o in options if _collapse(o).lower() not in p)
 
 
 @dataclass
@@ -179,6 +255,12 @@ class RecordResult:
     # how many nodes each own read-locator candidate matched BEFORE the opener click (candidate -> count);
     # one match counts 1 only when it resolved to the opener (SAME_NODE), else 0
     own_counts: dict[str, int] = field(default_factory=dict)
+    # the scope's whole options as shown when the hit was taken (own text, collapsed, unique, first 500)
+    option_texts: list[str] = field(default_factory=list)
+    picked_text: str = ""  # the hit's own text, collapsed
+    # READ_JS of each read_listed string, then each own candidate, before the opener click
+    # (insertion order kept); None when it did not count exactly 1 or could not be read
+    before_listed: dict[str, str | None] = field(default_factory=dict)
 
 
 def _has_pick(st: dict, exact_only: bool = False) -> bool:
@@ -292,6 +374,26 @@ async def _own_counts(root, loc, field_name: str, opener_id: str | None) -> dict
     return counts
 
 
+async def _reads_before(root, loc, cands: list[str]) -> dict[str, str | None]:
+    """Before the opener click: each candidate string's read (READ_JS; None unless it counts exactly 1),
+    first occurrence first, and the node snapshot on the opener's document (window.__rrd). A snapshot
+    that cannot be taken leaves none (MARK cleared the last one)."""
+    reads: dict[str, str | None] = {}
+    for cand in dict.fromkeys(c for c in cands if c):
+        reads[cand] = None
+        try:
+            found = root.locator(cand)
+            if await found.count() == 1:
+                reads[cand] = await found.evaluate(READ_JS, timeout=CLICK_MS)
+        except Exception as e:
+            logger.debug("record tier: read before (%s)", type(e).__name__)
+    try:
+        await loc.evaluate(_SNAP_TAKE_JS, timeout=CLICK_MS)
+    except Exception as e:
+        logger.debug("record tier: snapshot (%s)", type(e).__name__)
+    return reads
+
+
 async def _escape(page) -> None:
     try:
         await page.keyboard.press("Escape")
@@ -344,11 +446,13 @@ async def record_choice(
     value: str,
     iframe_context: str | None,
     opener_selector: str | None = None,
+    read_listed: list[str] | None = None,
 ) -> RecordResult:
     """Click the opener ``loc``, find the option for ``value`` that appeared, and click it.
 
     ``root`` is the page or ``page.frame_locator(iframe_context)``; ``opener_selector`` is the
-    opener's in-frame selector string (its option-scoped candidate is skipped without it).
+    opener's in-frame selector string (its option-scoped candidate is skipped without it);
+    ``read_listed`` are in-frame read-locator strings read before the click (``before_listed``).
     """
     try:
         info = await loc.evaluate(OPENER_JS, timeout=CLICK_MS)
@@ -364,6 +468,9 @@ async def record_choice(
         "click_failed", shown_before=info.get("shown", ""), field_name=info.get("name", "")
     )
     res.own_counts = await _own_counts(root, loc, res.field_name, info.get("id"))
+    res.before_listed = await _reads_before(
+        root, loc, [*(read_listed or []), *_own_candidates(res.field_name, info.get("id"))]
+    )
     handle = None
     try:
         await loc.click(timeout=CLICK_MS)
@@ -399,6 +506,7 @@ async def record_choice(
                 res.outcome = "option_missing"
                 await _escape(active_page)
             return res
+        res.option_texts, res.picked_text = st["options"], st["text"]
         if st["disabled"]:
             res.outcome = "option_disabled"
             await _escape(active_page)

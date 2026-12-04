@@ -67,8 +67,15 @@ from dataclasses import dataclass, field
 from browser_service.locators.css_tokens import css_attr, css_class, quote_value, robot_safe
 from browser_service.locators.frame_locator import add_frame, strip_frame
 from browser_service.locators.handlers.dropdown import _xpath_string_literal
+from browser_service.locators.read_target import carries_value
 from browser_service.locators.smart_locator import _shorten_xpath
-from browser_service.locators.stability import STABLE, classify_locator, score_stability
+from browser_service.locators.stability import (
+    POSITIONAL,
+    STABLE,
+    classify_locator,
+    is_positional_locator,
+    score_stability,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -242,9 +249,9 @@ _SNAP_XPATH_JS = f"(r, i) => ({_PATH_JS})(r.ownerDocument.defaultView.__rrd[i].n
 # The candidate is snapshot node a.i, and the clicked node a.h is it, inside it or around it (SAME_NODE).
 _LANDS_JS = """(e, a) => e === e.ownerDocument.defaultView.__rrd[a.i].n
   && (e === a.h || e.contains(a.h) || a.h.contains(e))"""
-# The candidate is FIND's picked option (window.__rr.hit) or inside it; no hit is no relation.
+# The candidate is FIND's picked option (window.__rr.hit), inside it or around it; no hit is no relation.
 _IN_HIT_JS = """e => { const r = e.ownerDocument.defaultView.__rr, h = r && r.hit;
-  return !!h && (h === e || h.contains(e)); }"""
+  return !!h && (h === e || h.contains(e) || e.contains(h)); }"""
 
 # NLRF's whole-word check on a read: a word character next to the value on an end where the value
 # itself ends in one (`robot_code_normalizer._whole_word_pattern`).
@@ -614,8 +621,9 @@ async def _prove_read_locator(
     """``handle`` is the node the tier clicked. Refused by default: a candidate ships only when, after the
     pick, it (1) counts exactly 1 and resolves to the node (``SAME_NODE``); (2) its read (``READ_JS``,
     Browser's ``Get Text``) shows ``record_out["value"]``; (3) its own read from before the opener click
-    did not, unless it showed the value and no other option and it is not the picked option or inside it
-    (``_changed``), and a candidate with no read from before the click never ships; (4) neither its read
+    did not (``_changed``), unless it showed the value and no other option, it is not the picked option,
+    inside it or around it, and as a string it does not carry the value (``carries_value``, bs #31); a
+    candidate with no read from before the click never ships; (4) neither its read
     nor all its text (``ALL_TEXT_JS``) shows another option of the list (``option_texts``, the picked
     one's own words excepted); (5) it is Robot-safe.
 
@@ -646,6 +654,9 @@ async def _prove_read_locator(
         change = _changed(record_out, before.get(cand))
         if not robot_safe(cand) or not change:
             continue
+        # bs #31: a locator holding the value it reads slides to a sibling that shows it on a wrong pick
+        if change == _KEPT and carries_value(cand, record_out.get("value")):
+            continue
         if not connected and counts.get(cand) != 1:
             continue
         if await _string_passes(
@@ -659,8 +670,8 @@ async def _prove_read_locator(
 def _changed(record_out: dict, read_before: str | None) -> str:
     """Test 3, judged by the candidate's own read from before the opener click: _CHANGED when it did not show
     the value; _KEPT when it showed the value and no other option (choosing the value it already shows
-    changes nothing), which passes only on a candidate that is not FIND's picked option or inside it
-    (``_IN_HIT_JS``, checked on the page); "" otherwise, also when there is no read (no proof)."""
+    changes nothing), which passes only on a candidate that is not FIND's picked option, inside it or around
+    it (``_IN_HIT_JS``, checked on the page); "" otherwise, also when there is no read (no proof)."""
     if read_before is None:
         return ""
     if not shows(read_before, record_out.get("value") or ""):
@@ -681,7 +692,7 @@ def _shows_choice(record_out: dict, read: str | None, all_text: str | None) -> b
 
 async def _string_passes(root, cand: str, handle, record_out: dict, kept: bool) -> bool:
     """A string candidate counts exactly 1, resolves to ``handle`` (unless None), passes tests 2 and 4 and,
-    when test 3 passed as _KEPT, is not the picked option or inside it."""
+    when test 3 passed as _KEPT, is not the picked option, inside it or around it."""
     try:
         loc = root.locator(cand)
         if await loc.count() != 1 or (
@@ -700,7 +711,8 @@ async def _string_passes(root, cand: str, handle, record_out: dict, kept: bool) 
 async def _position_read(record_out: dict, handle, root, ctx: str | None) -> str:
     """The first snapshot node (the clicked node, its descendants, its parents: ``window.__rrd``) that is
     still connected, outside any shadow root and passes tests 2-4 on its reads, as its index path from the
-    document shortened by ``_shorten_xpath``, Robot-safe and counting exactly 1 on that node, else ''."""
+    document shortened by ``_shorten_xpath``, Robot-safe and counting exactly 1 on that node, else ''.
+    Under test 3's _KEPT the node must also not be the picked option, inside it or around it (``_IN_HIT_JS``)."""
     top = root.locator(":root")
     try:
         snap = await top.evaluate(SNAP_JS, timeout=CLICK_MS)
@@ -888,8 +900,12 @@ async def apply_record_result(
             result["option_typed"] = bool(record_out.get("option_typed"))
             read = await _read_locator(result, record_out, handle, root, opener_loc, iframe_context)
             result["read_locator"] = read
-            if read:  # judged inside the frame: a frame-prefixed position xpath reads stable
-                result["read_stability"] = classify_locator(strip_frame(read, ctx))
+            if read:  # bs's framed-result rule: an ordinal frame hop is positional, else judged inside the frame
+                result["read_stability"] = (
+                    POSITIONAL
+                    if is_positional_locator(read)
+                    else classify_locator(strip_frame(read, ctx))
+                )
             if record_out.get("widget"):  # a hidden select chosen through its widget
                 _describe_widget(result, record_out["widget"], ctx)
     finally:

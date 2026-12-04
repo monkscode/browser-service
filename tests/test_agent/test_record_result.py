@@ -532,6 +532,23 @@ async def test_value_only_opener_gets_the_nodes_position_read(page):
     )
 
 
+async def test_an_already_shown_value_never_ships_a_locator_that_holds_it(page):
+    """dd03's shape, the second widget already showing the picked "Polygon": its text locator read "Polygon"
+    alone before the click and still does, but on a wrong pick nth=1 slides to the third widget (bs #31)."""
+    record_out: dict = {}
+    await _pick(page, "textonly3", "Polygon", record_out, locator=TEXT_OPENER)
+    assert await page.evaluate("() => window.__picks") == ["w1:Polygon"]
+
+    result = await _apply(page, record_out, TEXT_OPENER)
+
+    read = result["read_locator"]
+    assert record_out["read_source"] == "node"
+    assert read.startswith("xpath=") and "Polygon" not in read
+    assert await page.locator(read).evaluate(
+        "e => e.parentElement === document.querySelectorAll('.w')[1]"
+    )
+
+
 async def test_blind_input_moves_to_the_parent_that_shows_the_value(page):
     """react-select's shape: the opener is an input the pick empties; the value shows beside it."""
     record_out: dict = {}
@@ -661,6 +678,20 @@ async def test_the_picked_options_own_item_is_never_the_read(page):
     assert result["read_locator"] == ""
 
 
+async def test_a_wrapper_around_the_picked_option_is_never_the_read(page):
+    """Each kept option sits in its own div.wrap: the wrapper of "Canada" read "Canada" alone before the click
+    and still does, on ANY pick of it; it holds the picked option, so it is refused like the option itself."""
+    record_out: dict = {}
+    await _pick(page, "listfirst-wrap", "Canada", record_out)
+    assert await page.evaluate("() => window.__picks") == ["ship:Canada"]
+
+    result = await _apply(page, record_out)
+
+    read = result["read_locator"]
+    assert await page.locator(read).evaluate("e => e.matches('#ship > .text')")
+    assert await _read(page, read) == "Canada"
+
+
 async def test_dark_red_is_not_refused_for_containing_red(page):
     record_out: dict = {}
     await _pick(page, "darkred", "Dark Red", record_out)
@@ -757,6 +788,26 @@ async def test_frame_read_is_prefixed_and_its_stability_is_classified_inside(pag
     assert read.startswith(f"{FRAME} >>> xpath=") and record_out["read_source"] == "parent"
     assert await _read(root, strip_frame(read, FRAME)) == "Germany"
     assert result["read_stability"] == "positional"
+
+
+@pytest.mark.parametrize(
+    "frame, stability",
+    [
+        pytest.param(FRAME, "stable", id="named-frame"),
+        pytest.param("iframe >> nth=1", "positional", id="ordinal-frame"),
+    ],
+)
+async def test_read_stability_follows_the_frame_hop(frame, stability):
+    """bs's framed-result rule (apply_frame_to_result): an ordinal frame hop makes even a stable read id
+    positional; a named frame's read is judged inside it."""
+    read = f'{frame} >>> [id="ship"]'
+    record_out = {"outcome": "recorded", "option_locator": f'{frame} >>> [id="opt-de"]'}
+    result = _result(f"{frame} >>> #ship", [])
+    with patch("browser_service.agent.record_tier._read_locator", new=AsyncMock(return_value=read)):
+        await apply_record_result(result, record_out, MagicMock(), MagicMock(), frame)
+
+    assert result["read_locator"] == read
+    assert result["read_stability"] == stability
 
 
 @pytest.mark.parametrize(

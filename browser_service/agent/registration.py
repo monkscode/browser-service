@@ -38,6 +38,7 @@ from typing import Optional
 
 from browser_service.agent.record_tier import (
     OPTION_SELECTORS,
+    REFUSAL_ERRORS,
     _dispose,
     _escape,
     apply_record_result,
@@ -849,8 +850,9 @@ async def _hidden_select_step(
     tier picks through the select's visible widget (``hidden_select_widget``), whose handle is the node the
     read proof lands on. Proven only when the pick is recorded and the select's own chosen text then shows the
     value (one that already showed it shows it still); the result is then rewritten to the widget
-    (``record_out["widget"]``). Anything else: Escape and today's path on the select, never a refusal (an
-    option missing from the widget's list is not reported); a pick made in a wrong widget is not undone."""
+    (``record_out["widget"]``). Anything else: one Escape (the tier's own on a refusal) and today's path on the
+    select, never a refusal (an option missing from the widget's list is not reported); a pick made in a wrong
+    widget is not undone."""
     widget = await hidden_select_widget(root, select_loc)
     if widget is None:
         _skip_record_tier("hidden_select_no_widget", element_id)
@@ -868,7 +870,8 @@ async def _hidden_select_step(
     )
     if res.outcome != "recorded" or not shows(await select_text(select_loc), value):
         await _dispose(handle)
-        await _escape(active_page)
+        if res.outcome not in REFUSAL_ERRORS:  # record_choice already pressed Escape on a refusal
+            await _escape(active_page)
         logger.debug("   record tier: hidden select not proven (%s)", res.outcome)
         _skip_record_tier("hidden_select_not_proven", element_id)
         return None, None

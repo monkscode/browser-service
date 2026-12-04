@@ -77,6 +77,7 @@ var CFG = {
   'fadinglist': { kind: 'fadinglist' }, 'listboxvalue': { kind: 'listboxvalue' },
   'presetvalue': { preset: 'Germany' }, 'darkred': { opts: 'darkred' }, 'long600': { opts: 'long600' },
   'blindpreset': { kind: 'blindinput', preset: 'Germany' }, 'listfirst': { kind: 'listfirst' },
+  'listfirst-wrap': { kind: 'listfirst', wrap: true },
   // Fomantic UI 2.9.3: no role or aria-selected anywhere in the menu; -span wraps each item's text in a <span>
   'rolelessfade': { kind: 'roleless' }, 'rolelessfade-span': { kind: 'roleless', span: true },
   // a native select hidden from Playwright and the widget a library shows for it (record_tier.hidden_select_widget)
@@ -511,7 +512,8 @@ var build = {
     opens[k] = function () { return !dd.hidden; }; closers.push(function () { dd.hidden = true; });
   },
   // Nice Select-like: the opener holds its option list BEFORE its value element; closed, the list is off-screen and
-  // transparent (still rendered: the opener's text holds every option), built at page load
+  // transparent (still rendered: the opener's text holds every option), built at page load; C.wrap puts each
+  // option inside its own div.wrap
   listfirst: function (f, k, l) {
     f.appendChild(el('span', {}, l));
     var OFF = 'position:absolute;left:-10000px;top:0;opacity:0';
@@ -523,7 +525,7 @@ var build = {
     OPTS.forEach(function (o) {
       var d = el('div', { role: 'option', 'class': 'opt item' }, o);
       d.addEventListener('click', function (e) { e.stopPropagation(); window.__picks.push(k + ':' + o); txt.textContent = o; show(false); });
-      menu.appendChild(d);
+      if (C.wrap) { var w = el('div', { 'class': 'wrap' }); w.appendChild(d); menu.appendChild(w); } else menu.appendChild(d);
     });
     c.addEventListener('click', function () { show(!open); });
     c.appendChild(menu); c.appendChild(txt); f.appendChild(c);

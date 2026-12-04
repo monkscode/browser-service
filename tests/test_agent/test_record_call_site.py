@@ -270,16 +270,17 @@ async def test_hidden_select_with_no_widget_takes_todays_path(page, caplog):
 
 
 @pytest.mark.parametrize(
-    "shape, value, picks",
+    "shape, value, picks, escapes",
     [
         # the widget shows the pick, the select keeps "Choose": a neighbour that does not drive this select
-        pytest.param("hiddenwrong", "Germany", ["ship:Germany"], id="select-unchanged"),
-        # the widget's list proves the option absent: never reported for a hidden select
-        pytest.param("hiddennext", "Atlantis", [], id="option-missing"),
+        pytest.param("hiddenwrong", "Germany", ["ship:Germany"], 1, id="select-unchanged"),
+        # the widget's list proves the option absent: never reported for a hidden select; the tier
+        # already pressed Escape, a second one would reach whatever holds focus
+        pytest.param("hiddennext", "Atlantis", [], 0, id="option-missing"),
     ],
 )
 async def test_unproven_widget_pick_presses_escape_and_never_refuses(
-    page, caplog, shape, value, picks
+    page, caplog, shape, value, picks, escapes
 ):
     await _open(page, shape)
     record_out: dict = {}
@@ -291,7 +292,7 @@ async def test_unproven_widget_pick_presses_escape_and_never_refuses(
     ):
         assert await _step(page, SELECT, value, record_out, performed) == (None, None)
 
-    escape.assert_awaited_once()
+    assert escape.await_count == escapes
     assert _tier_lines(caplog) == [
         "   record_tier=skipped reason=hidden_select_not_proven element=elem_1"
     ]

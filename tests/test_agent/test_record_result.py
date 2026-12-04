@@ -6,7 +6,8 @@ Pages are the record tier's own fixture (``record_tier_dropdowns.html?shape=<key
 ``#ship``, whose shown text is "Choose" before a pick and the option after it.
 
 A read locator ships only when, after the pick, it shows the chosen value, did not show it before the
-opener click (unless the opener already did), and neither its read nor all its text shows another option.
+opener click (unless it already showed it and no other option, and it is not the picked option), and
+neither its read nor all its text shows another option.
 """
 
 from contextlib import nullcontext
@@ -612,6 +613,47 @@ async def test_already_chosen_value_keeps_a_read(page):
     result = await _apply(page, record_out)
 
     assert result["read_locator"] == OPENER
+
+
+async def test_blind_input_already_showing_the_value_keeps_a_read(page):
+    """react-select with "Germany" already chosen: the input reads "" before and after, so the opener showed
+    nothing; the parent showed "Germany" and no other option before the click, and still shows it."""
+    record_out: dict = {}
+    await _pick(page, "blindpreset", "Germany", record_out)
+    assert record_out["shown_before"] == ""
+
+    result = await _apply(page, record_out)
+
+    assert record_out["read_source"] == "parent"
+    assert await _read(page, result["read_locator"]) == "Germany"
+
+
+async def test_list_kept_before_the_value_is_never_the_read(page):
+    """Nice Select's shape: the opener holds its list (out of sight, still rendered) BEFORE its value element,
+    so the opener's text showed every option before the click. The list's own "Canada" item reads "Canada"
+    before and after; only the value element changed with the pick."""
+    record_out: dict = {}
+    await _pick(page, "listfirst", "Canada", record_out)
+    assert await page.evaluate("() => window.__picks") == ["ship:Canada"]
+
+    result = await _apply(page, record_out)
+
+    read = result["read_locator"]
+    assert record_out["read_source"] == "inner"
+    assert await page.locator(read).evaluate("e => e.matches('#ship > .text')")
+    assert await _read(page, read) == "Canada"
+
+
+async def test_the_picked_options_own_item_is_never_the_read(page):
+    """The value element shows a code instead: the picked option's own item is then the only element that
+    showed "Canada" and no other option before the click, and it is still refused."""
+    record_out: dict = {}
+    await _pick(page, "listfirst", "Canada", record_out)
+    await page.locator("#ship > .text").evaluate("e => { e.textContent = 'CA'; }")
+
+    result = await _apply(page, record_out)
+
+    assert result["read_locator"] == ""
 
 
 async def test_dark_red_is_not_refused_for_containing_red(page):

@@ -44,7 +44,8 @@ snapshot of the opener, its descendants and its parents with their reads (``wind
 with ``SNAP_JS`` / ``SNAP_AFTER_JS``); with the hit, the scope's option texts (``option_texts``) and the
 hit's text (``picked_text``). ``shows`` / ``shows_other`` are NLRF's whole-word check on such a read.
 The proof is an allowlist: a read locator ships only when it shows the chosen value, did not show it
-before the click (unless the opener already did) and shows no other option (``_prove_read_locator``).
+before the click (unless it already showed it alone and is not the picked option) and shows no other
+option (``_prove_read_locator``).
 
 Referenced by: agent/registration.py (the select branch)
 Depends on: locators/css_tokens.py, locators/frame_locator.py, locators/smart_locator.py, locators/stability.py
@@ -226,6 +227,9 @@ _SNAP_XPATH_JS = """(r, i) => { const parts = [];
 # The candidate is snapshot node a.i, and the clicked node a.h is it, inside it or around it (SAME_NODE).
 _LANDS_JS = """(e, a) => e === e.ownerDocument.defaultView.__rrd[a.i].n
   && (e === a.h || e.contains(a.h) || a.h.contains(e))"""
+# The candidate is FIND's picked option (window.__rr.hit) or inside it; no hit is no relation.
+_IN_HIT_JS = """e => { const r = e.ownerDocument.defaultView.__rr, h = r && r.hit;
+  return !!h && (h === e || h.contains(e)); }"""
 
 # NLRF's whole-word check on a read: a word character next to the value on an end where the value
 # itself ends in one (`robot_code_normalizer._whole_word_pattern`).
@@ -581,15 +585,19 @@ async def _read_locator(
                 logger.debug("record tier: dispose (%s)", type(e).__name__)
 
 
+_CHANGED, _KEPT = "changed", "kept"  # test 3 verdicts (``_changed``)
+
+
 async def _prove_read_locator(
     result: dict, record_out: dict, handle, root, iframe_context: str | None
 ) -> str:
     """``handle`` is the node the tier clicked. Refused by default: a candidate ships only when, after the
     pick, it (1) counts exactly 1 and resolves to the node (``SAME_NODE``); (2) its read (``READ_JS``,
-    Browser's ``Get Text``) shows ``record_out["value"]``; (3) its read from before the opener click did
-    not, unless the opener already showed it (``shown_before``), and a candidate with no read from before
-    the click never ships; (4) neither its read nor all its text (``ALL_TEXT_JS``) shows another option
-    of the list (``option_texts``, the picked one's own words excepted); (5) it is Robot-safe.
+    Browser's ``Get Text``) shows ``record_out["value"]``; (3) its own read from before the opener click
+    did not, unless it showed the value and no other option and it is not the picked option or inside it
+    (``_changed``), and a candidate with no read from before the click never ships; (4) neither its read
+    nor all its text (``ALL_TEXT_JS``) shows another option of the list (``option_texts``, the picked
+    one's own words excepted); (5) it is Robot-safe.
 
     While the node is connected the candidates are, first that passes wins: the strings read before the
     click (``before_listed``: the call site's, then the field's own), then by position the node, its
@@ -615,45 +623,45 @@ async def _prove_read_locator(
         record_out["read_refused"] = any(c not in own for c in before)
     counts = record_out.get("own_counts") or {}
     for cand in cands:
-        if not robot_safe(cand) or not _changed(record_out, before.get(cand)):
+        change = _changed(record_out, before.get(cand))
+        if not robot_safe(cand) or not change:
             continue
         if not connected and counts.get(cand) != 1:
             continue
         if await _string_passes(
-            root, cand, handle if connected else None, record_out, before[cand]
+            root, cand, handle if connected else None, record_out, change == _KEPT
         ):
             record_out["read_source"] = "own" if cand in own else "listed"
             return add_frame(cand, ctx)
     return await _position_read(record_out, handle, root, ctx) if connected else ""
 
 
-def _changed(record_out: dict, read_before: str | None) -> bool:
-    """Test 3: the read from before the opener click did not show the value, unless the opener already
-    showed it (``shown_before``: choosing the current value changes nothing). No read is no proof."""
-    value = record_out.get("value") or ""
-    return read_before is not None and (
-        shows(record_out.get("shown_before"), value) or not shows(read_before, value)
-    )
+def _changed(record_out: dict, read_before: str | None) -> str:
+    """Test 3, judged by the candidate's own read from before the opener click: _CHANGED when it did not show
+    the value; _KEPT when it showed the value and no other option (choosing the value it already shows
+    changes nothing), which passes only on a candidate that is not FIND's picked option or inside it
+    (``_IN_HIT_JS``, checked on the page); "" otherwise, also when there is no read (no proof)."""
+    if read_before is None:
+        return ""
+    if not shows(read_before, record_out.get("value") or ""):
+        return _CHANGED
+    picked, options = record_out.get("picked_text") or "", record_out.get("option_texts") or []
+    return "" if shows_other(read_before, picked, options) else _KEPT
 
 
-def _passes(
-    record_out: dict, read_before: str | None, read: str | None, all_text: str | None
-) -> bool:
-    """Tests 2-4: the read shows the value, it changed with the pick, and neither the read nor all the
-    text shows another option."""
+def _shows_choice(record_out: dict, read: str | None, all_text: str | None) -> bool:
+    """Tests 2 and 4: the read shows the value, and neither the read nor all the text shows another option."""
     picked, options = record_out.get("picked_text") or "", record_out.get("option_texts") or []
     return (
-        _changed(record_out, read_before)
-        and shows(read, record_out.get("value") or "")
+        shows(read, record_out.get("value") or "")
         and not shows_other(read, picked, options)
         and not shows_other(all_text, picked, options)
     )
 
 
-async def _string_passes(
-    root, cand: str, handle, record_out: dict, read_before: str | None
-) -> bool:
-    """A string candidate counts exactly 1, resolves to ``handle`` (unless None) and passes tests 2-4."""
+async def _string_passes(root, cand: str, handle, record_out: dict, kept: bool) -> bool:
+    """A string candidate counts exactly 1, resolves to ``handle`` (unless None), passes tests 2 and 4 and,
+    when test 3 passed as _KEPT, is not the picked option or inside it."""
     try:
         loc = root.locator(cand)
         if await loc.count() != 1 or (
@@ -661,10 +669,12 @@ async def _string_passes(
         ):
             return False
         read, all_text = await loc.evaluate(_READ_ALL_JS, timeout=CLICK_MS)
+        if not _shows_choice(record_out, read, all_text):
+            return False
+        return not (kept and await loc.evaluate(_IN_HIT_JS, timeout=CLICK_MS))
     except Exception as e:
         logger.debug("record tier: read candidate (%s)", type(e).__name__)
         return False
-    return _passes(record_out, read_before, read, all_text)
 
 
 async def _position_read(record_out: dict, handle, root, ctx: str | None) -> str:
@@ -679,10 +689,12 @@ async def _position_read(record_out: dict, handle, root, ctx: str | None) -> str
         logger.debug("record tier: snapshot read (%s)", type(e).__name__)
         return ""
     for i, (b, a) in enumerate(zip(snap, now)):
+        change = _changed(record_out, b["read"])
         if (
             not a["connected"]
             or a["shadow"]
-            or not _passes(record_out, b["read"], a["read"], a["all"])
+            or not change
+            or not _shows_choice(record_out, a["read"], a["all"])
         ):
             continue
         try:
@@ -692,6 +704,7 @@ async def _position_read(record_out: dict, handle, root, ctx: str | None) -> str
                 robot_safe(cand)
                 and await loc.count() == 1
                 and await loc.evaluate(_LANDS_JS, {"h": handle, "i": i}, timeout=CLICK_MS)
+                and not (change == _KEPT and await loc.evaluate(_IN_HIT_JS, timeout=CLICK_MS))
             ):
                 record_out["read_source"] = b["kind"]
                 return add_frame(cand, ctx)

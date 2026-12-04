@@ -6,7 +6,7 @@
      Hand-written widgets only: aria combobox, plain ul, link menu, Tom Select-like, type-to-search, shadow root,
      reach (an opener holding hidden children, or inside a label), relabel (rows re-labelled by the click),
      btn (a button opener beside a combobox of the same name), and the read-after-choice widgets (textonly,
-     blindinput, keptlist, fadinglist, listboxvalue). -->
+     blindinput, keptlist, fadinglist, listboxvalue, listfirst). -->
 <html>
 <head>
 <meta charset="utf-8">
@@ -74,7 +74,8 @@ var CFG = {
   // read-after-choice shapes (the read locator a recorded pick ships)
   'textonly3': { kind: 'textonly' }, 'blindinput': { kind: 'blindinput' }, 'keptlist': { kind: 'keptlist' },
   'fadinglist': { kind: 'fadinglist' }, 'listboxvalue': { kind: 'listboxvalue' },
-  'presetvalue': { preset: 'Germany' }, 'darkred': { opts: 'darkred' }, 'long600': { opts: 'long600' }
+  'presetvalue': { preset: 'Germany' }, 'darkred': { opts: 'darkred' }, 'long600': { opts: 'long600' },
+  'blindpreset': { kind: 'blindinput', preset: 'Germany' }, 'listfirst': { kind: 'listfirst' }
 };
 var C = CFG[SHAPE] || {};
 var KIND = C.kind || 'aria';
@@ -430,7 +431,7 @@ var build = {
   blindinput: function (f, k, l) {
     f.appendChild(el('label', { 'for': k }, l));
     var wrap = el('div', { 'class': 'control' });
-    var val = el('div', { 'class': 'single-value' }, 'Select…');
+    var val = el('div', { 'class': 'single-value' }, (k === 'ship' && C.preset) || 'Select…');
     var inp = el('input', { id: k, role: 'combobox', 'aria-expanded': 'false', 'aria-controls': k + '-list', style: 'width:220px' });
     var ul = el('ul', { id: k + '-list', role: 'listbox', hidden: '' });
     OPTS.forEach(function (o) {
@@ -501,6 +502,25 @@ var build = {
     c.addEventListener('click', function () { dd.hidden = !dd.hidden; });
     c.appendChild(inner); c.appendChild(dd); f.appendChild(c);
     opens[k] = function () { return !dd.hidden; }; closers.push(function () { dd.hidden = true; });
+  },
+  // Nice Select-like: the opener holds its option list BEFORE its value element; closed, the list is off-screen and
+  // transparent (still rendered: the opener's text holds every option), built at page load
+  listfirst: function (f, k, l) {
+    f.appendChild(el('span', {}, l));
+    var OFF = 'position:absolute;left:-10000px;top:0;opacity:0';
+    var c = el('div', { id: k, 'class': 'box', tabindex: '0' });
+    var menu = el('div', { 'class': 'menu', role: 'listbox', style: OFF });
+    var txt = el('div', { 'class': 'text' }, 'Choose');
+    var open = false;
+    function show(on) { open = on; menu.style.cssText = on ? '' : OFF; }
+    OPTS.forEach(function (o) {
+      var d = el('div', { role: 'option', 'class': 'opt item' }, o);
+      d.addEventListener('click', function (e) { e.stopPropagation(); window.__picks.push(k + ':' + o); txt.textContent = o; show(false); });
+      menu.appendChild(d);
+    });
+    c.addEventListener('click', function () { show(!open); });
+    c.appendChild(menu); c.appendChild(txt); f.appendChild(c);
+    opens[k] = function () { return open; }; closers.push(function () { show(false); });
   }
 };
 

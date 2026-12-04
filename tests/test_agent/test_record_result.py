@@ -24,7 +24,6 @@ from browser_service.agent.record_tier import (
     _reads_before,
     apply_record_result,
     hidden_select_widget,
-    record_choice,
     select_text,
     shows,
     shows_other,
@@ -67,42 +66,25 @@ async def _tier(
     listed: list[str] | None = None,
     iframe_context: str | None = None,
 ):
-    """Run the orchestrator for a select step, as the production call site does. The call site's read
-    candidates (``listed``, in-frame strings; default the opener's own locator) go to the tier, and what the
-    tier captured for the read proof (option texts, picked text, the reads before the click) and its value
-    are copied into ``record_out``."""
+    """Run the orchestrator for a select step, as the production call site does: its read candidates
+    (``listed``, in-frame strings; default the opener's own locator) go in ``record_out["read_listed"]``."""
     refused: set = set()
     performed: set = set()
-    seen = []
-
-    async def tier(*args, **kwargs):
-        kwargs.setdefault(
-            "read_listed",
-            [strip_frame(locator, iframe_context)] if listed is None else list(listed),
-        )
-        seen.append((args[3], await record_choice(*args, **kwargs)))
-        return seen[-1][1]
-
-    with patch("browser_service.agent.registration.record_choice", new=tier):
-        out = await _do_interaction(
-            None,
-            page,
-            locator,
-            "elem_1",
-            None,
-            {"elem_1": {"action": "select", "value": value}},
-            performed,
-            iframe_context=iframe_context,
-            record_out=record_out,
-            refused_actions=refused,
-        )
-    for tier_value, res in seen:
-        record_out.update(
-            option_texts=res.option_texts,
-            picked_text=res.picked_text,
-            before_listed=res.before_listed,
-            value=tier_value,
-        )
+    record_out.setdefault(
+        "read_listed", [strip_frame(locator, iframe_context)] if listed is None else list(listed)
+    )
+    out = await _do_interaction(
+        None,
+        page,
+        locator,
+        "elem_1",
+        None,
+        {"elem_1": {"action": "select", "value": value}},
+        performed,
+        iframe_context=iframe_context,
+        record_out=record_out,
+        refused_actions=refused,
+    )
     return out, performed, refused
 
 

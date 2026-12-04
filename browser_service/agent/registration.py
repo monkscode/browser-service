@@ -36,10 +36,19 @@ import logging
 import re
 from typing import Optional
 
-from browser_service.agent.record_tier import OPTION_SELECTORS, apply_record_result, record_choice
+from browser_service.agent.record_tier import (
+    OPTION_SELECTORS,
+    _dispose,
+    _escape,
+    apply_record_result,
+    hidden_select_widget,
+    record_choice,
+    select_text,
+    shows,
+)
 from browser_service.locators.action_fit import IDENTITY_ACTIONS, PERFORMED_ACTIONS, READ_ACTIONS
 from browser_service.locators.css_tokens import css_attr
-from browser_service.locators.frame_locator import strip_frame
+from browser_service.locators.frame_locator import add_frame, strip_frame
 from browser_service.locators.hidden_value import SECRET_MARK, node_hides_value, node_text
 from browser_service.locators.pointed_identity import (
     _hit_at,
@@ -57,8 +66,11 @@ from browser_service.locators.read_change import (
     snapshot_html,
 )
 from browser_service.locators.stability import (
+    POSITIONAL,
     STABLE,
+    classify_locator,
     is_dynamic_text,
+    is_positional_locator,
     score_stability,
 )
 
@@ -719,6 +731,27 @@ _RECORD_REFUSED = {
 }
 
 
+def _skip_record_tier(reason: str, element_id: str) -> None:
+    """The fixed line for a select step the record tier does not run on or gives back (never a value)."""
+    logger.info(f"   record_tier=skipped reason={reason} element={element_id}")
+
+
+def _put_record(record_out: dict, res, value: str) -> None:
+    """The tier's outcome on ``record_out``, with what the read proof needs (``apply_record_result``)."""
+    record_out.update(
+        outcome=res.outcome,
+        option_locator=res.option_locator,
+        option_typed=res.option_typed,
+        shown_before=res.shown_before,
+        field_name=res.field_name,
+        own_counts=res.own_counts,
+        option_texts=res.option_texts,
+        picked_text=res.picked_text,
+        before_listed=res.before_listed,
+        value=value,
+    )
+
+
 async def _record_tier_step(
     active_page,
     locator_str: str,
@@ -728,7 +761,10 @@ async def _record_tier_step(
     performed_actions: set,
     record_out: dict | None,
 ):
-    """Run the dropdown record tier for a select step on a non-native element.
+    """Run the dropdown record tier for a select step on a non-native element, or on the widget of a
+    native select Playwright counts hidden (``_hidden_select_step``). A visible native select keeps
+    today's route. ``record_out["read_listed"]`` (the call site's in-frame locator strings) are the
+    read proof's listed candidates.
 
     Returns ``(done, pre_clicked)``: ``done`` is ``(note, status)`` when the tier ended the
     step; otherwise the step goes on as before and ``pre_clicked`` holds the click-to-open
@@ -736,14 +772,30 @@ async def _record_tier_step(
     try:
         root, loc = _step_locator(active_page, locator_str, iframe_context)
         tag = await loc.evaluate("e => e.tagName", timeout=2000)
-        if not isinstance(tag, str) or tag.upper() == "SELECT":
-            return None, None
+        if not isinstance(tag, str):
+            raise TypeError(type(tag).__name__)
+        if tag.upper() == "SELECT":
+            if await loc.is_visible():
+                _skip_record_tier("native_select", element_id)
+                return None, None
+            return await _hidden_select_step(
+                active_page,
+                root,
+                loc,
+                iframe_context,
+                value,
+                element_id,
+                performed_actions,
+                record_out,
+            )
         # Tier 2's two counts, only for a non-native element: a native select makes today's calls
         counts = (
             await loc.locator("..").locator(_VISIBLE_CONTAINERS).count(),
             await root.locator(_VISIBLE_CONTAINERS).count(),
         )
-    except Exception:
+    except Exception as e:
+        logger.debug("   record tier: step (%s)", type(e).__name__)
+        _skip_record_tier("error", element_id)
         return None, None
     opener_handle = None
     if record_out is not None:  # the node the tier clicks: a later read locator must land on it
@@ -758,17 +810,11 @@ async def _record_tier_step(
         value,
         iframe_context,
         opener_selector=strip_frame(locator_str, iframe_context),
+        read_listed=record_out.get("read_listed") if record_out is not None else None,
     )
     logger.info(f"   record_tier={res.outcome} element={element_id}")
     if record_out is not None:
-        record_out.update(
-            outcome=res.outcome,
-            option_locator=res.option_locator,
-            option_typed=res.option_typed,
-            shown_before=res.shown_before,
-            field_name=res.field_name,
-            own_counts=res.own_counts,
-        )
+        _put_record(record_out, res, value)
         if res.outcome == "recorded" and opener_handle is not None:
             record_out["opener_handle"] = opener_handle  # apply_record_result disposes it
             opener_handle = None
@@ -787,6 +833,62 @@ async def _record_tier_step(
             "auto_failed",
         ), None
     return None, counts if res.clicked else None
+
+
+async def _hidden_select_step(
+    active_page,
+    root,
+    select_loc,
+    iframe_context: str | None,
+    value: str,
+    element_id: str,
+    performed_actions: set,
+    record_out: dict | None,
+):
+    """A native select Playwright counts hidden (Chosen, Choices.js, …): its test step would time out, so the
+    tier picks through the select's visible widget (``hidden_select_widget``), whose handle is the node the
+    read proof lands on. Proven only when the pick is recorded and the select's own chosen text then shows the
+    value (one that already showed it shows it still); the result is then rewritten to the widget
+    (``record_out["widget"]``). Anything else: Escape and today's path on the select, never a refusal (an
+    option missing from the widget's list is not reported); a pick made in a wrong widget is not undone."""
+    widget = await hidden_select_widget(root, select_loc)
+    if widget is None:
+        _skip_record_tier("hidden_select_no_widget", element_id)
+        return None, None
+    widget_loc = root.locator(widget.locator)
+    handle = await widget_loc.element_handle(timeout=2000) if record_out is not None else None
+    res = await record_choice(
+        active_page,
+        root,
+        widget_loc,
+        value,
+        iframe_context,
+        opener_selector=widget.locator,
+        read_listed=[widget.locator],
+    )
+    if res.outcome != "recorded" or not shows(await select_text(select_loc), value):
+        await _dispose(handle)
+        await _escape(active_page)
+        logger.debug("   record tier: hidden select not proven (%s)", res.outcome)
+        _skip_record_tier("hidden_select_not_proven", element_id)
+        return None, None
+    logger.info(f"   record_tier={res.outcome} element={element_id}")
+    if record_out is not None:
+        _put_record(record_out, res, value)
+        # bs's framed-result rule (apply_frame_to_result): an ordinal frame hop makes the composite positional
+        framed = add_frame(widget.locator, iframe_context)
+        record_out.update(
+            opener_handle=handle,  # apply_record_result disposes it
+            widget={
+                "locator": widget.locator,
+                "element_info": widget.element_info,
+                "stability": POSITIONAL
+                if is_positional_locator(framed)
+                else classify_locator(widget.locator),
+            },
+        )
+    performed_actions.add(element_id)
+    return (f"\n✅ AUTO-SELECT: Selected '{value}' (record tier, {res.outcome})", "auto_ok"), None
 
 
 async def _do_interaction_playwright(
@@ -1225,10 +1327,12 @@ async def _do_interaction(
     so the caller never needs to re-read element_specs independently (single source of truth).
     value is the step's value as sent — ``{{NAME}}`` for an org secret, never the secret.
 
-    A select step on a non-native element runs the record tier first (before browser-use's
-    select event, which would pick some custom widgets by JS and skip it); ``record_out``, when
-    given, is filled with its ``outcome``, ``option_locator``, ``option_typed``, ``shown_before``,
-    ``field_name`` and ``own_counts``. A step it does not end goes on below, sharing its opener click.
+    A select step on a non-native element (or the widget of a hidden native select) runs the record
+    tier first (before browser-use's select event, which would pick some custom widgets by JS and
+    skip it); ``record_out``, when given, holds the call site's ``read_listed`` and is filled with its
+    ``outcome``, ``option_locator``, ``option_typed``, ``shown_before``, ``field_name``,
+    ``own_counts``, ``option_texts``, ``picked_text``, ``before_listed`` and ``value`` (and
+    ``widget`` for a hidden select). A step it does not end goes on below, sharing its opener click.
     A step the tier refused (option absent or disabled) joins ``refused_actions`` and stays final:
     a later call clicks nothing, so a retry never reaches the event path and picks at discovery."""
     if element_id in performed_actions or element_id in (refused_actions or ()):
@@ -1302,6 +1406,15 @@ async def _do_interaction(
             elif refused_actions is not None:
                 refused_actions.add(element_id)
             return done[0], done[1], action, sent
+    elif action == "select":
+        _skip_record_tier(
+            "secret"
+            if secret
+            else "tom_select"
+            if dropdown_framework == "tom-select"
+            else "no_value",
+            element_id,
+        )
 
     # check/uncheck skip the event path entirely — browser-use has no state-aware check event.
     # Tom Select skips it too: SelectDropdownOptionEvent targets native <select> elements;
@@ -2623,7 +2736,21 @@ def register_custom_actions(
                     # Reached only on locator-find success — best_locator is non-None by construction here.
                     # Unpack 4-tuple — action and value come from _do_interaction directly so this block
                     # never needs to re-read _element_specs. Single source of truth for action/value.
-                    _record_out: dict = {}
+                    # The record tier's listed read candidates: the result's locator strings, in-frame, once each
+                    _listed = [best_locator] + [
+                        e.get("locator")
+                        for e in result.get("all_locators") or []
+                        if isinstance(e, dict)
+                    ]
+                    _record_out: dict = {
+                        "read_listed": list(
+                            dict.fromkeys(
+                                strip_frame(s, iframe_context)
+                                for s in _listed
+                                if isinstance(s, str) and s
+                            )
+                        )
+                    }
                     interaction_note, interaction_status, _action, _value = await _do_interaction(
                         browser_session,
                         active_page,
@@ -2648,9 +2775,10 @@ def register_custom_actions(
                         )
                         if "option_locator" in result:
                             logger.info(
-                                f"   record_tier=read_locator "
-                                f"{'set' if result.get('read_locator') else 'none'} "
-                                f"element={params.element_id}"
+                                f"   record_tier=read_locator set element={params.element_id} "
+                                f"source={_record_out.get('read_source')}"
+                                if result.get("read_locator")
+                                else f"   record_tier=read_locator none element={params.element_id}"
                             )
                             if _record_out.get("read_refused"):
                                 logger.info(

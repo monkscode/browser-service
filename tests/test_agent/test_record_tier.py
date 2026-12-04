@@ -399,6 +399,16 @@ async def test_option_texts_are_capped_at_500(page):
     assert res.option_texts[:4] == ["Option 1", "Option 2", "Germany", "Option 4"]
 
 
+@pytest.mark.parametrize("shape", ["rolelessfade", "rolelessfade-span"])
+async def test_option_texts_of_a_roleless_list_are_the_hits_peers(page, shape):
+    """Fomantic UI's div.menu > div.item carries no role: the hit is a role-less element, and its options are
+    its same-tag siblings (a span hit: those of its parent)."""
+    await _open(page, shape)
+    res = await record_choice(page, page, page.locator(OPENER), "Germany", None, OPENER)
+    assert res.outcome == "recorded", res
+    assert res.option_texts == ["India", "Canada", "Germany", "Brazil"]
+
+
 async def test_picked_text_is_the_hits_text(page):
     await _open(page, "near")
     res = await record_choice(page, page, page.locator(OPENER), "Germany", None, OPENER)

@@ -160,8 +160,13 @@ FIND = (
   // two or more new exact options are ambiguous: no hit, never the first of them
   B.hit = ex.length === 1 ? ex[0] : (!ex.length && near.length === 1 ? near[0] : null);
   const h = B.hit, a = d.activeElement;
-  // with the hit: the scope's whole options as shown now (their own text, de-duplicated, the first 500)
-  const options = h ? uniq(Array.from(sc.querySelectorAll(OPTSEL)).filter(e => shown(e) && !live(e))
+  // a role-less hit (exactOf's fallback) also takes its peers: its parent's same-tag children; when it has
+  // none but itself, its parent's same-tag siblings (a <span> inside each item)
+  const same = e => e && e.parentElement ? Array.from(e.parentElement.children).filter(c => c.tagName === e.tagName) : [];
+  let peers = h && !isOpt(h) ? same(h) : [];
+  if (peers.length === 1) peers = same(h.parentElement);
+  // with the hit: the scope's whole options as shown now, then the peers (their own text, de-duplicated, the first 500)
+  const options = h ? uniq(Array.from(sc.querySelectorAll(OPTSEL)).concat(peers).filter(e => shown(e) && !live(e))
     .map(e => norm(e.textContent)).filter(Boolean)).slice(0, 500) : [];
   return {exact: ex.length, near: near.length, opened: B.opened, contains,
           disabled: !!(h && isDisabled(h)),

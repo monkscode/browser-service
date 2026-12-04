@@ -593,6 +593,26 @@ async def test_fading_menu_container_is_refused_structurally(page):
     assert shows(now, "Germany") and not shows_other(now, "Germany", BASE)
 
 
+async def test_roleless_fading_menu_container_is_refused(page):
+    """Fomantic UI 2.9.3's shape: no role anywhere in the menu, which stays visible for 400 ms after the pick.
+    The option texts come from the picked item's peers, so the container is refused, and a replay's read
+    taken right after the pick shows no other option."""
+    record_out: dict = {}
+    await _pick(page, "rolelessfade", "Germany", record_out)
+
+    result = await _apply(page, record_out)
+
+    read = result["read_locator"]
+    assert read and read != OPENER and record_out["read_source"] == "inner"
+    await _open(page, "rolelessfade")
+    await page.locator(OPENER).click()
+    await page.locator("#ship .item", has_text="Germany").click()
+    now = await _read(page, read)
+    all_text = await page.locator(read).evaluate(ALL_TEXT_JS)
+    assert shows(now, "Germany") and not shows_other(now, "Germany", BASE)
+    assert not shows_other(all_text, "Germany", BASE)
+
+
 async def test_value_display_inside_a_listbox_role_is_reached(page):
     """Choices.js' shape: the value sits inside a role=listbox element; the opener holds the option menu."""
     record_out: dict = {}

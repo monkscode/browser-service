@@ -6,7 +6,7 @@
      Hand-written widgets only: aria combobox, plain ul, link menu, Tom Select-like, type-to-search, shadow root,
      reach (an opener holding hidden children, or inside a label), relabel (rows re-labelled by the click),
      btn (a button opener beside a combobox of the same name), and the read-after-choice widgets (textonly,
-     blindinput, keptlist, fadinglist, listboxvalue, listfirst). -->
+     blindinput, keptlist, fadinglist, listboxvalue, listfirst, roleless). -->
 <html>
 <head>
 <meta charset="utf-8">
@@ -75,7 +75,9 @@ var CFG = {
   'textonly3': { kind: 'textonly' }, 'blindinput': { kind: 'blindinput' }, 'keptlist': { kind: 'keptlist' },
   'fadinglist': { kind: 'fadinglist' }, 'listboxvalue': { kind: 'listboxvalue' },
   'presetvalue': { preset: 'Germany' }, 'darkred': { opts: 'darkred' }, 'long600': { opts: 'long600' },
-  'blindpreset': { kind: 'blindinput', preset: 'Germany' }, 'listfirst': { kind: 'listfirst' }
+  'blindpreset': { kind: 'blindinput', preset: 'Germany' }, 'listfirst': { kind: 'listfirst' },
+  // Fomantic UI 2.9.3: no role or aria-selected anywhere in the menu; -span wraps each item's text in a <span>
+  'rolelessfade': { kind: 'roleless' }, 'rolelessfade-span': { kind: 'roleless', span: true }
 };
 var C = CFG[SHAPE] || {};
 var KIND = C.kind || 'aria';
@@ -521,6 +523,26 @@ var build = {
     c.addEventListener('click', function () { show(!open); });
     c.appendChild(menu); c.appendChild(txt); f.appendChild(c);
     opens[k] = function () { return open; }; closers.push(function () { show(false); });
+  },
+  // Fomantic UI-like: the opener holds div.text and div.menu of role-less div.item options (no li, no role, no
+  // aria-selected, no class an option container selector knows); after a pick the menu stays visible for 400 ms
+  roleless: function (f, k, l) {
+    f.appendChild(el('span', {}, l));
+    var c = el('div', { id: k, 'class': 'box ui dropdown', tabindex: '0' });
+    var txt = el('div', { 'class': 'text' }, 'Choose');
+    var menu = el('div', { 'class': 'menu', style: 'display:none' });
+    OPTS.forEach(function (o) {
+      var d = el('div', { 'class': 'item' });
+      if (C.span) d.appendChild(el('span', {}, o)); else d.textContent = o;
+      d.addEventListener('click', function (e) {
+        e.stopPropagation(); window.__picks.push(k + ':' + o); txt.textContent = o;
+        setTimeout(function () { menu.style.display = 'none'; }, 400);
+      });
+      menu.appendChild(d);
+    });
+    c.addEventListener('click', function () { menu.style.display = menu.style.display === 'none' ? '' : 'none'; });
+    c.appendChild(txt); c.appendChild(menu); f.appendChild(c);
+    opens[k] = function () { return menu.style.display !== 'none'; }; closers.push(function () { menu.style.display = 'none'; });
   }
 };
 

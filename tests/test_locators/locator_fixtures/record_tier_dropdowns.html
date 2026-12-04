@@ -6,7 +6,8 @@
      Hand-written widgets only: aria combobox, plain ul, link menu, Tom Select-like, type-to-search, shadow root,
      reach (an opener holding hidden children, or inside a label), relabel (rows re-labelled by the click),
      btn (a button opener beside a combobox of the same name), and the read-after-choice widgets (textonly,
-     blindinput, keptlist, fadinglist, listboxvalue, listfirst, roleless). -->
+     blindinput, keptlist, fadinglist, listboxvalue, listfirst, roleless), and hidden (a native select hidden
+     from Playwright beside or inside the widget a library shows for it). -->
 <html>
 <head>
 <meta charset="utf-8">
@@ -77,7 +78,11 @@ var CFG = {
   'presetvalue': { preset: 'Germany' }, 'darkred': { opts: 'darkred' }, 'long600': { opts: 'long600' },
   'blindpreset': { kind: 'blindinput', preset: 'Germany' }, 'listfirst': { kind: 'listfirst' },
   // Fomantic UI 2.9.3: no role or aria-selected anywhere in the menu; -span wraps each item's text in a <span>
-  'rolelessfade': { kind: 'roleless' }, 'rolelessfade-span': { kind: 'roleless', span: true }
+  'rolelessfade': { kind: 'roleless' }, 'rolelessfade-span': { kind: 'roleless', span: true },
+  // a native select hidden from Playwright and the widget a library shows for it (record_tier.hidden_select_widget)
+  'hiddennext': { kind: 'hidden', at: 'next' }, 'hiddengrand': { kind: 'hidden', at: 'grand' },
+  'hiddennowidget': { kind: 'hidden' }, 'hiddenwrong': { kind: 'hidden', at: 'next', wrong: true },
+  'visibleselect': { kind: 'hidden', at: 'next', clip: true }
 };
 var C = CFG[SHAPE] || {};
 var KIND = C.kind || 'aria';
@@ -543,6 +548,42 @@ var build = {
     c.addEventListener('click', function () { menu.style.display = menu.style.display === 'none' ? '' : 'none'; });
     c.appendChild(txt); c.appendChild(menu); f.appendChild(c);
     opens[k] = function () { return menu.style.display !== 'none'; }; closers.push(function () { menu.style.display = 'none'; });
+  },
+  // a native <select id=k name=k> (first option "Choose", value "") hidden with display:none (C.clip: Select2's 1-px
+  // clip instead, which Playwright counts visible) and the widget a library shows for it. C.at 'next': Chosen's next
+  // sibling div#<k>_chosen, whose only signal is its id; 'grand': Choices.js' div[role=combobox] > div.inner > the
+  // select + a role=listbox value display; none: no neighbour shows a signal. The field (the select's parent in 'next')
+  // carries none. The widget's click lists the options; a pick shows the option and writes it into the select (C.wrong:
+  // shows it only, the select keeps "Choose").
+  hidden: function (f, k, l) {
+    var CLIP = 'position:absolute;width:1px;height:1px;margin:-1px;padding:0;border:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap';
+    f.appendChild(el('span', {}, l));
+    var s = el('select', { id: k, name: k, style: C.clip ? CLIP : 'display:none' });
+    s.appendChild(el('option', { value: '' }, 'Choose'));
+    OPTS.forEach(function (o) { s.appendChild(el('option', { value: o }, o)); });
+    if (!C.at) { f.appendChild(s); f.appendChild(el('div', {}, 'We ship worldwide')); return; }
+    var w, val, list = el('ul', { 'class': 'results', hidden: '' });
+    if (C.at === 'grand') {
+      w = el('div', { role: 'combobox', tabindex: '0', 'class': 'box' });
+      var inner = el('div', { 'class': 'inner' });
+      val = el('div', { role: 'listbox' }, 'Choose');
+      inner.appendChild(s); inner.appendChild(val); w.appendChild(inner);
+    } else {
+      w = el('div', { id: k + '_chosen', 'class': 'box', tabindex: '0' });
+      val = el('span', {}, 'Choose'); w.appendChild(val);
+      f.appendChild(s);
+    }
+    OPTS.forEach(function (o) {
+      var li = el('li', { 'class': 'opt' }, o);
+      li.addEventListener('click', function (e) {
+        e.stopPropagation(); window.__picks.push(k + ':' + o); val.textContent = o; list.hidden = true;
+        if (!C.wrong) { s.value = o; s.dispatchEvent(new Event('change', { bubbles: true })); }
+      });
+      list.appendChild(li);
+    });
+    w.addEventListener('click', function () { list.hidden = !list.hidden; });
+    w.appendChild(list); f.appendChild(w);
+    opens[k] = function () { return !list.hidden; }; closers.push(function () { list.hidden = true; });
   }
 };
 

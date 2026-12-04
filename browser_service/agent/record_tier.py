@@ -47,8 +47,15 @@ The proof is an allowlist: a read locator ships only when it shows the chosen va
 before the click (unless it already showed it alone and is not the picked option) and shows no other
 option (``_prove_read_locator``).
 
+A ``<select>`` hidden to Playwright is chosen through the widget a library shows for it:
+``hidden_select_widget`` finds that widget and a locator proven on it, ``select_text`` reads the select's chosen
+option, and when ``record_out["widget"]`` is set on a recorded pick ``apply_record_result`` rewrites the element's
+result to describe the widget (``best_locator``, ``stability``, ``all_locators``, ``element_info``; the select's
+``element_type`` / ``dropdown_framework`` / ``select_id`` removed).
+
 Referenced by: agent/registration.py (the select branch)
-Depends on: locators/css_tokens.py, locators/frame_locator.py, locators/smart_locator.py, locators/stability.py
+Depends on: locators/css_tokens.py, locators/frame_locator.py, locators/handlers/dropdown.py,
+locators/smart_locator.py, locators/stability.py
 """
 
 import asyncio
@@ -59,6 +66,7 @@ from dataclasses import dataclass, field
 
 from browser_service.locators.css_tokens import css_attr, css_class, quote_value, robot_safe
 from browser_service.locators.frame_locator import add_frame, strip_frame
+from browser_service.locators.handlers.dropdown import _xpath_string_literal
 from browser_service.locators.smart_locator import _shorten_xpath
 from browser_service.locators.stability import STABLE, classify_locator, score_stability
 
@@ -223,12 +231,14 @@ SNAP_AFTER_JS = (
 )
 # A candidate's read and all its text, now.
 _READ_ALL_JS = f"e => [({READ_JS})(e), ({ALL_TEXT_JS})(e)]"
-# Snapshot node i's index path from its document (``/html[1]/body[1]/…``).
-_SNAP_XPATH_JS = """(r, i) => { const parts = [];
-  for (let n = r.ownerDocument.defaultView.__rrd[i].n; n && n.nodeType === 1; n = n.parentElement) {
+# A node's index path from its document (``/html[1]/body[1]/…``).
+_PATH_JS = """e => { const parts = [];
+  for (let n = e; n && n.nodeType === 1; n = n.parentElement) {
     let k = 1; for (let s = n.previousElementSibling; s; s = s.previousElementSibling) if (s.tagName === n.tagName) k++;
     parts.unshift(n.tagName.toLowerCase() + '[' + k + ']'); }
   return '/' + parts.join('/'); }"""
+# Snapshot node i's index path.
+_SNAP_XPATH_JS = f"(r, i) => ({_PATH_JS})(r.ownerDocument.defaultView.__rrd[i].n)"
 # The candidate is snapshot node a.i, and the clicked node a.h is it, inside it or around it (SAME_NODE).
 _LANDS_JS = """(e, a) => e === e.ownerDocument.defaultView.__rrd[a.i].n
   && (e === a.h || e.contains(a.h) || a.h.contains(e))"""
@@ -583,11 +593,16 @@ async def _read_locator(
         logger.debug("record tier: read locator (%s)", type(e).__name__)
         return ""
     finally:
-        if acquired is not None:
-            try:
-                await acquired.dispose()
-            except Exception as e:
-                logger.debug("record tier: dispose (%s)", type(e).__name__)
+        await _dispose(acquired)
+
+
+async def _dispose(handle) -> None:
+    """Dispose ``handle`` (None: nothing to do); a failure is logged by type only."""
+    if handle is not None:
+        try:
+            await handle.dispose()
+        except Exception as e:
+            logger.debug("record tier: dispose (%s)", type(e).__name__)
 
 
 _CHANGED, _KEPT = "changed", "kept"  # test 3 verdicts (``_changed``)
@@ -718,6 +733,141 @@ async def _position_read(record_out: dict, handle, root, ctx: str | None) -> str
     return ""
 
 
+# The widget a library shows for a hidden <select>: its parent, its grandparent, then its next element sibling
+# (Choices.js and Fomantic CONTAIN their select; Chosen and jQuery UI sit beside it). The first that is visible
+# (Playwright's rule: a non-empty box, visibility visible), not a label / select / body, holding no other <select>
+# and showing a dropdown signal; i -1 for none, and for a select inside a shadow root.
+_WIDGET_JS = r"""s => {
+  const d = s.ownerDocument, id = s.id, name = s.getAttribute('name') || '';
+  if (s.getRootNode() !== d) return {i: -1, id, name};
+  const shown = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility === 'visible'; };
+  const signal = e => ['combobox', 'listbox', 'button'].includes(e.getAttribute('role'))
+    || (e.hasAttribute('aria-haspopup') && e.getAttribute('aria-haspopup') !== 'false')
+    || Array.from(e.classList).some(c => /select|dropdown/i.test(c))
+    || (!!id && ['id', 'data-id', 'aria-controls', 'aria-owns', 'for'].some(a => (e.getAttribute(a) || '').includes(id)));
+  const ok = e => !!e && e !== d.body && e !== d.documentElement && !e.matches('label, select')
+    && !Array.from(e.querySelectorAll('select')).some(o => o !== s) && shown(e) && signal(e);
+  const p = s.parentElement;
+  return {i: [p, p && p.parentElement, s.nextElementSibling].findIndex(ok), id, name}; }"""
+_NTH_WIDGET_JS = "(s, i) => { const p = s.parentElement; return [p, p && p.parentElement, s.nextElementSibling][i]; }"
+# The widget's element_info, with the keys and value types of smart_locator's results (its text is left out:
+# taken before the pick it is stale, and a widget that keeps its list holds every option).
+_WIDGET_INFO_JS = r"""e => { const a = n => e.getAttribute(n) || '';
+  return {tagName: e.tagName.toLowerCase(), id: e.id || '', className: a('class'), name: a('name'),
+    testId: a('data-testid') || a('data-test') || a('data-qa'),
+    parentClassName: e.parentElement ? (e.parentElement.getAttribute('class') || '') : '', ariaInvalid: a('aria-invalid')}; }"""
+# The widget's place from the select, by kind (the order _WIDGET_JS tries them in).
+_WIDGET_STEPS = {"parent": "/..", "grandparent": "/../..", "next": "/following-sibling::*[1]"}
+# The chosen option's text; "" when its value is empty (a "Choose…" placeholder) or nothing is chosen.
+SELECT_TEXT_JS = (
+    "s => { const o = s.selectedOptions[0]; return o && o.value !== '' ? o.text : ''; }"
+)
+
+
+@dataclass
+class WidgetPick:
+    locator: str  # in the select's own document: no frame prefix
+    kind: str  # parent | grandparent | next
+    element_info: dict
+
+
+async def _lands_on(root, cand: str, handle) -> bool:
+    """``cand`` is Robot-safe, counts exactly 1 and resolves to the node ``handle`` itself."""
+    if not robot_safe(cand):
+        return False
+    try:
+        loc = root.locator(cand)
+        return await loc.count() == 1 and await loc.evaluate("(e, w) => e === w", handle)
+    except Exception as e:
+        logger.debug("record tier: widget locator (%s)", type(e).__name__)
+        return False
+
+
+async def hidden_select_widget(root, select_loc) -> WidgetPick | None:
+    """The visible widget of the hidden ``<select>`` ``select_loc`` (``_WIDGET_JS``) and a locator proven to count 1
+    and land on it, first that holds: its own stable id (#58) as ``id=<id>``; anchored on the select's stable id,
+    then on the select's name when that names one select (``//select[@id=…]/..`` | ``/../..`` |
+    ``/following-sibling::*[1]``, quoted by the dropdown handler's xpath literal rule); its own index path shortened
+    by ``_shorten_xpath``. None when there is no widget or no locator holds."""
+    handle = None
+    try:
+        found = await select_loc.evaluate(_WIDGET_JS, timeout=CLICK_MS)
+        if found["i"] < 0:
+            return None
+        kind = list(_WIDGET_STEPS)[found["i"]]
+        handle = (await select_loc.evaluate_handle(_NTH_WIDGET_JS, found["i"])).as_element()
+        info = await handle.evaluate(_WIDGET_INFO_JS)
+        for cand in await _widget_candidates(root, found, info["id"], _WIDGET_STEPS[kind]):
+            if await _lands_on(root, cand, handle):
+                return WidgetPick(cand, kind, info)
+        cand, _ = await _shorten_xpath(root, await handle.evaluate(_PATH_JS))
+        return WidgetPick(cand, kind, info) if await _lands_on(root, cand, handle) else None
+    except Exception as e:
+        logger.debug("record tier: hidden select widget (%s)", type(e).__name__)
+        return None
+    finally:
+        await _dispose(handle)
+
+
+async def _widget_candidates(root, found: dict, widget_id: str, step: str) -> list[str]:
+    """The widget's own stable id, then ``step`` from the select by its stable id, then by its name when that
+    names one select."""
+    cands: list[str] = []
+    if widget_id and score_stability("id", widget_id) == STABLE:
+        cands.append(f"id={widget_id}")
+    if found["id"] and score_stability("id", found["id"]) == STABLE:
+        cands.append(f"xpath=//select[@id={_xpath_string_literal(found['id'])}]{step}")
+    if found["name"]:
+        by_name = f"xpath=//select[@name={_xpath_string_literal(found['name'])}]"
+        if await root.locator(by_name).count() == 1:
+            cands.append(by_name + step)
+    return cands
+
+
+async def select_text(select_loc) -> str:
+    """The ``<select>``'s chosen option text (``SELECT_TEXT_JS``); "" also when it cannot be read."""
+    try:
+        return await select_loc.evaluate(SELECT_TEXT_JS, timeout=CLICK_MS) or ""
+    except Exception as e:
+        logger.debug("record tier: select text (%s)", type(e).__name__)
+        return ""
+
+
+def _widget_score(locator: str) -> int:
+    """The re-rank's own score for the widget locator's shapes (tasks/workflow.py re-scores every entry itself)."""
+    if locator.startswith("id="):
+        return 100
+    return 28 if "@id=" in locator else 18
+
+
+def _describe_widget(result: dict, widget: dict, ctx: str | None) -> None:
+    """Rewrite ``result`` to the hidden select's widget. After the agent loop bs re-ranks every result from its
+    ``all_locators`` and forces an ``id=`` locator for a stable ``element_info.id`` (tasks/workflow.py): left on the
+    select, both would put the select back."""
+    loc = add_frame(widget["locator"], ctx)
+    entry = {
+        "type": "record-widget",
+        "locator": loc,
+        "priority": 0,
+        "strategy": "hidden select widget (record tier)",
+        "count": 1,
+        "unique": True,
+        "valid": True,
+        "validated": True,
+        "validation_method": "playwright",
+        "stability": widget["stability"],
+        "quality_score": _widget_score(widget["locator"]),
+    }
+    result.update(
+        best_locator=loc,
+        stability=widget["stability"],
+        all_locators=[entry],
+        element_info=dict(widget["element_info"]),
+    )
+    for key in ("element_type", "dropdown_framework", "select_id"):
+        result.pop(key, None)
+
+
 async def apply_record_result(
     result: dict, record_out: dict, root, opener_loc, iframe_context: str | None = None
 ) -> None:
@@ -733,16 +883,14 @@ async def apply_record_result(
                 error=REFUSAL_ERRORS[outcome],
             )
         elif outcome == "recorded":
+            ctx = iframe_context or result.get("iframe_context")
             result["option_locator"] = record_out["option_locator"]
             result["option_typed"] = bool(record_out.get("option_typed"))
             read = await _read_locator(result, record_out, handle, root, opener_loc, iframe_context)
             result["read_locator"] = read
             if read:  # judged inside the frame: a frame-prefixed position xpath reads stable
-                ctx = iframe_context or result.get("iframe_context")
                 result["read_stability"] = classify_locator(strip_frame(read, ctx))
+            if record_out.get("widget"):  # a hidden select chosen through its widget
+                _describe_widget(result, record_out["widget"], ctx)
     finally:
-        if handle is not None:
-            try:
-                await handle.dispose()
-            except Exception as e:
-                logger.debug("record tier: dispose (%s)", type(e).__name__)
+        await _dispose(handle)

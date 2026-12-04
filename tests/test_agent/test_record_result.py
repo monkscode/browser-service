@@ -23,12 +23,15 @@ from browser_service.agent.record_tier import (
     _own_counts,
     _reads_before,
     apply_record_result,
+    hidden_select_widget,
     record_choice,
+    select_text,
     shows,
     shows_other,
 )
 from browser_service.agent.registration import _do_interaction
 from browser_service.locators.frame_locator import strip_frame
+from browser_service.locators.stability import classify_locator
 
 pytestmark = pytest.mark.integration
 
@@ -812,3 +815,186 @@ async def test_the_read_proof_logs_no_value_read_or_option_text(page, caplog, er
     assert ("RuntimeError" if error else "Shortened xpath") in logged  # the proof did log
     for text in ("Germany", "India", "Canada", "Brazil", "Choose"):
         assert text not in logged
+
+
+# --- the visible widget of a hidden <select> (fixture shapes hidden*, visibleselect; #ship is the select) ---
+
+WIDGET = "#ship_chosen"
+
+
+async def _choose_in_widget(page, widget: str, option: str) -> None:
+    await page.locator(widget).click()
+    await page.locator(widget).locator("li", has_text=option).click()
+
+
+@pytest.mark.parametrize(
+    "shape, widget, visible, writes_back",
+    [
+        pytest.param("hiddennext", WIDGET, False, True, id="next"),
+        pytest.param("hiddengrand", "div[role=combobox] >> nth=1", False, True, id="grand"),
+        pytest.param("hiddenwrong", WIDGET, False, False, id="wrong"),
+        pytest.param("visibleselect", WIDGET, True, True, id="visible"),
+    ],
+)
+async def test_hidden_select_shapes(page, shape, widget, visible, writes_back):
+    """What Task 4's route tests rely on: the select is hidden to Playwright (except the 1-px clip), and the widget
+    opens a list whose pick writes the choice into the select (except ``hiddenwrong``)."""
+    await _open(page, shape)
+    assert await page.locator(OPENER).is_visible() is visible
+    await _choose_in_widget(page, widget, "Germany")
+    assert await page.locator(OPENER).input_value() == ("Germany" if writes_back else "")
+    assert await page.evaluate("() => window.__picks") == ["ship:Germany"]
+
+
+async def test_widget_is_the_next_sibling_with_the_selects_id(page):
+    await _open(page, "hiddennext")
+
+    pick = await hidden_select_widget(page, page.locator(OPENER))
+
+    assert pick.kind == "next" and pick.locator == "id=ship_chosen"
+    assert pick.element_info["tagName"] == "div" and pick.element_info["id"] == "ship_chosen"
+    assert pick.element_info["className"] == "box"
+
+
+async def test_widget_is_the_grandparent_combobox(page):
+    """The parent (div.inner) shows no signal, so the grandparent (role=combobox) is next; it has no id of its
+    own, so its locator is anchored on the select's stable id."""
+    await _open(page, "hiddengrand")
+
+    pick = await hidden_select_widget(page, page.locator(OPENER))
+
+    assert pick.kind == "grandparent"
+    assert pick.locator == "xpath=//select[@id='ship']/../.."
+    assert await page.locator(pick.locator).get_attribute("role") == "combobox"
+    assert pick.element_info["id"] == "" and pick.element_info["tagName"] == "div"
+
+
+@pytest.mark.parametrize(
+    "drop, anchored",
+    [
+        pytest.param("id", "xpath=//select[@name='ship']/../..", id="name"),
+        pytest.param("id name", None, id="position"),
+    ],
+)
+async def test_widget_locator_falls_back_to_the_name_then_the_position(page, drop, anchored):
+    await _open(page, "hiddengrand")
+    sel = page.locator("select").nth(1)  # #ship, the second field
+    for attr in drop.split():
+        await sel.evaluate("(e, a) => e.removeAttribute(a)", attr)
+
+    pick = await hidden_select_widget(page, sel)
+
+    if anchored:
+        assert pick.locator == anchored
+    else:
+        assert pick.locator.startswith("xpath=//") and "@" not in pick.locator
+        assert classify_locator(pick.locator) == "positional"
+    assert await page.locator(pick.locator).count() == 1
+    assert await page.locator(pick.locator).evaluate(
+        "(e, s) => e === s.parentElement.parentElement", await sel.element_handle()
+    )
+
+
+async def test_no_widget_without_a_signal(page):
+    await _open(page, "hiddennowidget")
+
+    assert await hidden_select_widget(page, page.locator(OPENER)) is None
+
+
+async def test_label_and_holders_of_another_select_are_never_widgets(page):
+    """A LABEL showing every signal is never the widget; the same element as a div is (the control). A neighbour
+    that holds another <select> is never the widget either."""
+    await _open(page, "hiddennowidget")
+    sel = page.locator(OPENER)
+    await page.evaluate(
+        """() => { const s = document.getElementById('ship'), lb = document.createElement('label');
+        for (const [a, v] of [['for', 'ship'], ['role', 'combobox'], ['class', 'dropdown']]) lb.setAttribute(a, v);
+        lb.textContent = 'Shipping country'; s.replaceWith(lb); lb.appendChild(s); }"""
+    )
+    assert await hidden_select_widget(page, sel) is None
+
+    await page.evaluate(
+        """() => { const lb = document.querySelector('label[for=ship]'), d = document.createElement('div');
+        for (const a of lb.attributes) d.setAttribute(a.name, a.value);
+        d.append(...lb.childNodes); lb.replaceWith(d); }"""
+    )
+    assert (await hidden_select_widget(page, sel)).kind == "parent"
+
+    await _open(page, "hiddennext")
+    assert (await hidden_select_widget(page, sel)).kind == "next"
+    await page.locator(WIDGET).evaluate("e => e.appendChild(document.createElement('select'))")
+    assert await hidden_select_widget(page, sel) is None
+
+
+async def test_select_text_reads_the_chosen_option(page):
+    await _open(page, "hiddennext")
+    assert await select_text(page.locator(OPENER)) == ""  # "Choose", whose value is empty
+
+    await _choose_in_widget(page, WIDGET, "Germany")
+
+    assert await select_text(page.locator(OPENER)) == "Germany"
+
+
+def _select_result() -> dict:
+    """The dropdown handler's result for the hidden select."""
+    return {
+        **_result("id=ship", ["id=ship", '[id="ship"]']),
+        "element_type": "dropdown",
+        "dropdown_framework": "native",
+        "select_id": "ship",
+        "element_info": {"tagName": "select", "id": "ship", "className": ""},
+    }
+
+
+async def test_apply_record_result_rewrites_the_result_to_the_widget(page):
+    record_out: dict = {}
+    await _pick(page, "hiddennext", "Germany", record_out, locator=WIDGET)
+    assert record_out["outcome"] == "recorded"
+    pick = await hidden_select_widget(page, page.locator(OPENER))
+    stability = classify_locator(pick.locator)
+    record_out["widget"] = {
+        "locator": pick.locator,
+        "element_info": pick.element_info,
+        "stability": stability,
+    }
+    result = _select_result()
+
+    await apply_record_result(result, record_out, page, page.locator(WIDGET))
+
+    assert result["best_locator"] == "id=ship_chosen" and result["stability"] == "stable"
+    [entry] = result["all_locators"]
+    assert entry["locator"] == "id=ship_chosen" and entry["type"] == "record-widget"
+    assert entry["unique"] is True and entry["valid"] is True and entry["count"] == 1
+    assert entry["stability"] == stability and entry["strategy"]
+    assert entry["quality_score"] == 100
+    assert result["element_info"] == pick.element_info
+    assert result["element_info"]["id"] == "ship_chosen"
+    for key in ("element_type", "dropdown_framework", "select_id"):
+        assert key not in result
+    assert result["option_locator"] == record_out["option_locator"] and result["read_locator"]
+
+
+@pytest.mark.parametrize("on_result", [False, True], ids=["argument", "result"])
+async def test_apply_record_result_frames_the_widget_locator(on_result):
+    """The widget's locator is in-frame; the result gets it frame-prefixed, from the argument or the result's own
+    ``iframe_context``. Without a widget the result keeps the select."""
+    opener = MagicMock()
+    opener.element_handle = AsyncMock(side_effect=RuntimeError)  # no read locator: no page needed
+    widget = {
+        "locator": "id=ship_chosen",
+        "element_info": {"tagName": "div"},
+        "stability": "stable",
+    }
+    result = _select_result()
+    if on_result:
+        result["iframe_context"] = FRAME
+    record_out = {"outcome": "recorded", "option_locator": "o", "widget": widget}
+
+    await apply_record_result(result, record_out, None, opener, None if on_result else FRAME)
+
+    assert result["best_locator"] == result["all_locators"][0]["locator"]
+    assert result["best_locator"] == f"{FRAME} >>> id=ship_chosen"
+
+    result = _select_result()
+    await apply_record_result(result, {"outcome": "recorded", "option_locator": "o"}, None, opener)
+    assert result["best_locator"] == "id=ship" and result["select_id"] == "ship"

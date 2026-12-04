@@ -4,22 +4,38 @@ how the orchestrator keeps an option refusal final (agent/registration.py ``_do_
 
 Pages are the record tier's own fixture (``record_tier_dropdowns.html?shape=<key>``): the tests act on
 ``#ship``, whose shown text is "Choose" before a pick and the option after it.
+
+A read locator ships only when, after the pick, it shows the chosen value, did not show it before the
+opener click (unless the opener already did), and neither its read nor all its text shows another option.
 """
 
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from playwright.async_api import async_playwright
 
-from browser_service.agent.record_tier import _own_counts, apply_record_result
+from browser_service.agent.record_tier import (
+    ALL_TEXT_JS,
+    READ_JS,
+    _own_counts,
+    _reads_before,
+    apply_record_result,
+    record_choice,
+    shows,
+    shows_other,
+)
 from browser_service.agent.registration import _do_interaction
+from browser_service.locators.frame_locator import strip_frame
 
 pytestmark = pytest.mark.integration
 
 FIXTURES_DIR = Path(__file__).resolve().parents[1] / "test_locators" / "locator_fixtures"
 OPENER = "#ship"
 FRAME = 'iframe[id="app-frame"]'
+TEXT_OPENER = 'text="Polygon" >> visible=true >> nth=1'
+BASE = ["India", "Canada", "Germany", "Brazil"]
 
 
 @pytest.fixture
@@ -34,28 +50,74 @@ async def page():
             await browser.close()
 
 
-async def _open(page, shape: str, name: str = "record_tier_dropdowns.html"):
+async def _open(page, shape: str, name: str = "record_tier_dropdowns.html", opener: str = OPENER):
     await page.goto((FIXTURES_DIR / name).resolve().as_uri() + f"?shape={shape}", wait_until="load")
-    await page.locator(OPENER).wait_for(state="attached")
+    await page.locator(opener).wait_for(state="attached")
 
 
-async def _pick(page, shape: str, value: str, record_out: dict, locator: str = OPENER):
-    """Run the orchestrator for a select step on #ship, as the production call site does."""
-    await _open(page, shape)
+async def _tier(
+    page,
+    locator: str,
+    value: str,
+    record_out: dict,
+    listed: list[str] | None = None,
+    iframe_context: str | None = None,
+):
+    """Run the orchestrator for a select step, as the production call site does. The call site's read
+    candidates (``listed``, in-frame strings; default the opener's own locator) go to the tier, and what the
+    tier captured for the read proof (option texts, picked text, the reads before the click) and its value
+    are copied into ``record_out``."""
     refused: set = set()
     performed: set = set()
-    out = await _do_interaction(
-        None,
-        page,
-        locator,
-        "elem_1",
-        None,
-        {"elem_1": {"action": "select", "value": value}},
-        performed,
-        record_out=record_out,
-        refused_actions=refused,
-    )
+    seen = []
+
+    async def tier(*args, **kwargs):
+        kwargs.setdefault(
+            "read_listed",
+            [strip_frame(locator, iframe_context)] if listed is None else list(listed),
+        )
+        seen.append((args[3], await record_choice(*args, **kwargs)))
+        return seen[-1][1]
+
+    with patch("browser_service.agent.registration.record_choice", new=tier):
+        out = await _do_interaction(
+            None,
+            page,
+            locator,
+            "elem_1",
+            None,
+            {"elem_1": {"action": "select", "value": value}},
+            performed,
+            iframe_context=iframe_context,
+            record_out=record_out,
+            refused_actions=refused,
+        )
+    for tier_value, res in seen:
+        record_out.update(
+            option_texts=res.option_texts,
+            picked_text=res.picked_text,
+            before_listed=res.before_listed,
+            value=tier_value,
+        )
     return out, performed, refused
+
+
+async def _pick(
+    page,
+    shape: str,
+    value: str,
+    record_out: dict,
+    locator: str = OPENER,
+    listed: list[str] | None = None,
+):
+    """Open ``shape`` and run a select step on ``locator`` (#ship by default)."""
+    await _open(page, shape, opener=locator)
+    return await _tier(page, locator, value, record_out, listed)
+
+
+async def _read(root, locator: str):
+    """What Browser's ``Get Text`` reads on ``locator`` now."""
+    return await root.locator(locator).evaluate(READ_JS)
 
 
 def _result(best: str, entries: list[str]) -> dict:
@@ -82,7 +144,8 @@ async def test_recorded_fields(page):
 
 async def test_read_locator_drops_old_text(page):
     record_out: dict = {}
-    await _pick(page, "exact", "Germany", record_out)
+    listed = ['text="Choose" >> #ship', '[id="ship"]']
+    await _pick(page, "exact", "Germany", record_out, listed=listed)
     result = _result('text="Choose" >> #ship', ['text="Choose" >> #ship', '[id="ship"]'])
 
     await apply_record_result(result, record_out, page, page.locator(OPENER))
@@ -94,7 +157,8 @@ async def test_read_locator_uses_the_opener_seen_before_the_pick(page):
     """The old locator no longer resolves once the widget shows the pick: the node the tier clicked
     (handed over in record_out) is what a candidate must land on."""
     record_out: dict = {}
-    await _pick(page, "exact", "Germany", record_out, locator=OPENER)
+    listed = ['#ship:has-text("Choose")', '[id="ship"]']
+    await _pick(page, "exact", "Germany", record_out, locator=OPENER, listed=listed)
     old = page.locator("#ship", has_text="Choose")
     assert await old.count() == 0
     result = _result('#ship:has-text("Choose")', ['#ship:has-text("Choose")', '[id="ship"]'])
@@ -106,41 +170,44 @@ async def test_read_locator_uses_the_opener_seen_before_the_pick(page):
 
 async def test_read_locator_falls_back_to_the_field_name_then_the_id(page):
     record_out: dict = {}
-    await _pick(page, "exact", "Germany", record_out)
+    await _pick(page, "exact", "Germany", record_out, listed=['text="Choose" >> #ship'])
     result = _result('text="Choose" >> #ship', ['text="Choose" >> #ship'])
 
     await apply_record_result(result, record_out, page, page.locator(OPENER))
     assert result["read_locator"] == 'role=combobox[name="Shipping country"]'
 
-    record_out["field_name"] = ""
+    # a field with no name (plain kind): its own list is the stable id alone
+    record_out = {}
+    await _pick(page, "disabled-class", "Canada", record_out, listed=['text="Choose" >> #ship'])
+    assert record_out["field_name"] == ""
     result = _result('text="Choose" >> #ship', ['text="Choose" >> #ship'])
     await apply_record_result(result, record_out, page, page.locator(OPENER))
     assert result["read_locator"] == '[id="ship"]'  # a stable id
 
 
 async def test_read_locator_none_proven(page):
+    """The widget shows a code, not the chosen text: no candidate shows the value, so none ships."""
     record_out: dict = {}
     await _pick(page, "exact", "Germany", record_out)
-    record_out["field_name"] = ""
-    result = _result('text="Choose" >> #ship', ['text="Choose" >> #ship'])
+    await page.locator(OPENER).evaluate("e => { e.textContent = 'DE'; }")
+    result = _result(OPENER, [OPENER])
 
-    with patch("browser_service.agent.record_tier.score_stability", return_value="volatile"):
-        await apply_record_result(result, record_out, page, page.locator(OPENER))
+    await apply_record_result(result, record_out, page, page.locator(OPENER))
 
     assert result["read_locator"] == ""
+    assert "read_stability" not in result and "read_source" not in record_out
 
 
 async def test_read_locator_never_lands_on_another_widget(page):
-    """Two fields share a name-less locator: count 2 is not proof, so nothing is shipped."""
+    """Two fields share a name-less locator: count 2 is not proof; the field's own name is next."""
     record_out: dict = {}
-    await _pick(page, "exact", "Germany", record_out)
-    record_out["field_name"] = ""
+    await _pick(page, "exact", "Germany", record_out, listed=['text="Choose" >> #ship', "div.box"])
+    assert await page.locator("div.box").count() == 2
     result = _result('text="Choose" >> #ship', ['text="Choose" >> #ship', "div.box"])
 
-    with patch("browser_service.agent.record_tier.score_stability", return_value="volatile"):
-        await apply_record_result(result, record_out, page, page.locator(OPENER))
+    await apply_record_result(result, record_out, page, page.locator(OPENER))
 
-    assert result["read_locator"] == ""
+    assert result["read_locator"] == 'role=combobox[name="Shipping country"]'
 
 
 async def test_read_locator_in_a_frame_is_frame_prefixed(page):
@@ -150,19 +217,14 @@ async def test_read_locator_in_a_frame_is_frame_prefixed(page):
     )
     root = page.frame_locator(FRAME)
     await root.locator(OPENER).wait_for(state="attached")
-    refused: set = set()
     record_out: dict = {}
-    await _do_interaction(
-        None,
+    await _tier(
         page,
         f'{FRAME} >>> #ship:has-text("Choose")',
-        "elem_1",
-        None,
-        {"elem_1": {"action": "select", "value": "Germany"}},
-        set(),
+        "Germany",
+        record_out,
+        listed=['#ship:has-text("Choose")', '[id="ship"]'],
         iframe_context=FRAME,
-        record_out=record_out,
-        refused_actions=refused,
     )
     result = _result(
         f'{FRAME} >>> #ship:has-text("Choose")',
@@ -238,8 +300,9 @@ async def test_a_text_free_best_that_still_lands_is_the_read_locator(page):
 async def test_the_short_shown_value_in_an_id_is_no_trigger_and_no_obstacle(page):
     """shown "1" and `[id="qty-1"]`: the old string test refused every candidate here."""
     record_out: dict = {}
-    await _pick(page, "exact", "Germany", record_out)
+    await _open(page, "exact")
     await page.evaluate("() => { document.getElementById('ship').id = 'qty-1'; }")
+    await _tier(page, '[id="qty-1"]', "Germany", record_out)
     record_out["shown_before"] = "1"
     result = _result('[id="qty-1"]', ['[id="qty-1"]'])
 
@@ -253,8 +316,8 @@ async def test_a_best_named_by_the_old_shown_value_is_never_the_read_locator(pag
     """The "Age Ten" shape: the box's accessible name is label + shown value, so the best
     `role=combobox[name="Shipping country Choose"]` stops resolving after the pick."""
     record_out: dict = {}
-    await _pick(page, "selflabel", "Germany", record_out)
     old = 'role=combobox[name="Shipping country Choose"]'
+    await _pick(page, "selflabel", "Germany", record_out, listed=[old, '[id="ship"]'])
     assert await page.locator(old).count() == 0
     result = _result(old, [old, '[id="ship"]'])
 
@@ -269,7 +332,7 @@ async def test_a_best_named_by_the_old_shown_value_is_never_the_read_locator(pag
 
 async def _replaced(page, best, entries, field_name="Shipping country"):
     record_out: dict = {}
-    await _pick(page, "replace", "Germany", record_out)
+    await _pick(page, "replace", "Germany", record_out, listed=[best, *entries])
     assert await record_out["opener_handle"].evaluate("e => e.isConnected") is False
     record_out["field_name"] = field_name
     result = _result(best, entries)
@@ -321,17 +384,8 @@ async def test_a_replaced_opener_in_a_frame_gets_the_prefixed_name(page):
     root = page.frame_locator(FRAME)
     await root.locator(OPENER).wait_for(state="attached")
     record_out: dict = {}
-    await _do_interaction(
-        None,
-        page,
-        f"{FRAME} >>> #ship",
-        "elem_1",
-        None,
-        {"elem_1": {"action": "select", "value": "Germany"}},
-        set(),
-        iframe_context=FRAME,
-        record_out=record_out,
-        refused_actions=set(),
+    await _tier(
+        page, f"{FRAME} >>> #ship", "Germany", record_out, listed=["div.box"], iframe_context=FRAME
     )
     result = _result(f"{FRAME} >>> div.box", [f"{FRAME} >>> div.box"])
 
@@ -344,7 +398,7 @@ async def test_a_replaced_opener_never_takes_a_name_that_only_became_unique(page
     """Two comboboxes are named "Country" before the pick. The other one goes away afterwards, so the
     name counts 1 now, but it counted 2 before: it is no proof of this field. The stable id still is."""
     record_out: dict = {}
-    await _pick(page, "replace-dup", "Germany", record_out)
+    await _pick(page, "replace-dup", "Germany", record_out, listed=["div.box"])
     assert record_out["field_name"] == "Country"
     await page.evaluate("() => document.getElementById('country').remove()")
     assert await page.locator('role=combobox[name="Country"]').count() == 1
@@ -357,7 +411,7 @@ async def test_a_replaced_opener_never_takes_a_name_that_only_became_unique(page
 
 async def test_a_replaced_opener_with_no_count_from_before_the_pick_accepts_nothing(page):
     record_out: dict = {}
-    await _pick(page, "replace", "Germany", record_out)
+    await _pick(page, "replace", "Germany", record_out, listed=["div.box"])
     record_out.pop("own_counts")
     result = _result("div.box", ["div.box"])
 
@@ -373,7 +427,7 @@ async def test_a_replaced_opener_with_no_count_from_before_the_pick_accepts_noth
 async def test_a_replaced_button_never_takes_another_fields_combobox_name(page):
     with patch("browser_service.agent.record_tier.score_stability", return_value="volatile"):
         record_out: dict = {}
-        await _pick(page, "replace-button", "Germany", record_out)
+        await _pick(page, "replace-button", "Germany", record_out, listed=["button.box"])
         assert await record_out["opener_handle"].evaluate("e => e.isConnected") is False
         assert record_out["field_name"] == "Country"
         assert await page.locator('role=combobox[name="Country"]').count() == 1  # #country
@@ -386,7 +440,7 @@ async def test_a_replaced_button_never_takes_another_fields_combobox_name(page):
 
 async def test_a_replaced_button_with_a_stable_id_ships_the_id(page):
     record_out: dict = {}
-    await _pick(page, "replace-button", "Germany", record_out)
+    await _pick(page, "replace-button", "Germany", record_out, listed=["button.box"])
     result = _result("button.box", ["button.box"])
 
     await apply_record_result(result, record_out, page, page.locator(OPENER))
@@ -463,3 +517,236 @@ async def test_a_value_of_invisible_characters_never_runs_the_tier(page, value):
         await _pick(page, "exact", value, {})
 
         tier.assert_not_awaited()
+
+
+# --- the allowlist: shows the choice, changed with the pick, shows no other option ---
+
+
+async def _apply(page, record_out: dict, best: str = OPENER) -> dict:
+    result = _result(best, [best])
+    await apply_record_result(result, record_out, page, page.locator(best))
+    return result
+
+
+async def test_value_only_opener_gets_the_nodes_position_read(page):
+    """dd03's shape: three id-less widgets show "Polygon"; the opener (the second) is reachable only by its
+    old text, which after the pick lands on the third. Only the node itself, by position, reads the choice."""
+    record_out: dict = {}
+    await _pick(page, "textonly3", "Triangle", record_out, locator=TEXT_OPENER)
+    assert await page.evaluate("() => window.__picks") == ["w1:Triangle"]
+
+    result = await _apply(page, record_out, TEXT_OPENER)
+
+    read = result["read_locator"]
+    assert record_out["read_source"] == "node"
+    assert read.startswith("xpath=") and "Polygon" not in read
+    assert await _read(page, read) == "Triangle"
+    assert await page.locator(read).evaluate(
+        "e => e.parentElement === document.querySelectorAll('.w')[1]"
+    )
+
+
+async def test_blind_input_moves_to_the_parent_that_shows_the_value(page):
+    """react-select's shape: the opener is an input the pick empties; the value shows beside it."""
+    record_out: dict = {}
+    await _pick(page, "blindinput", "Germany", record_out)
+
+    result = await _apply(page, record_out)
+
+    assert await page.locator(OPENER).input_value() == ""
+    assert record_out["read_source"] == "parent"
+    assert await _read(page, result["read_locator"]) == "Germany"
+
+
+async def test_kept_list_container_is_refused_for_its_value_element(page):
+    """Chosen's shape: the opener keeps the option list (off-screen, still rendered) after the first open."""
+    record_out: dict = {}
+    await _pick(page, "keptlist", "Germany", record_out)
+    assert shows(await _read(page, OPENER), "India")  # the old proof's pick reads the whole list
+
+    result = await _apply(page, record_out)
+
+    read = result["read_locator"]
+    assert record_out["read_source"] == "inner"
+    assert await _read(page, read) == "Germany"
+    assert not shows(await page.locator(read).evaluate(ALL_TEXT_JS), "India")
+
+
+async def test_fading_menu_container_is_refused_structurally(page):
+    """Fomantic's shape: the menu stays visible for 400 ms after the pick. Proved once it is gone, the
+    container reads only "Germany", yet every option is still under it: it is refused, so a replay's read
+    taken right after the pick shows no other option."""
+    record_out: dict = {}
+    await _pick(page, "fadinglist", "Germany", record_out)
+    await page.wait_for_timeout(600)
+    assert await _read(page, OPENER) == "Germany"
+
+    result = await _apply(page, record_out)
+
+    read = result["read_locator"]
+    assert record_out["read_source"] == "inner"
+    await _open(page, "fadinglist")
+    await page.locator(OPENER).click()
+    await page.locator("#ship [role=option]", has_text="Germany").click()
+    now = await _read(page, read)
+    assert shows(now, "Germany") and not shows_other(now, "Germany", BASE)
+
+
+async def test_value_display_inside_a_listbox_role_is_reached(page):
+    """Choices.js' shape: the value sits inside a role=listbox element; the opener holds the option menu."""
+    record_out: dict = {}
+    await _pick(page, "listboxvalue", "Germany", record_out)
+
+    result = await _apply(page, record_out)
+
+    assert record_out["read_source"] == "inner"
+    assert await _read(page, result["read_locator"]) == "Germany"
+
+
+async def test_already_chosen_value_keeps_a_read(page):
+    """Choosing the value the field already shows changes nothing on screen: no reason to refuse."""
+    record_out: dict = {}
+    await _pick(page, "presetvalue", "Germany", record_out)
+    assert record_out["shown_before"] == "Germany"
+
+    result = await _apply(page, record_out)
+
+    assert result["read_locator"] == OPENER
+
+
+async def test_dark_red_is_not_refused_for_containing_red(page):
+    record_out: dict = {}
+    await _pick(page, "darkred", "Dark Red", record_out)
+
+    result = await _apply(page, record_out)
+
+    assert result["read_locator"] == OPENER
+
+
+@pytest.mark.parametrize("shape, shown", [("near", "Germany (DE)"), ("case", "GERMANY")])
+async def test_near_and_case_matches_are_shown(page, shape, shown):
+    record_out: dict = {}
+    await _pick(page, shape, "Germany", record_out)
+
+    result = await _apply(page, record_out)
+
+    assert result["read_locator"] == OPENER
+    assert await _read(page, OPENER) == shown
+
+
+async def test_replaced_opener_accepts_only_the_safe_list_that_shows_the_value(page):
+    """The new node shows the old text again: the name and the id count 1 but show no choice. The field
+    around it now shows the value and no other option, but a replaced opener gets no position candidate."""
+    record_out: dict = {}
+    await _pick(page, "replace", "Germany", record_out, listed=["div.box"])
+    await page.evaluate(
+        """() => { const s = document.getElementById('ship'); s.textContent = 'Choose';
+        document.getElementById('ship-list').remove();
+        s.parentNode.appendChild(Object.assign(document.createElement('span'), {textContent: 'Germany'})); }"""
+    )
+
+    result = await _apply(page, record_out, "div.box")
+
+    assert result["read_locator"] == "" and record_out["read_refused"] is True
+
+
+async def test_an_inner_element_replaced_by_the_pick_is_not_accepted(page):
+    """The value display is a new node after the pick: it has no read from before the click."""
+    record_out: dict = {}
+    await _pick(page, "listboxvalue", "Germany", record_out)
+    await page.evaluate(
+        "() => { const i = document.querySelector('#ship .choices__inner'); i.replaceWith(i.cloneNode(true)); }"
+    )
+
+    result = await _apply(page, record_out)
+
+    assert result["read_locator"] == "" and "read_source" not in record_out
+
+
+async def _simulated_pick(page, shape: str) -> dict:
+    """The tier's document scans do not reach into a shadow root, so no pick is recorded there: the reads
+    before the click are taken as the tier takes them, then the opener shows the value."""
+    await _open(page, shape)
+    opener = page.locator(OPENER)
+    await _reads_before(page, opener, [])
+    await opener.evaluate("e => { e.textContent = 'Germany'; }")
+    record_out = {
+        "outcome": "recorded",
+        "option_locator": 'role=option[name="Germany"]',
+        "shown_before": "Choose",
+        "value": "Germany",
+        "picked_text": "Germany",
+        "option_texts": BASE,
+        "before_listed": {},
+    }
+    result = await _apply(page, record_out)
+    return {"read": result["read_locator"], "source": record_out.get("read_source")}
+
+
+async def test_shadow_opener_gets_no_position_candidates(page):
+    control = await _simulated_pick(page, "exact")
+    assert control["source"] == "node" and control["read"].startswith("xpath=")
+
+    assert await _simulated_pick(page, "shadow") == {"read": "", "source": None}
+
+
+async def test_frame_read_is_prefixed_and_its_stability_is_classified_inside(page):
+    await page.goto(
+        (FIXTURES_DIR / "record_tier_dropdowns_frame.html").resolve().as_uri()
+        + "?shape=blindinput",
+        wait_until="load",
+    )
+    root = page.frame_locator(FRAME)
+    await root.locator(OPENER).wait_for(state="attached")
+    record_out: dict = {}
+    await _tier(
+        page, f"{FRAME} >>> #ship", "Germany", record_out, listed=[OPENER], iframe_context=FRAME
+    )
+    result = _result(f"{FRAME} >>> #ship", [f"{FRAME} >>> #ship"])
+
+    await apply_record_result(result, record_out, root, root.locator(OPENER), FRAME)
+
+    read = result["read_locator"]
+    assert read.startswith(f"{FRAME} >>> xpath=") and record_out["read_source"] == "parent"
+    assert await _read(root, strip_frame(read, FRAME)) == "Germany"
+    assert result["read_stability"] == "positional"
+
+
+@pytest.mark.parametrize(
+    "listed, read, source",
+    [
+        pytest.param([OPENER], OPENER, "listed", id="listed"),
+        pytest.param([], 'role=combobox[name="Shipping country"]', "own", id="own"),
+    ],
+)
+async def test_read_source_is_set(page, listed, read, source):
+    record_out: dict = {}
+    await _pick(page, "exact", "Germany", record_out, listed=listed)
+
+    result = await _apply(page, record_out)
+
+    assert result["read_locator"] == read and record_out["read_source"] == source
+    assert result["read_stability"] == "stable"
+
+
+@pytest.mark.parametrize("error", [None, RuntimeError("Germany India")], ids=["ok", "raises"])
+async def test_the_read_proof_logs_no_value_read_or_option_text(page, caplog, error):
+    names = ("browser_service.agent.record_tier", "browser_service.locators.smart_locator")
+    record_out: dict = {}
+    await _pick(page, "keptlist", "Germany", record_out)
+    shorten = (
+        patch("browser_service.agent.record_tier._shorten_xpath", new=AsyncMock(side_effect=error))
+        if error
+        else nullcontext()
+    )
+    with (
+        caplog.at_level("DEBUG", logger=names[0]),
+        caplog.at_level("DEBUG", logger=names[1]),
+        shorten,
+    ):
+        await _apply(page, record_out)
+
+    logged = " ".join(r.getMessage() for r in caplog.records if r.name in names)
+    assert ("RuntimeError" if error else "Shortened xpath") in logged  # the proof did log
+    for text in ("Germany", "India", "Canada", "Brazil", "Choose"):
+        assert text not in logged

@@ -75,11 +75,24 @@ async def test_the_call_site_hands_the_step_frame_to_the_read_locator():
             await page.frame_locator(FRAME).locator("#ship").wait_for(state="attached")
 
             async def recorded(*_args, record_out, **_kw):
+                # a pick as the tier records it: the opener's handle and reads from before, then the value shown
+                ship = page.frame_locator(FRAME).locator("#ship")
+                record_out["opener_handle"] = await ship.element_handle()
+                await ship.evaluate("e => { e.textContent = 'Germany'; }")
                 record_out.update(
                     outcome="recorded",
                     option_locator='role=option[name="Germany"]',
                     option_typed=False,
                     field_name="Shipping country",
+                    shown_before="Choose",
+                    value="Germany",
+                    picked_text="Germany",
+                    option_texts=["India", "Canada", "Germany", "Brazil"],
+                    before_listed={
+                        '#ship:has-text("Choose")': "Choose",
+                        'role=combobox[name="Shipping country"]': "Choose",
+                        '[id="ship"]': "Choose",
+                    },
                 )
                 return "picked", "success", "select", "Germany"
 
@@ -121,4 +134,4 @@ async def test_the_call_site_hands_the_step_frame_to_the_read_locator():
         finally:
             await browser.close()
 
-    assert out.metadata["read_locator"].startswith(f"{FRAME} >>> ")
+    assert out.metadata["read_locator"] == f'{FRAME} >>> role=combobox[name="Shipping country"]'

@@ -35,17 +35,19 @@ debug lines carry the exception type only.
 
 ``apply_record_result`` puts what the tier recorded on the element's result: ``option_locator``, ``option_typed``
 and ``read_locator`` (recorded; a locator for a LATER read of the field, proved on the page after the
-pick, "" when none is), or a final NOT FOUND (``found`` False, ``record_tier``, ``error``) for
-``option_missing`` / ``option_disabled``.
+pick, "" when none is, with its ``read_stability`` when one is), or a final NOT FOUND (``found`` False,
+``record_tier``, ``error``) for ``option_missing`` / ``option_disabled``.
 
 For the read proof of a recorded pick the tier also captures, without acting on it: before the opener
 click, the read (``READ_JS``) of each ``read_listed`` / own candidate string (``before_listed``) and a
 snapshot of the opener, its descendants and its parents with their reads (``window.__rrd``, read back
 with ``SNAP_JS`` / ``SNAP_AFTER_JS``); with the hit, the scope's option texts (``option_texts``) and the
 hit's text (``picked_text``). ``shows`` / ``shows_other`` are NLRF's whole-word check on such a read.
+The proof is an allowlist: a read locator ships only when it shows the chosen value, did not show it
+before the click (unless the opener already did) and shows no other option (``_prove_read_locator``).
 
 Referenced by: agent/registration.py (the select branch)
-Depends on: locators/css_tokens.py, locators/frame_locator.py, locators/stability.py
+Depends on: locators/css_tokens.py, locators/frame_locator.py, locators/smart_locator.py, locators/stability.py
 """
 
 import asyncio
@@ -56,7 +58,8 @@ from dataclasses import dataclass, field
 
 from browser_service.locators.css_tokens import css_attr, css_class, quote_value, robot_safe
 from browser_service.locators.frame_locator import add_frame, strip_frame
-from browser_service.locators.stability import STABLE, score_stability
+from browser_service.locators.smart_locator import _shorten_xpath
+from browser_service.locators.stability import STABLE, classify_locator, score_stability
 
 logger = logging.getLogger(__name__)
 
@@ -212,6 +215,17 @@ SNAP_AFTER_JS = (
   return (r.ownerDocument.defaultView.__rrd || []).map(x => ({connected: x.n.isConnected,
     shadow: !!x.n.getRootNode().host, read: rd(x.n), all: all(x.n)})); }"""
 )
+# A candidate's read and all its text, now.
+_READ_ALL_JS = f"e => [({READ_JS})(e), ({ALL_TEXT_JS})(e)]"
+# Snapshot node i's index path from its document (``/html[1]/body[1]/…``).
+_SNAP_XPATH_JS = """(r, i) => { const parts = [];
+  for (let n = r.ownerDocument.defaultView.__rrd[i].n; n && n.nodeType === 1; n = n.parentElement) {
+    let k = 1; for (let s = n.previousElementSibling; s; s = s.previousElementSibling) if (s.tagName === n.tagName) k++;
+    parts.unshift(n.tagName.toLowerCase() + '[' + k + ']'); }
+  return '/' + parts.join('/'); }"""
+# The candidate is snapshot node a.i, and the clicked node a.h is it, inside it or around it (SAME_NODE).
+_LANDS_JS = """(e, a) => e === e.ownerDocument.defaultView.__rrd[a.i].n
+  && (e === a.h || e.contains(a.h) || a.h.contains(e))"""
 
 # NLRF's whole-word check on a read: a word character next to the value on an end where the value
 # itself ends in one (`robot_code_normalizer._whole_word_pattern`).
@@ -570,15 +584,22 @@ async def _read_locator(
 async def _prove_read_locator(
     result: dict, record_out: dict, handle, root, iframe_context: str | None
 ) -> str:
-    """``handle`` is the node the tier clicked. While it is still connected, the candidates are
-    ``best_locator``, the rest of ``all_locators``, the field's combobox name and the opener's id when it
-    is stable (#58): the first that counts exactly 1 and resolves to the node wins. When the pick
-    replaced the node, "counts exactly 1" is no proof it is this field (a sibling widget can still show
-    the old text), so only the combobox name and the stable id are accepted, each counting exactly 1
-    now AND, before the click, exactly 1 that resolved to the opener (``record_out["own_counts"]``, a
-    missing count is no proof; a name two fields shared would otherwise be accepted the moment the other
-    one goes, and another field's same name at once);
-    ``record_out["read_refused"]`` is set when other candidates were dropped for that."""
+    """``handle`` is the node the tier clicked. Refused by default: a candidate ships only when, after the
+    pick, it (1) counts exactly 1 and resolves to the node (``SAME_NODE``); (2) its read (``READ_JS``,
+    Browser's ``Get Text``) shows ``record_out["value"]``; (3) its read from before the opener click did
+    not, unless the opener already showed it (``shown_before``), and a candidate with no read from before
+    the click never ships; (4) neither its read nor all its text (``ALL_TEXT_JS``) shows another option
+    of the list (``option_texts``, the picked one's own words excepted); (5) it is Robot-safe.
+
+    While the node is connected the candidates are, first that passes wins: the strings read before the
+    click (``before_listed``: the call site's, then the field's own), then by position the node, its
+    descendants and its parents (``_position_read``). When the pick replaced the node, "counts exactly 1"
+    is no proof it is this field (a sibling widget can still show the old text), so only the combobox name
+    and the stable id are tried, each counting exactly 1 now AND, before the click, exactly 1 that resolved
+    to the opener (``record_out["own_counts"]``, a missing count is no proof; a name two fields shared would
+    otherwise be accepted the moment the other one goes, and another field's same name at once);
+    ``record_out["read_refused"]`` is set when other candidates were dropped for that.
+    ``record_out["read_source"]`` names where the shipped one came from: listed, own, node, inner, parent."""
     ctx = iframe_context or result.get("iframe_context")  # some exits never set the key
     try:
         own = _own_candidates(record_out.get("field_name", ""), await handle.get_attribute("id"))
@@ -586,27 +607,96 @@ async def _prove_read_locator(
     except Exception as e:
         logger.debug("record tier: read locator (%s)", type(e).__name__)
         return ""
-    others = [
-        strip_frame(loc, ctx)
-        for loc in [result.get("best_locator")]
-        + [e.get("locator") for e in result.get("all_locators") or [] if isinstance(e, dict)]
-        if isinstance(loc, str)
-    ]
+    before = record_out.get("before_listed") or {}
     if connected:
-        cands = others + own
+        cands = list(before)
     else:
         cands = own
-        record_out["read_refused"] = bool(others)
-    before = record_out.get("own_counts") or {}
-    for cand in dict.fromkeys(cands):
-        if not cand or not robot_safe(cand) or (not connected and before.get(cand) != 1):
+        record_out["read_refused"] = any(c not in own for c in before)
+    counts = record_out.get("own_counts") or {}
+    for cand in cands:
+        if not robot_safe(cand) or not _changed(record_out, before.get(cand)):
+            continue
+        if not connected and counts.get(cand) != 1:
+            continue
+        if await _string_passes(
+            root, cand, handle if connected else None, record_out, before[cand]
+        ):
+            record_out["read_source"] = "own" if cand in own else "listed"
+            return add_frame(cand, ctx)
+    return await _position_read(record_out, handle, root, ctx) if connected else ""
+
+
+def _changed(record_out: dict, read_before: str | None) -> bool:
+    """Test 3: the read from before the opener click did not show the value, unless the opener already
+    showed it (``shown_before``: choosing the current value changes nothing). No read is no proof."""
+    value = record_out.get("value") or ""
+    return read_before is not None and (
+        shows(record_out.get("shown_before"), value) or not shows(read_before, value)
+    )
+
+
+def _passes(
+    record_out: dict, read_before: str | None, read: str | None, all_text: str | None
+) -> bool:
+    """Tests 2-4: the read shows the value, it changed with the pick, and neither the read nor all the
+    text shows another option."""
+    picked, options = record_out.get("picked_text") or "", record_out.get("option_texts") or []
+    return (
+        _changed(record_out, read_before)
+        and shows(read, record_out.get("value") or "")
+        and not shows_other(read, picked, options)
+        and not shows_other(all_text, picked, options)
+    )
+
+
+async def _string_passes(
+    root, cand: str, handle, record_out: dict, read_before: str | None
+) -> bool:
+    """A string candidate counts exactly 1, resolves to ``handle`` (unless None) and passes tests 2-4."""
+    try:
+        loc = root.locator(cand)
+        if await loc.count() != 1 or (
+            handle is not None and not await loc.evaluate(SAME_NODE, handle)
+        ):
+            return False
+        read, all_text = await loc.evaluate(_READ_ALL_JS, timeout=CLICK_MS)
+    except Exception as e:
+        logger.debug("record tier: read candidate (%s)", type(e).__name__)
+        return False
+    return _passes(record_out, read_before, read, all_text)
+
+
+async def _position_read(record_out: dict, handle, root, ctx: str | None) -> str:
+    """The first snapshot node (the clicked node, its descendants, its parents: ``window.__rrd``) that is
+    still connected, outside any shadow root and passes tests 2-4 on its reads, as its index path from the
+    document shortened by ``_shorten_xpath``, Robot-safe and counting exactly 1 on that node, else ''."""
+    top = root.locator(":root")
+    try:
+        snap = await top.evaluate(SNAP_JS, timeout=CLICK_MS)
+        now = await top.evaluate(SNAP_AFTER_JS, timeout=CLICK_MS)
+    except Exception as e:
+        logger.debug("record tier: snapshot read (%s)", type(e).__name__)
+        return ""
+    for i, (b, a) in enumerate(zip(snap, now)):
+        if (
+            not a["connected"]
+            or a["shadow"]
+            or not _passes(record_out, b["read"], a["read"], a["all"])
+        ):
             continue
         try:
+            cand, _ = await _shorten_xpath(root, await top.evaluate(_SNAP_XPATH_JS, i))
             loc = root.locator(cand)
-            if await loc.count() == 1 and (not connected or await loc.evaluate(SAME_NODE, handle)):
+            if (
+                robot_safe(cand)
+                and await loc.count() == 1
+                and await loc.evaluate(_LANDS_JS, {"h": handle, "i": i}, timeout=CLICK_MS)
+            ):
+                record_out["read_source"] = b["kind"]
                 return add_frame(cand, ctx)
-        except Exception:
-            continue
+        except Exception as e:
+            logger.debug("record tier: position read (%s)", type(e).__name__)
     return ""
 
 
@@ -627,9 +717,11 @@ async def apply_record_result(
         elif outcome == "recorded":
             result["option_locator"] = record_out["option_locator"]
             result["option_typed"] = bool(record_out.get("option_typed"))
-            result["read_locator"] = await _read_locator(
-                result, record_out, handle, root, opener_loc, iframe_context
-            )
+            read = await _read_locator(result, record_out, handle, root, opener_loc, iframe_context)
+            result["read_locator"] = read
+            if read:  # judged inside the frame: a frame-prefixed position xpath reads stable
+                ctx = iframe_context or result.get("iframe_context")
+                result["read_stability"] = classify_locator(strip_frame(read, ctx))
     finally:
         if handle is not None:
             try:

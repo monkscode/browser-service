@@ -199,6 +199,12 @@ REGISTRATION = "browser_service.agent.registration"
 RECORD_URL = "record_tier_dropdowns.html"
 
 
+def _skipped_only(caplog, reason: str) -> bool:
+    """The step's only record-tier line is its skip line: the tier never ran."""
+    lines = [r.getMessage() for r in caplog.records if "record_tier=" in r.getMessage()]
+    return lines == [f"   record_tier=skipped reason={reason} element=elem_1"]
+
+
 async def _orchestrate(page, trigger: str, value: str, *, secrets=None, record_out=None, **kwargs):
     if kwargs.pop("wait", True):
         await page.locator(trigger).wait_for(state="attached")
@@ -311,7 +317,7 @@ async def test_a_native_select_never_runs_the_record_tier(page, caplog):
 
     assert status == "auto_ok" and "(native label)" in note, note
     assert await page.locator("#plan").input_value() == "p"
-    assert "record_tier=" not in caplog.text and record_out == {}
+    assert _skipped_only(caplog, "native_select") and record_out == {}
 
 
 async def test_a_secret_select_never_runs_the_record_tier(page, caplog):
@@ -320,7 +326,7 @@ async def test_a_secret_select_never_runs_the_record_tier(page, caplog):
     with caplog.at_level("INFO", logger=REGISTRATION):
         await _orchestrate(page, "#ship", "{{PIN}}", secrets={"PIN": "Germany"})
 
-    assert "record_tier=" not in caplog.text
+    assert _skipped_only(caplog, "secret")
 
 
 class _Node:  # stands for browser-use's DOM node: only its existence matters to the orchestrator
@@ -381,7 +387,7 @@ async def test_an_empty_value_never_runs_the_tier_and_keeps_todays_result(page, 
 
     assert (note, status, performed) == ("", "not_applicable", set())
     assert await page.evaluate("() => window.__picks") == []
-    assert "record_tier=" not in caplog.text
+    assert _skipped_only(caplog, "no_value")
 
 
 async def test_a_padded_value_is_matched_as_the_trimmed_text(page):
@@ -410,7 +416,7 @@ async def test_tom_select_keeps_its_js_tiers_and_never_runs_the_tier(page, caplo
     assert performed == {"elem_1"}
     assert await page.locator("#pricelist_id").input_value() == "2"
     assert await page.locator("#pricelist_id-ts-control").input_value() == ""  # nothing typed
-    assert "record_tier=" not in caplog.text
+    assert _skipped_only(caplog, "tom_select")
 
 
 async def test_tom_select_in_a_frame_keeps_its_js_tiers_and_never_runs_the_tier(page, caplog):
@@ -426,7 +432,7 @@ async def test_tom_select_in_a_frame_keeps_its_js_tiers_and_never_runs_the_tier(
     assert status == "auto_ok", note
     assert await frame.locator("#pricelist_id").input_value() == "2"
     assert await frame.locator("#pricelist_id-ts-control").input_value() == ""
-    assert "record_tier=" not in caplog.text
+    assert _skipped_only(caplog, "tom_select")
 
 
 async def test_the_opener_is_clicked_once_on_a_widget_that_toggles(page):
@@ -446,6 +452,7 @@ async def test_a_native_select_takes_no_container_counts():
     """Read the tag first: a native select then makes exactly today's calls (no Tier 2 counts)."""
     loc = MagicMock()
     loc.evaluate = AsyncMock(return_value="SELECT")
+    loc.is_visible = AsyncMock(return_value=True)
     page = MagicMock()
     page.locator.return_value = loc
 

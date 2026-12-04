@@ -5,7 +5,9 @@
      window.__picks and closes the list; window.__listOpen() says whether #ship's list is showing.
      Hand-written widgets only: aria combobox, plain ul, link menu, Tom Select-like, type-to-search, shadow root,
      reach (an opener holding hidden children, or inside a label), relabel (rows re-labelled by the click),
-     btn (a button opener beside a combobox of the same name). -->
+     btn (a button opener beside a combobox of the same name), and the read-after-choice widgets (textonly,
+     blindinput, keptlist, fadinglist, listboxvalue, listfirst, roleless), and hidden (a native select hidden
+     from Playwright beside or inside the widget a library shows for it). -->
 <html>
 <head>
 <meta charset="utf-8">
@@ -29,7 +31,10 @@ var SETS = {
   backslash: ['India', '$5 \\ Plan', 'Brazil'],
   twoexact: ['India', 'Germany', 'Germany', 'Brazil'],
   shy: ['India', 'Ger' + String.fromCharCode(173) + 'many', 'Brazil'],
-  zwsp: ['India', 'Ger' + String.fromCharCode(8203) + 'many', 'Brazil']
+  zwsp: ['India', 'Ger' + String.fromCharCode(8203) + 'many', 'Brazil'],
+  darkred: ['Red', 'Dark Red'],
+  // 600 options, the third one "Germany"
+  long600: (function () { var a = []; for (var i = 1; i <= 600; i++) a.push(i === 3 ? 'Germany' : 'Option ' + i); return a; })()
 };
 // the codes some widgets keep on an option while it shows the name (only data-value is used: shape code-data)
 var CODES = { India: 'in', Canada: 'ca', Germany: 'de', Brazil: 'br' };
@@ -66,7 +71,19 @@ var CFG = {
   // rows visible BEFORE the click are re-labelled by it: two now read "Germany" exactly
   'relabel': { kind: 'relabel' },
   'delay-300': { delay: 300 }, 'delay-1200': { delay: 1200 }, 'delay-2500': { delay: 2500 },
-  'highlight': { kind: 'ts', opts: 'twonear' }
+  'highlight': { kind: 'ts', opts: 'twonear' },
+  // read-after-choice shapes (the read locator a recorded pick ships)
+  'textonly3': { kind: 'textonly' }, 'blindinput': { kind: 'blindinput' }, 'keptlist': { kind: 'keptlist' },
+  'fadinglist': { kind: 'fadinglist' }, 'listboxvalue': { kind: 'listboxvalue' },
+  'presetvalue': { preset: 'Germany' }, 'darkred': { opts: 'darkred' }, 'long600': { opts: 'long600' },
+  'blindpreset': { kind: 'blindinput', preset: 'Germany' }, 'listfirst': { kind: 'listfirst' },
+  'listfirst-wrap': { kind: 'listfirst', wrap: true },
+  // Fomantic UI 2.9.3: no role or aria-selected anywhere in the menu; -span wraps each item's text in a <span>
+  'rolelessfade': { kind: 'roleless' }, 'rolelessfade-span': { kind: 'roleless', span: true },
+  // a native select hidden from Playwright and the widget a library shows for it (record_tier.hidden_select_widget)
+  'hiddennext': { kind: 'hidden', at: 'next' }, 'hiddengrand': { kind: 'hidden', at: 'grand' },
+  'hiddennowidget': { kind: 'hidden' }, 'hiddenwrong': { kind: 'hidden', at: 'next', wrong: true },
+  'visibleselect': { kind: 'hidden', at: 'next', clip: true }
 };
 var C = CFG[SHAPE] || {};
 var KIND = C.kind || 'aria';
@@ -104,7 +121,8 @@ var build = {
   aria: function (f, k, l) {
     f.appendChild(el('span', { id: k + '-l' }, l));
     var c = el('div', { id: k, role: 'combobox', tabindex: '0', 'aria-haspopup': 'listbox', 'aria-expanded': 'false',
-      'aria-controls': k + '-list', 'aria-labelledby': k + '-l' + (C.selfLabel ? ' ' + k : ''), 'class': 'box' }, 'Choose');
+      'aria-controls': k + '-list', 'aria-labelledby': k + '-l' + (C.selfLabel ? ' ' + k : ''), 'class': 'box' },
+      (k === 'ship' && C.preset) || 'Choose');
     var list = el('div', { id: k + '-list', role: 'listbox', 'aria-label': l, hidden: '' });
     var live = SHAPE === 'aria-live' ? el('span', { 'aria-live': 'polite' }) : null;
     OPTS.forEach(function (o) {
@@ -397,6 +415,177 @@ var build = {
     c.addEventListener('click', function () { list.hidden = !list.hidden; });
     sr.appendChild(c); sr.appendChild(list);
     opens[k] = function () { return !list.hidden; };
+  },
+  // three identical id-less widgets showing "Polygon"; the opener is the second, reachable only by
+  // text="Polygon" >> visible=true >> nth=1. A pick pushes "w<index>:<option>".
+  textonly: function (f, k, l) {
+    if (k !== 'ship') return;
+    [0, 1, 2].forEach(function (i) {
+      var w = el('div', { 'class': 'w' });
+      var c = el('div', { 'class': 'box', tabindex: '0' }, 'Polygon');
+      var list = el('ul', { 'class': 'dropdown-menu', role: 'listbox', hidden: '' });
+      ['Polygon', 'Triangle', 'Romboid'].forEach(function (o) {
+        var li = el('li', { role: 'option', 'class': 'opt' }, o);
+        li.addEventListener('click', function () { window.__picks.push('w' + i + ':' + o); c.textContent = o; list.hidden = true; });
+        list.appendChild(li);
+      });
+      c.addEventListener('click', function () { list.hidden = !list.hidden; });
+      w.appendChild(c); w.appendChild(list); f.appendChild(w);
+      if (i === 1) opens[k] = function () { return !list.hidden; };
+      closers.push(function () { list.hidden = true; });
+    });
+  },
+  // react-select-like: the opener is an <input role=combobox> the pick empties; the value shows in a sibling div
+  blindinput: function (f, k, l) {
+    f.appendChild(el('label', { 'for': k }, l));
+    var wrap = el('div', { 'class': 'control' });
+    var val = el('div', { 'class': 'single-value' }, (k === 'ship' && C.preset) || 'Select…');
+    var inp = el('input', { id: k, role: 'combobox', 'aria-expanded': 'false', 'aria-controls': k + '-list', style: 'width:220px' });
+    var ul = el('ul', { id: k + '-list', role: 'listbox', hidden: '' });
+    OPTS.forEach(function (o) {
+      var li = el('li', { role: 'option', 'class': 'opt' }, o);
+      li.addEventListener('click', function () { window.__picks.push(k + ':' + o); val.textContent = o; inp.value = ''; ul.hidden = true; });
+      ul.appendChild(li);
+    });
+    inp.addEventListener('click', function () { ul.hidden = !ul.hidden; });
+    wrap.appendChild(val); wrap.appendChild(inp); f.appendChild(wrap); f.appendChild(ul);
+    opens[k] = function () { return !ul.hidden; }; closers.push(function () { ul.hidden = true; });
+  },
+  // the opener holds its value element and a menu built on the first open; closing moves the menu off-screen
+  // (still rendered, still in the DOM)
+  keptlist: function (f, k, l) {
+    f.appendChild(el('span', {}, l));
+    var c = el('div', { id: k, 'class': 'box ui dropdown', tabindex: '0' });
+    var txt = el('div', { 'class': 'text' }, 'Choose');
+    c.appendChild(txt);
+    var menu = null, open = false;
+    function show(on) { open = on; if (menu) menu.style.cssText = on ? '' : 'position:absolute;left:-10000px;top:0'; }
+    c.addEventListener('click', function () {
+      if (!menu) {
+        menu = el('div', { 'class': 'menu', role: 'listbox' });
+        OPTS.forEach(function (o) {
+          var d = el('div', { role: 'option', 'class': 'opt item' }, o);
+          d.addEventListener('click', function (e) { e.stopPropagation(); window.__picks.push(k + ':' + o); txt.textContent = o; show(false); });
+          menu.appendChild(d);
+        });
+        c.appendChild(menu);
+      }
+      show(!open);
+    });
+    f.appendChild(c);
+    opens[k] = function () { return open; }; closers.push(function () { show(false); });
+  },
+  // the opener holds its value element and its menu; after a pick the menu stays visible for 400 ms (a fade)
+  fadinglist: function (f, k, l) {
+    f.appendChild(el('span', {}, l));
+    var c = el('div', { id: k, 'class': 'box ui dropdown', tabindex: '0' });
+    var txt = el('div', { 'class': 'text' }, 'Choose');
+    var menu = el('div', { 'class': 'menu', role: 'listbox', style: 'display:none' });
+    OPTS.forEach(function (o) {
+      var d = el('div', { role: 'option', 'class': 'opt item' }, o);
+      d.addEventListener('click', function (e) {
+        e.stopPropagation(); window.__picks.push(k + ':' + o); txt.textContent = o;
+        setTimeout(function () { menu.style.display = 'none'; }, 400);
+      });
+      menu.appendChild(d);
+    });
+    c.addEventListener('click', function () { menu.style.display = menu.style.display === 'none' ? '' : 'none'; });
+    c.appendChild(txt); c.appendChild(menu); f.appendChild(c);
+    opens[k] = function () { return menu.style.display !== 'none'; }; closers.push(function () { menu.style.display = 'none'; });
+  },
+  // Choices.js-like: the value display inside the opener carries role=listbox; the option menu is a second listbox
+  listboxvalue: function (f, k, l) {
+    f.appendChild(el('span', {}, l));
+    var c = el('div', { id: k, 'class': 'box choices', tabindex: '0' });
+    var inner = el('div', { 'class': 'choices__inner' });
+    var single = el('div', { 'class': 'choices__list choices__list--single', role: 'listbox' });
+    var item = el('div', { 'class': 'choices__item' }, 'Choose');
+    single.appendChild(item); inner.appendChild(single);
+    var dd = el('div', { 'class': 'choices__list choices__list--dropdown', role: 'listbox', hidden: '' });
+    OPTS.forEach(function (o) {
+      var d = el('div', { role: 'option', 'class': 'opt choices__item' }, o);
+      d.addEventListener('click', function (e) { e.stopPropagation(); window.__picks.push(k + ':' + o); item.textContent = o; dd.hidden = true; });
+      dd.appendChild(d);
+    });
+    c.addEventListener('click', function () { dd.hidden = !dd.hidden; });
+    c.appendChild(inner); c.appendChild(dd); f.appendChild(c);
+    opens[k] = function () { return !dd.hidden; }; closers.push(function () { dd.hidden = true; });
+  },
+  // Nice Select-like: the opener holds its option list BEFORE its value element; closed, the list is off-screen and
+  // transparent (still rendered: the opener's text holds every option), built at page load; C.wrap puts each
+  // option inside its own div.wrap
+  listfirst: function (f, k, l) {
+    f.appendChild(el('span', {}, l));
+    var OFF = 'position:absolute;left:-10000px;top:0;opacity:0';
+    var c = el('div', { id: k, 'class': 'box', tabindex: '0' });
+    var menu = el('div', { 'class': 'menu', role: 'listbox', style: OFF });
+    var txt = el('div', { 'class': 'text' }, 'Choose');
+    var open = false;
+    function show(on) { open = on; menu.style.cssText = on ? '' : OFF; }
+    OPTS.forEach(function (o) {
+      var d = el('div', { role: 'option', 'class': 'opt item' }, o);
+      d.addEventListener('click', function (e) { e.stopPropagation(); window.__picks.push(k + ':' + o); txt.textContent = o; show(false); });
+      if (C.wrap) { var w = el('div', { 'class': 'wrap' }); w.appendChild(d); menu.appendChild(w); } else menu.appendChild(d);
+    });
+    c.addEventListener('click', function () { show(!open); });
+    c.appendChild(menu); c.appendChild(txt); f.appendChild(c);
+    opens[k] = function () { return open; }; closers.push(function () { show(false); });
+  },
+  // Fomantic UI-like: the opener holds div.text and div.menu of role-less div.item options (no li, no role, no
+  // aria-selected, no class an option container selector knows); after a pick the menu stays visible for 400 ms
+  roleless: function (f, k, l) {
+    f.appendChild(el('span', {}, l));
+    var c = el('div', { id: k, 'class': 'box ui dropdown', tabindex: '0' });
+    var txt = el('div', { 'class': 'text' }, 'Choose');
+    var menu = el('div', { 'class': 'menu', style: 'display:none' });
+    OPTS.forEach(function (o) {
+      var d = el('div', { 'class': 'item' });
+      if (C.span) d.appendChild(el('span', {}, o)); else d.textContent = o;
+      d.addEventListener('click', function (e) {
+        e.stopPropagation(); window.__picks.push(k + ':' + o); txt.textContent = o;
+        setTimeout(function () { menu.style.display = 'none'; }, 400);
+      });
+      menu.appendChild(d);
+    });
+    c.addEventListener('click', function () { menu.style.display = menu.style.display === 'none' ? '' : 'none'; });
+    c.appendChild(txt); c.appendChild(menu); f.appendChild(c);
+    opens[k] = function () { return menu.style.display !== 'none'; }; closers.push(function () { menu.style.display = 'none'; });
+  },
+  // a native <select id=k name=k> (first option "Choose", value "") hidden with display:none (C.clip: Select2's 1-px
+  // clip instead, which Playwright counts visible) and the widget a library shows for it. C.at 'next': Chosen's next
+  // sibling div#<k>_chosen, whose only signal is its id; 'grand': Choices.js' div[role=combobox] > div.inner > the
+  // select + a role=listbox value display; none: no neighbour shows a signal. The field (the select's parent in 'next')
+  // carries none. The widget's click lists the options; a pick shows the option and writes it into the select (C.wrong:
+  // shows it only, the select keeps "Choose").
+  hidden: function (f, k, l) {
+    var CLIP = 'position:absolute;width:1px;height:1px;margin:-1px;padding:0;border:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap';
+    f.appendChild(el('span', {}, l));
+    var s = el('select', { id: k, name: k, style: C.clip ? CLIP : 'display:none' });
+    s.appendChild(el('option', { value: '' }, 'Choose'));
+    OPTS.forEach(function (o) { s.appendChild(el('option', { value: o }, o)); });
+    if (!C.at) { f.appendChild(s); f.appendChild(el('div', {}, 'We ship worldwide')); return; }
+    var w, val, list = el('ul', { 'class': 'results', hidden: '' });
+    if (C.at === 'grand') {
+      w = el('div', { role: 'combobox', tabindex: '0', 'class': 'box' });
+      var inner = el('div', { 'class': 'inner' });
+      val = el('div', { role: 'listbox' }, 'Choose');
+      inner.appendChild(s); inner.appendChild(val); w.appendChild(inner);
+    } else {
+      w = el('div', { id: k + '_chosen', 'class': 'box', tabindex: '0' });
+      val = el('span', {}, 'Choose'); w.appendChild(val);
+      f.appendChild(s);
+    }
+    OPTS.forEach(function (o) {
+      var li = el('li', { 'class': 'opt' }, o);
+      li.addEventListener('click', function (e) {
+        e.stopPropagation(); window.__picks.push(k + ':' + o); val.textContent = o; list.hidden = true;
+        if (!C.wrong) { s.value = o; s.dispatchEvent(new Event('change', { bubbles: true })); }
+      });
+      list.appendChild(li);
+    });
+    w.addEventListener('click', function () { list.hidden = !list.hidden; });
+    w.appendChild(list); f.appendChild(w);
+    opens[k] = function () { return !list.hidden; }; closers.push(function () { list.hidden = true; });
   }
 };
 

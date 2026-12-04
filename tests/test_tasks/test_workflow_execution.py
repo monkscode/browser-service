@@ -38,6 +38,7 @@ Tests:
   - Agent failure is reported as a failed task rather than raised
   - Cleanup runs after the task is marked complete, never before
   - Metrics are recorded for a root workflow and skipped for a child
+  - A hidden select chosen through its widget keeps the widget through the re-rank and the id forcer
 """
 
 import asyncio
@@ -45,9 +46,12 @@ import logging
 import sys
 import time
 import types
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+
+FIXTURES_DIR = Path(__file__).resolve().parents[1] / "test_locators" / "locator_fixtures"
 
 # --------------------------------------------------------------------------
 # Doubles shaped like the browser-use objects the function actually reads
@@ -1109,6 +1113,74 @@ class TestIdPriorityCheck:
 
         assert result["best_locator"] == "id=go2"
         assert any("Forcing ID locator: id=go2" in m for m in messages)
+
+
+async def _hidden_select_pick() -> dict:
+    """A real select step on the record tier's ``hiddennext`` page (Chosen: a display:none select with a stable id,
+    its widget div#ship_chosen beside it): the select's result, as the dropdown handler gives it, after the record
+    tier chose through the widget."""
+    from playwright.async_api import async_playwright
+
+    from browser_service.agent.record_tier import apply_record_result
+    from browser_service.agent.registration import _do_interaction
+
+    page_file = FIXTURES_DIR / "record_tier_dropdowns.html"
+    entries = [
+        loc("id=ship", "id", stability="stable"),
+        loc('[id="ship"]', "css", stability="stable"),
+    ]
+    result = locator_metadata("elem_1", "id=ship", all_locators=entries)
+    result.update(
+        element_info={"tagName": "select", "id": "ship"},
+        element_type="dropdown",
+        dropdown_framework="native",
+        select_id="ship",
+    )
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=True)
+        try:
+            page = await browser.new_page()
+            await page.goto(page_file.resolve().as_uri() + "?shape=hiddennext", wait_until="load")
+            record_out: dict = {"read_listed": ["id=ship", '[id="ship"]']}
+            specs = {"elem_1": {"action": "select", "value": "Germany"}}
+            await _do_interaction(
+                None, page, "id=ship", "elem_1", None, specs, set(), record_out=record_out
+            )
+            await apply_record_result(result, record_out, page, page.locator("id=ship"))
+        finally:
+            await browser.close()
+    return result
+
+
+class TestHiddenSelectWidget:
+    """A hidden select chosen through its widget is described by the widget: the re-rank and the id forcer, which
+    read only all_locators and element_info, never put the select's stable id back."""
+
+    @pytest.mark.integration
+    def test_hidden_select_widget_survives_rerank_and_id_forcing(self, workflow_harness, caplog):
+        md = asyncio.run(_hidden_select_pick())
+        assert md["best_locator"] == "id=ship_chosen" and md["read_locator"]  # the route ran
+        arm(workflow_harness, [FakeStep([FakeActionResult(md)])])
+
+        with caplog.at_level(logging.INFO):
+            run_workflow(
+                workflow_harness,
+                elements=[
+                    {
+                        "id": "elem_1",
+                        "description": "country",
+                        "action": "select",
+                        "value": "Germany",
+                    }
+                ],
+            )
+
+        result = workflow_harness.updates[-1][1]["results"]["results"][0]
+        messages = [r.getMessage() for r in caplog.records]
+        assert not any("PRIORITY VIOLATION" in m or "CRITICAL" in m for m in messages)
+        assert result["best_locator"] == "id=ship_chosen"
+        assert result["all_locators"][0]["locator"] == "id=ship_chosen"
+        assert result["element_info"]["id"] == "ship_chosen"
 
 
 class TestAgentConfiguration:

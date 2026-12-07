@@ -17,7 +17,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from playwright.async_api import async_playwright
 
-from browser_service.agent.record_tier import TODAY_ROUTES, record_choice
+from browser_service.agent.record_tier import (
+    SNAP_AFTER_JS,
+    SNAP_JS,
+    TODAY_ROUTES,
+    record_choice,
+    shows,
+    shows_other,
+)
 from browser_service.locators.frame_locator import strip_frame
 
 pytestmark = pytest.mark.integration
@@ -347,3 +354,115 @@ async def test_the_typed_value_replaces_the_text_already_in_the_box(page):
 
     assert res.outcome == "recorded" and res.option_typed is True
     assert await page.evaluate("() => window.__boxAtPick") == "Germany"
+
+
+# --- captured before the opener click / with the hit, for the read proof of a recorded pick ---
+
+TEXT_OPENER = 'text="Polygon" >> visible=true >> nth=1'
+
+
+@pytest.mark.parametrize(
+    "shape, opener, value, pick",
+    [
+        ("textonly3", TEXT_OPENER, "Triangle", "w1:Triangle"),
+        ("blindinput", OPENER, "Germany", "ship:Germany"),
+        ("keptlist", OPENER, "Germany", "ship:Germany"),
+        ("fadinglist", OPENER, "Germany", "ship:Germany"),
+        ("listboxvalue", OPENER, "Germany", "ship:Germany"),
+        ("presetvalue", OPENER, "Germany", "ship:Germany"),
+        ("darkred", OPENER, "Dark Red", "ship:Dark Red"),
+        ("long600", OPENER, "Germany", "ship:Germany"),
+    ],
+)
+async def test_read_after_choice_shapes_record_their_pick(page, shape, opener, value, pick):
+    await page.goto(_url("record_tier_dropdowns.html", shape), wait_until="load")
+    await page.locator(opener).wait_for(state="attached")
+
+    res = await record_choice(page, page, page.locator(opener), value, None, opener_selector=opener)
+
+    assert res.outcome == "recorded", res
+    assert await page.evaluate("() => window.__picks") == [pick]
+
+
+async def test_option_texts_are_the_opened_lists_options(page):
+    await _open(page, "exact")
+    res = await record_choice(page, page, page.locator(OPENER), "Germany", None, OPENER)
+    assert res.outcome == "recorded", res
+    assert res.option_texts == ["India", "Canada", "Germany", "Brazil"]
+
+
+async def test_option_texts_are_capped_at_500(page):
+    await _open(page, "long600")
+    res = await record_choice(page, page, page.locator(OPENER), "Germany", None, OPENER)
+    assert res.outcome == "recorded", res
+    assert len(res.option_texts) == 500
+    assert res.option_texts[:4] == ["Option 1", "Option 2", "Germany", "Option 4"]
+
+
+@pytest.mark.parametrize("shape", ["rolelessfade", "rolelessfade-span"])
+async def test_option_texts_of_a_roleless_list_are_the_hits_peers(page, shape):
+    """Fomantic UI's div.menu > div.item carries no role: the hit is a role-less element, and its options are
+    its same-tag siblings (a span hit: those of its parent)."""
+    await _open(page, shape)
+    res = await record_choice(page, page, page.locator(OPENER), "Germany", None, OPENER)
+    assert res.outcome == "recorded", res
+    assert res.option_texts == ["India", "Canada", "Germany", "Brazil"]
+
+
+async def test_picked_text_is_the_hits_text(page):
+    await _open(page, "near")
+    res = await record_choice(page, page, page.locator(OPENER), "Germany", None, OPENER)
+    assert res.outcome == "recorded", res
+    assert res.picked_text == "Germany (DE)"
+
+
+async def test_before_listed_reads_each_listed_candidate_before_the_click(page):
+    """Every fixture opener is ``#ship``, a stable id, so no shape has an empty own safe list: this one has no
+    field name, so its own list is ``[id="ship"]`` alone. Keys: the listed strings, then the own list."""
+    await _open(page, "disabled-class")
+    listed = [OPENER, ".box", OPENER]  # ".box" counts 2; a repeat keeps its first place
+    res = await record_choice(page, page, page.locator(OPENER), "Canada", None, OPENER, listed)
+    assert res.outcome == "recorded", res
+    # the pick changed the opener: the reads are older
+    assert await page.locator(OPENER).inner_text() == "Canada"
+    assert res.before_listed == {OPENER: "Choose", ".box": None, '[id="ship"]': "Choose"}
+    assert list(res.before_listed) == [OPENER, ".box", '[id="ship"]']
+
+
+async def test_snapshot_holds_node_inner_and_parents_before_the_click(page):
+    """The opener holds <div><div><select hidden>; the pick replaces its content with the option text."""
+    await _open(page, "reach-select")
+    res = await record_choice(page, page, page.locator(OPENER), "Germany", None, OPENER)
+    assert res.outcome == "recorded", res
+
+    snap = await page.locator(":root").evaluate(SNAP_JS)
+    assert [s["kind"] for s in snap] == ["node", "inner", "inner", "parent", "parent"]
+    assert snap[0] == {"kind": "node", "tag": "DIV", "read": "Choose"}
+    assert not {s["tag"] for s in snap} & {"SELECT", "OPTION", "BODY"}
+
+    after = await page.locator(":root").evaluate(SNAP_AFTER_JS)
+    assert [a["connected"] for a in after] == [True, False, False, True, True]
+    assert after[0] == {"connected": True, "shadow": False, "read": "Germany", "all": "Germany"}
+
+
+def test_shows_whole_word_any_case():
+    assert shows("GERMANY (DE)", "Germany")
+    assert shows("East Germany", "Germany")
+    assert shows("Dark Red", "Dark  Red")  # the value's spaces are collapsed
+    assert shows("$5.00 off", "$5.00")
+    assert not shows("Germanys", "Germany")
+    assert not shows("Inactive", "Active")
+    assert not shows("5x00", "5.00")  # a metacharacter is literal
+    assert not shows(None, "Germany")
+    assert not shows("", "Germany")
+    assert not shows("Germany", " ")
+
+
+def test_shows_other_ignores_text_inside_the_picked_option():
+    assert shows_other("Dark Red", "Dark Red", ["Red", "Dark Red"]) is False
+    base = ["India", "Canada", "Germany", "Brazil"]
+    assert shows_other("India India Canada Germany", "Germany", base) is True
+    assert shows_other("Germany (DE)", "Germany (DE)", ["India", "Germany (DE)"]) is False
+    # the text's lines are joined before the check
+    assert shows_other("Dark\nRed", "Red", ["Red", "Dark Red"]) is True
+    assert shows_other(None, "Germany", ["India"]) is False

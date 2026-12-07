@@ -43,6 +43,7 @@ from browser_service.agent.record_tier import (
     _escape,
     apply_record_result,
     hidden_select_widget,
+    other_option,
     record_choice,
     select_text,
     shows,
@@ -849,16 +850,39 @@ async def _hidden_select_step(
     """A native select Playwright counts hidden (Chosen, Choices.js, …): its test step would time out, so the
     tier picks through the select's visible widget (``hidden_select_widget``), whose handle is the node the
     read proof lands on. Proven only when the pick is recorded and the select's own chosen text then shows the
-    value (one that already showed it shows it still); the result is then rewritten to the widget
-    (``record_out["widget"]``). Anything else: one Escape (the tier's own on a refusal) and today's path on the
-    select, never a refusal (an option missing from the widget's list is not reported); a pick made in a wrong
-    widget is not undone."""
+    value; the result is then rewritten to the widget (``record_out["widget"]``). A select that already shows
+    the value proves nothing that way, so the widget first picks another option (``other_option``; none: today's
+    path, nothing clicked) and the select must show it and not the value; a switch or pick back whose click landed
+    but was not proven leaves the discovery page on that option. Anything else: one Escape (the tier's own on a
+    refusal) and today's path on the select, never a refusal (an option missing from the widget's list is not
+    reported); a pick made in a wrong widget is not undone."""
     widget = await hidden_select_widget(root, select_loc)
     if widget is None:
         _skip_record_tier("hidden_select_no_widget", element_id)
         return None, None
     widget_loc = root.locator(widget.locator)
     handle = await widget_loc.element_handle(timeout=2000) if record_out is not None else None
+
+    async def not_proven(outcome: str):
+        await _dispose(handle)
+        if outcome not in REFUSAL_ERRORS:  # record_choice already pressed Escape on a refusal
+            await _escape(active_page)
+        logger.debug("   record tier: hidden select not proven (%s)", outcome)
+        _skip_record_tier("hidden_select_not_proven", element_id)
+        return None, None
+
+    if shows(await select_text(select_loc), value):
+        other = await other_option(select_loc, value)
+        if not other:
+            await _dispose(handle)
+            _skip_record_tier("hidden_select_no_other", element_id)
+            return None, None
+        sw = await record_choice(
+            active_page, root, widget_loc, other, iframe_context, opener_selector=widget.locator
+        )
+        now = await select_text(select_loc)
+        if sw.outcome != "recorded" or not shows(now, other) or shows(now, value):
+            return await not_proven(sw.outcome)
     res = await record_choice(
         active_page,
         root,
@@ -869,12 +893,7 @@ async def _hidden_select_step(
         read_listed=[widget.locator],
     )
     if res.outcome != "recorded" or not shows(await select_text(select_loc), value):
-        await _dispose(handle)
-        if res.outcome not in REFUSAL_ERRORS:  # record_choice already pressed Escape on a refusal
-            await _escape(active_page)
-        logger.debug("   record tier: hidden select not proven (%s)", res.outcome)
-        _skip_record_tier("hidden_select_not_proven", element_id)
-        return None, None
+        return await not_proven(res.outcome)
     logger.info(f"   record_tier={res.outcome} element={element_id}")
     if record_out is not None:
         _put_record(record_out, res, value)

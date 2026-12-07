@@ -22,6 +22,7 @@ from browser_service.agent.record_tier import (
     RecordResult,
     WidgetPick,
     apply_record_result,
+    other_option,
     record_choice,
     select_text,
 )
@@ -300,6 +301,174 @@ async def test_unproven_widget_pick_presses_escape_and_never_refuses(
     assert await page.evaluate("() => window.__picks") == picks
 
 
+async def test_preset_hidden_select_switches_away_and_back_through_its_widget(page, caplog):
+    """The select already shows the value, so a pick of it proves nothing: the tier first picks another option
+    through the widget and needs the select to show it, then picks the value as before. The read proof is the
+    second pick's: the widget read "India" before it."""
+    await _open(page, "hiddenpreset")
+    assert await select_text(page.locator(SELECT)) == "Germany"
+    record_out: dict = {"read_listed": [SELECT]}
+    performed: set = set()
+
+    with caplog.at_level("INFO", logger=REGISTRATION):
+        done, _ = await _step(page, SELECT, "Germany", record_out, performed)
+
+    assert done is not None and done[1] == "auto_ok" and performed == {"elem_1"}, done
+    assert await page.evaluate("() => window.__picks") == ["ship:India", "ship:Germany"]
+    assert await select_text(page.locator(SELECT)) == "Germany"
+    assert record_out["widget"]["locator"] == "id=ship_chosen"
+    assert record_out["before_listed"]["id=ship_chosen"] == "India"
+    assert _tier_lines(caplog) == ["   record_tier=recorded element=elem_1"]
+
+    result = {
+        "element_id": "elem_1",
+        "found": True,
+        "best_locator": "id=ship",
+        "all_locators": [{"locator": "id=ship"}],
+        "element_info": {"tagName": "select", "id": "ship"},
+        "select_id": "ship",
+    }
+    await apply_record_result(result, record_out, page, page.locator(SELECT))
+
+    read = result["read_locator"]
+    assert read and await page.locator(read).inner_text() == "Germany"
+
+
+@pytest.mark.parametrize(
+    "shape, picks",
+    [
+        # the other field's list has no India: the switch records nothing
+        pytest.param("hiddenpresetother", [], id="no-india"),
+        # it has every option: the switch records India in the WRONG field and only the select's text refuses it;
+        # that pick is not undone (a stated limit)
+        pytest.param("hiddenpresetotherfull", ["size:India"], id="every-option"),
+    ],
+)
+async def test_preset_select_whose_wrapper_opens_another_fields_list_is_not_proven(
+    page, caplog, shape, picks
+):
+    """CodeRabbit's page: the select's parent div.dropdown opens another field's list, which holds the value too.
+    The switch to India never makes the select show India: not proven, today's path, no pick of the value."""
+    await _open(page, shape)
+    record_out: dict = {}
+    performed: set = set()
+
+    with caplog.at_level("INFO", logger=REGISTRATION):
+        assert await _step(page, SELECT, "Germany", record_out, performed) == (None, None)
+
+    assert _tier_lines(caplog) == [
+        "   record_tier=skipped reason=hidden_select_not_proven element=elem_1"
+    ]
+    assert record_out == {} and performed == set()
+    assert await select_text(page.locator(SELECT)) == "Germany"
+    assert await page.evaluate("() => window.__picks") == picks
+
+
+async def test_switch_that_lands_on_an_option_showing_the_value_is_not_proven():
+    """The select shows "Dark Red"; the switch to "Red" is recorded but the select then reads "Dark Red", which shows
+    both: only the "and not the value" half refuses it, and the value is never picked."""
+    select = MagicMock()
+    select.evaluate = AsyncMock(return_value="SELECT")
+    select.is_visible = AsyncMock(return_value=False)
+    select.element_handle = AsyncMock(return_value=None)
+    page = MagicMock()
+    page.locator.return_value = select
+    choice = AsyncMock(return_value=RecordResult("recorded"))
+    with (
+        patch(
+            f"{REGISTRATION}.hidden_select_widget",
+            AsyncMock(return_value=WidgetPick("id=w", "next", {})),
+        ),
+        patch(f"{REGISTRATION}.other_option", AsyncMock(return_value="Red")),
+        patch(f"{REGISTRATION}.record_choice", choice),
+        patch(f"{REGISTRATION}.select_text", AsyncMock(return_value="Dark Red")),
+        patch(f"{REGISTRATION}._escape", AsyncMock()),
+    ):
+        assert await _step(page, "#ship", "Dark Red", {}) == (None, None)
+
+    choice.assert_awaited_once()  # the switch only
+    assert choice.await_args.args[3] == "Red"
+
+
+async def test_preset_select_with_no_other_option_is_never_clicked(page, caplog):
+    await _open(page, "hiddenpresetonly")
+    record_out: dict = {}
+
+    with (
+        patch(f"{REGISTRATION}.record_choice", wraps=registration.record_choice) as choice,
+        caplog.at_level("INFO", logger=REGISTRATION),
+    ):
+        assert await _step(page, SELECT, "Germany", record_out) == (None, None)
+
+    choice.assert_not_awaited()
+    assert await page.evaluate("() => window.__picks") == []
+    assert _tier_lines(caplog) == [
+        "   record_tier=skipped reason=hidden_select_no_other element=elem_1"
+    ]
+    assert record_out == {}
+
+
+@pytest.mark.parametrize(
+    "options, value, other",
+    [
+        pytest.param(
+            '<option value="">Choose</option><option selected>Germany</option><option>India</option>',
+            "Germany",
+            "India",
+            id="placeholder-skipped",
+        ),
+        pytest.param(
+            '<option disabled>India</option><optgroup label="G" disabled><option>Canada</option></optgroup>'
+            "<option selected>Germany</option><option>Brazil</option>",
+            "Germany",
+            "Brazil",
+            id="disabled-skipped",
+        ),
+        pytest.param(
+            "<option>Dark Red</option><option selected>Red</option><option>Blue</option>",
+            "Red",
+            "Blue",
+            id="dark-red-shows-red",
+        ),
+        pytest.param(
+            '<option value="x"> </option><option selected>Germany</option><option>India</option>',
+            "Germany",
+            "India",
+            id="blank-text-skipped",
+        ),
+        pytest.param(
+            '<option value="">Choose</option><option selected>Germany</option>',
+            "Germany",
+            "",
+            id="none",
+        ),
+    ],
+)
+async def test_other_option(page, options, value, other):
+    await page.set_content(f'<select id="s">{options}</select>')
+
+    assert await other_option(page.locator("#s"), value) == other
+
+
+async def test_other_option_on_a_multiple_select_is_empty(page):
+    """A pick on a multi-select ADDS to the selection: switching away would leave a stray option selected."""
+    await page.set_content(
+        '<select id="s" multiple><option selected>Germany</option><option>India</option></select>'
+    )
+
+    assert await other_option(page.locator("#s"), "Germany") == ""
+
+
+async def test_other_option_unreadable_is_empty_and_logs_the_type_only(caplog):
+    select = MagicMock()
+    select.evaluate = AsyncMock(side_effect=RuntimeError("Germany"))
+
+    with caplog.at_level("DEBUG", logger="browser_service.agent.record_tier"):
+        assert await other_option(select, "Germany") == ""
+
+    assert "RuntimeError" in caplog.text and "Germany" not in caplog.text
+
+
 @pytest.mark.parametrize(
     "value, kwargs, reason",
     [
@@ -423,7 +592,7 @@ async def test_widget_stability_follows_the_frame_hop(frame, stability):
     with (
         patch(f"{REGISTRATION}.hidden_select_widget", AsyncMock(return_value=widget)),
         patch(f"{REGISTRATION}.record_choice", AsyncMock(return_value=RecordResult("recorded"))),
-        patch(f"{REGISTRATION}.select_text", AsyncMock(return_value="Germany")),
+        patch(f"{REGISTRATION}.select_text", AsyncMock(side_effect=["", "Germany"])),
     ):
         done, _ = await _record_tier_step(
             page, f"{frame} >>> #ship", frame, "Germany", "elem_1", set(), record_out

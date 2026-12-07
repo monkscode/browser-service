@@ -49,9 +49,10 @@ option (``_prove_read_locator``).
 
 A ``<select>`` hidden to Playwright is chosen through the widget a library shows for it:
 ``hidden_select_widget`` finds that widget and a locator proven on it, ``select_text`` reads the select's chosen
-option, and when ``record_out["widget"]`` is set on a recorded pick ``apply_record_result`` rewrites the element's
-result to describe the widget (``best_locator``, ``stability``, ``all_locators``, ``element_info``; the select's
-``element_type`` / ``dropdown_framework`` / ``select_id`` removed).
+option, ``other_option`` names another option to pick first when the select already shows the value, and when
+``record_out["widget"]`` is set on a recorded pick ``apply_record_result`` rewrites the element's result to describe
+the widget (``best_locator``, ``stability``, ``all_locators``, ``element_info``; the select's ``element_type`` /
+``dropdown_framework`` / ``select_id`` removed).
 
 Referenced by: agent/registration.py (the select branch)
 Depends on: locators/css_tokens.py, locators/frame_locator.py, locators/handlers/dropdown.py,
@@ -774,6 +775,8 @@ _WIDGET_STEPS = {"parent": "/..", "grandparent": "/../..", "next": "/following-s
 SELECT_TEXT_JS = (
     "s => { const o = s.selectedOptions[0]; return o && o.value !== '' ? o.text : ''; }"
 )
+# The texts of the options a pick can move to: enabled (a disabled optgroup disables its options), non-empty value.
+OTHER_OPTIONS_JS = "s => Array.from(s.options).filter(o => !o.matches(':disabled') && o.value !== '').map(o => o.text)"
 
 
 @dataclass
@@ -843,6 +846,18 @@ async def select_text(select_loc) -> str:
     except Exception as e:
         logger.debug("record tier: select text (%s)", type(e).__name__)
         return ""
+
+
+async def other_option(select_loc, value: str) -> str:
+    """The text of the ``<select>``'s first option that is enabled, has a non-empty value and a text that does not
+    ``shows`` ``value`` ("Dark Red" is no other option for "Red"; a blank text cannot be picked); "" when none is
+    or the select cannot be read."""
+    try:
+        texts = await select_loc.evaluate(OTHER_OPTIONS_JS, timeout=CLICK_MS)
+    except Exception as e:
+        logger.debug("record tier: other option (%s)", type(e).__name__)
+        return ""
+    return next((t for t in texts if t.strip() and not shows(t, value)), "")
 
 
 def _widget_score(locator: str) -> int:

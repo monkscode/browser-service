@@ -86,9 +86,10 @@ var CFG = {
   'hiddennowidget': { kind: 'hidden' }, 'hiddenwrong': { kind: 'hidden', at: 'next', wrong: true },
   'visibleselect': { kind: 'hidden', at: 'next', clip: true },
   // the select already shows the value: 'other' = its parent div.dropdown's click lands on ANOTHER field's button,
-  // whose list holds every option but India; 'only' = the value is the select's only non-empty option
+  // whose list holds every option but India (-full: every option); 'only' = the value is the select's only non-empty option
   'hiddenpreset': { kind: 'hidden', at: 'next', preset: 'Germany' },
   'hiddenpresetother': { kind: 'hidden', at: 'other', preset: 'Germany' },
+  'hiddenpresetotherfull': { kind: 'hidden', at: 'other', preset: 'Germany', full: true },
   'hiddenpresetonly': { kind: 'hidden', at: 'next', preset: 'Germany', opts: 'only' }
 };
 var C = CFG[SHAPE] || {};
@@ -564,7 +565,7 @@ var build = {
   // carries none. The widget's click lists the options; a pick shows the option and writes it into the select (C.wrong:
   // shows it only, the select keeps "Choose"). C.preset: #ship's select and widget show it at load. C.at 'other': the
   // select's parent div.dropdown, whose click lands on ANOTHER field's button; that list holds every option but India
-  // and a pick there pushes "size:<option>".
+  // (C.full: every option) and a pick there pushes "size:<option>".
   hidden: function (f, k, l) {
     var CLIP = 'position:absolute;width:1px;height:1px;margin:-1px;padding:0;border:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap';
     var shown = (k === 'ship' && C.preset) || 'Choose';
@@ -578,7 +579,7 @@ var build = {
       var d = el('div', { 'class': 'dropdown', style: 'display:inline-block' });
       var b = el('button', { type: 'button', 'class': 'box' }, 'Choose size');
       var ol = el('ul', { 'class': 'results', hidden: '' });
-      OPTS.filter(function (o) { return o !== 'India'; }).forEach(function (o) {
+      OPTS.filter(function (o) { return C.full || o !== 'India'; }).forEach(function (o) {
         var li = el('li', { 'class': 'opt' }, o);
         li.addEventListener('click', function () { window.__picks.push('size:' + o); b.textContent = o; ol.hidden = true; });
         ol.appendChild(li);

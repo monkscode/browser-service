@@ -852,10 +852,10 @@ async def _hidden_select_step(
     read proof lands on. Proven only when the pick is recorded and the select's own chosen text then shows the
     value; the result is then rewritten to the widget (``record_out["widget"]``). A select that already shows
     the value proves nothing that way, so the widget first picks another option (``other_option``; none: today's
-    path, nothing clicked) and the select must show it and not the value; a failed pick back leaves the page on
-    that option. Anything else: one Escape (the tier's own on a refusal) and today's path on the select, never a
-    refusal (an option missing from the widget's list is not reported); a pick made in a wrong widget is not
-    undone."""
+    path, nothing clicked) and the select must show it and not the value; a switch or pick back whose click landed
+    but was not proven leaves the discovery page on that option. Anything else: one Escape (the tier's own on a
+    refusal) and today's path on the select, never a refusal (an option missing from the widget's list is not
+    reported); a pick made in a wrong widget is not undone."""
     widget = await hidden_select_widget(root, select_loc)
     if widget is None:
         _skip_record_tier("hidden_select_no_widget", element_id)

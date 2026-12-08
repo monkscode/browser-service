@@ -151,15 +151,22 @@ el => {
 }
 """
 
-# An empty display: no own text, no control or media in or at it, rendered big enough to show a
-# line. bs #72's announcer (an empty role=alert div, 1x1, clip rect(0 0 0 0)) must stay refused.
+# An empty display: no own text, no control or media in or at it, big enough to show a line, and
+# painted where it stands. bs #72's announcer (an empty role=alert div, 1x1, clip rect(0 0 0 0))
+# must stay refused. A hand-written list of hiding styles let five hidden kinds through (a
+# zero-area clip, clip-path, an ancestor's 0x0 overflow clip, an ancestor's opacity 0, an opaque
+# cover), so the browser decides: checkVisibility (display, visibility, opacity, ancestors too),
+# then its own hit test at the box centre must land on the element or inside it.
+# shortcut: a visible empty box with pointer-events:none, under a transparent layer, or outside
+# the viewport is refused (fail-safe: NOT FOUND, never a wrong ship); upgrade on a real case.
 # shortcut: an <input> used as a display and a hidden empty target stay refused; upgrade on a
 # real case. shortcut: the 8 px floor is a heuristic for "can show a line of text"; upgrade if a
 # real display smaller than 8 px is refused. shortcut: text or a control only inside the
 # element's OWN shadow root is not seen, so such a custom-element display reads as empty (the
 # verifier is told "(empty)" and its match is still required); upgrade if a real one ships wrong.
-_EMPTY_DISPLAY_JS = """
-el => {
+_EMPTY_DISPLAY_JS = f"""
+el => {{
+    {_SHADOW_DOM_HELPER_JS}
     if (['html', 'body'].includes(el.localName)) return false;
     const SHOWS = 'img,svg,canvas,video,iframe,input,select,textarea,button,a,option,'
         + '[contenteditable]:not([contenteditable="false"])';
@@ -167,11 +174,15 @@ el => {
     if ((el.textContent || '').trim() !== '') return false;
     const box = el.getBoundingClientRect();
     if (box.width < 8 || box.height < 8) return false;
-    if (box.right + window.scrollX <= 0 || box.bottom + window.scrollY <= 0) return false;
-    const style = getComputedStyle(el);
-    return style.visibility !== 'hidden' && style.display !== 'none' && style.opacity !== '0'
-        && !['rect(0px, 0px, 0px, 0px)', 'rect(0px 0px 0px 0px)'].includes(style.clip);
-}
+    if (!el.checkVisibility({{opacityProperty: true, visibilityProperty: true}})) return false;
+    let n = getElementFromPointWithShadow(
+        document, box.left + box.width / 2, box.top + box.height / 2);
+    while (n && n !== el) {{
+        const root = n.getRootNode();
+        n = n.parentElement || (root instanceof ShadowRoot ? root.host : null);
+    }}
+    return n === el;
+}}
 """
 
 

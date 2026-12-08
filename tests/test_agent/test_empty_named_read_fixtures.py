@@ -44,6 +44,15 @@ EXPECTED = {
     ".off": False,  # wholly off the page
     ".clipped": False,  # 100x20, clip rect(0 0 0 0)
     ".hidden": False,  # 100x20, visibility:hidden
+    ".cr-zero-area": False,  # clip rect(1px, 1px, 1px, 1px): a zero-area clip
+    ".cr-clip-path": False,  # clip-path:inset(50%)
+    ".cr-anc-clip": False,  # inside a 0x0 overflow:hidden parent
+    ".cr-anc-opacity": False,  # inside an opacity:0 parent
+    ".covered": False,  # under an opaque sibling with text
+    # Stated limits, the shortcut: line above _EMPTY_DISPLAY_JS: visible, refused all the same.
+    ".pe-none": False,  # pointer-events:none
+    ".glass": False,  # under a transparent layer
+    ".below": False,  # outside the viewport
     "body": False,
     "html": False,
     ".nothing": False,  # counts 0
@@ -72,6 +81,26 @@ async def test_the_clip_and_the_visibility_rule_each_decide_alone(page, sel, pro
     """Each row fails one rule only: without that one style property it is a target."""
     assert await empty_named_target(page, sel) is False
     await page.locator(sel).evaluate("(el, prop) => el.style.removeProperty(prop)", prop)
+    assert await empty_named_target(page, sel) is True
+
+
+@pytest.mark.parametrize(
+    "sel, undo",
+    [
+        (".cr-zero-area", "el => el.style.removeProperty('clip')"),
+        (".cr-clip-path", "el => el.style.removeProperty('clip-path')"),
+        (".cr-anc-clip", "el => el.parentElement.style.removeProperty('overflow')"),
+        (".cr-anc-opacity", "el => el.parentElement.style.removeProperty('opacity')"),
+        (".covered", "el => el.nextElementSibling.remove()"),
+        (".pe-none", "el => el.style.removeProperty('pointer-events')"),
+        (".glass", "el => el.nextElementSibling.remove()"),
+        (".below", "el => el.scrollIntoView()"),
+    ],
+)
+async def test_each_hidden_box_is_refused_for_its_own_trick_alone(page, sel, undo):
+    """The layout decides nothing else: undo the one trick and the box is a target."""
+    assert await empty_named_target(page, sel) is False
+    await page.locator(sel).evaluate(undo)
     assert await empty_named_target(page, sel) is True
 
 

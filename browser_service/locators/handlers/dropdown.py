@@ -26,6 +26,8 @@ Referenced by:
 Depends on:
     - re, typing.Optional (stdlib), structlog
     - browser_service.locators.classifier.ElementTypeInfo (type hint only)
+    - browser_service.locators.action_fit (read-step fit rule)
+    - browser_service.locators.css_tokens, browser_service.locators.stability
 """
 
 import re
@@ -33,6 +35,7 @@ from typing import TYPE_CHECKING, Optional
 
 import structlog
 
+from browser_service.locators.action_fit import READ_ACTIONS, check_action_fit
 from browser_service.locators.css_tokens import css_attr, robot_safe
 from browser_service.locators.stability import STABLE, score_stability
 
@@ -412,6 +415,7 @@ async def find_locator(
     search_context,
     iframe_context: Optional[str],
     confirmed_coords: Optional[tuple],
+    action: Optional[str] = None,
 ) -> Optional[dict]:
     """
     Dropdown handler entry point.
@@ -424,6 +428,9 @@ async def find_locator(
     Returns a result dict with ``element_type='dropdown'`` and
     ``dropdown_framework`` populated when a strategy succeeds; returns
     ``None`` otherwise. Always-fallback contract: never raises.
+
+    For a read ``action`` (get_text / get_attribute) a strategy whose element
+    cannot show ``expected_text`` is skipped; other actions are unaffected.
     """
     framework = type_info.framework
 
@@ -435,6 +442,8 @@ async def find_locator(
             element_description=element_description,
             search_context=search_context,
             confirmed_coords=confirmed_coords,
+            action=action,
+            expected_text=expected_text,
         )
 
     logger.info("dropdown.handler.no_strategy", framework=framework)
@@ -453,8 +462,12 @@ async def _tom_select(
     element_description: str,
     search_context,
     confirmed_coords: Optional[tuple],
+    action: Optional[str] = None,
+    expected_text: Optional[str] = None,
 ) -> Optional[dict]:
-    """Run Strategies 1a → 1b → 2 → 3 → 4. Return None if all fail."""
+    """Run Strategies 1a → 1b → 2 → 3 → 4. Return None if all fail.
+
+    A read ``action`` skips a strategy whose element cannot show ``expected_text``."""
 
     select_id, input_id = await _resolve_tom_select_ids(
         element_data=element_data,
@@ -493,6 +506,8 @@ async def _tom_select(
             type_info=type_info,
             search_context=search_context,
             select_id=result_select_id,
+            action=action,
+            expected_text=expected_text,
         )
         if result:
             return result
@@ -507,6 +522,8 @@ async def _tom_select(
             type_info=type_info,
             search_context=search_context,
             select_id=result_select_id,
+            action=action,
+            expected_text=expected_text,
         )
         if result:
             return result
@@ -553,6 +570,8 @@ async def _tom_select(
             type_info=type_info,
             search_context=search_context,
             select_id=result_select_id,
+            action=action,
+            expected_text=expected_text,
         )
         if result:
             return result
@@ -572,6 +591,8 @@ async def _tom_select(
             type_info=type_info,
             search_context=search_context,
             select_id=result_select_id,
+            action=action,
+            expected_text=expected_text,
         )
         if result:
             return result
@@ -584,6 +605,8 @@ async def _tom_select(
             type_info=type_info,
             search_context=search_context,
             confirmed_coords=confirmed_coords,
+            action=action,
+            expected_text=expected_text,
         )
         if result:
             return result
@@ -693,6 +716,8 @@ async def _strategy4_coord_walk(
     type_info: "ElementTypeInfo",
     search_context,
     confirmed_coords: tuple,
+    action: Optional[str] = None,
+    expected_text: Optional[str] = None,
 ) -> Optional[dict]:
     """
     Coordinate-based DOM walk: locate the ``.ts-wrapper`` containing the
@@ -728,6 +753,8 @@ async def _strategy4_coord_walk(
         type_info=type_info,
         search_context=search_context,
         select_id=None,
+        action=action,
+        expected_text=expected_text,
     )
 
 
@@ -744,11 +771,15 @@ async def _validate_and_build_result(
     type_info: "ElementTypeInfo",
     search_context,
     select_id: Optional[str],
+    action: Optional[str] = None,
+    expected_text: Optional[str] = None,
 ) -> Optional[dict]:
     """
-    Verify uniqueness (count == 1) of the locator. Build and return the
-    standard dropdown result dict on success; return None on count != 1
-    or any Playwright error.
+    Verify uniqueness (count == 1) of the locator; for a read ``action``
+    (``READ_ACTIONS``) also that the element can show ``expected_text``
+    (bs's action-fit rule; any other action reads nothing). Build and return
+    the standard dropdown result dict on success; return None on count != 1,
+    a read misfit or any Playwright error.
     """
     try:
         count = await search_context.locator(locator).count()
@@ -763,6 +794,19 @@ async def _validate_and_build_result(
             "tom_select.strategy_not_unique", strategy=strategy_name, count=count, locator=locator
         )
         return None
+
+    # Reads only: an operate action's locator also anchors NLRF's Tom Select JS template,
+    # which the fill / enabled rules do not model.
+    if action in READ_ACTIONS:
+        misfit = await check_action_fit(search_context, locator, action, expected_text)
+        if misfit:
+            logger.info(
+                "tom_select.action_misfit_rejected",
+                strategy=strategy_name,
+                locator=locator,
+                reason=misfit,
+            )
+            return None
 
     logger.info("tom_select.strategy_succeeded", strategy=strategy_name, locator=locator)
 

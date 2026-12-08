@@ -333,6 +333,51 @@ async def test_tom_select_keeps_opener_input_when_it_fits(page, action, expected
     assert result["select_id"] == "country_id"
 
 
+async def test_tom_select_read_through_orchestrator_lands_on_display_box(page):
+    """The live run's path (STEP 0 classifier -> DOM probe -> Tom Select
+    handler): a read pointed at the picked Country's display box must get
+    the box, which shows "India" — not the empty opener <input>."""
+    await page.goto(_file_url("multi_instance_tom_select.html"), wait_until="domcontentloaded")
+    x, y, data = await _coords_and_data(page, "#country_id + .ts-wrapper .ts-control")
+
+    result = await find_unique_locator_at_coordinates(
+        page=page,
+        x=x,
+        y=y,
+        element_id="elem_3",
+        element_description="the selected item text in the Country dropdown",
+        expected_text="India",
+        element_data=data,
+        action="get_text",
+    )
+
+    assert result["found"] is True, result
+    assert result["best_locator"] == 'css=[id="country_id"] + .ts-wrapper .ts-control'
+    shown = await page.locator(result["best_locator"]).inner_text()
+    assert shown.strip() == "India"
+
+
+async def test_tom_select_click_through_orchestrator_keeps_opener_input(page):
+    """A click on the opener <input> through the same path keeps Strategy
+    1a's id-anchored input: operate actions get no fit check."""
+    await page.goto(_file_url("multi_instance_tom_select.html"), wait_until="domcontentloaded")
+    x, y, data = await _coords_and_data(page, "#country_id-ts-control")
+
+    result = await find_unique_locator_at_coordinates(
+        page=page,
+        x=x,
+        y=y,
+        element_id="elem_3",
+        element_description="the Country dropdown",
+        expected_text="India",
+        element_data=data,
+        action="click",
+    )
+
+    assert result["found"] is True, result
+    assert result["best_locator"] == 'css=[id="country_id-ts-control"]'
+
+
 async def test_tom_select_no_label_for_handler_succeeds(page):
     """Strategy 1a does not depend on <label for=> — the input id alone
     is enough. This fixture has no `for=` attribute on the label."""

@@ -49,6 +49,8 @@ EXPECTED = {
     ".cr-anc-clip": False,  # inside a 0x0 overflow:hidden parent
     ".cr-anc-opacity": False,  # inside an opacity:0 parent
     ".covered": False,  # under an opaque sibling with text
+    ".cr-slider": False,  # an empty role=slider: a control
+    ".role-btn-wrap": False,  # holds an empty role=button span: a control
     # Stated limits, the shortcut: line above _EMPTY_DISPLAY_JS: visible, refused all the same.
     ".pe-none": False,  # pointer-events:none
     ".glass": False,  # under a transparent layer
@@ -92,6 +94,8 @@ async def test_the_clip_and_the_visibility_rule_each_decide_alone(page, sel, pro
         (".cr-anc-clip", "el => el.parentElement.style.removeProperty('overflow')"),
         (".cr-anc-opacity", "el => el.parentElement.style.removeProperty('opacity')"),
         (".covered", "el => el.nextElementSibling.remove()"),
+        (".cr-slider", "el => el.removeAttribute('role')"),
+        (".role-btn-wrap", "el => el.firstElementChild.removeAttribute('role')"),
         (".pe-none", "el => el.style.removeProperty('pointer-events')"),
         (".glass", "el => el.nextElementSibling.remove()"),
         (".below", "el => el.scrollIntoView()"),
@@ -141,15 +145,18 @@ async def test_the_verifier_is_told_the_screens_class_and_that_its_text_is_empty
     told = await read_element_facts(screen, own=True)
     plain = await read_element_facts(screen)
 
-    assert told["class"] == "screen" and told["own_text"] == "(empty)"
+    assert told["class"] == "screen"
+    assert told["own_text"] == "(empty)"
     assert "text" not in told
     assert plain == await screen.evaluate(ELEMENT_FACTS_JS)  # own=False: the facts as before
-    assert "class" not in plain and "own_text" not in plain
+    assert "class" not in plain
+    assert "own_text" not in plain
     assert told == {**plain, "class": "screen", "own_text": "(empty)"}
 
 
 async def test_a_display_that_shows_text_is_not_told_it_is_empty(page):
     said = await read_element_facts(page.locator(".said"), own=True)
 
-    assert said["text"] == "5" and said["class"] == "said"
+    assert said["text"] == "5"
+    assert said["class"] == "said"
     assert "own_text" not in said

@@ -151,8 +151,9 @@ el => {
 }
 """
 
-# An empty display: no own text, no control or media in or at it, big enough to show a line, and
-# painted where it stands. bs #72's announcer (an empty role=alert div, 1x1, clip rect(0 0 0 0))
+# An empty display: no own text, no media and no control (the ONE Control definition, isControl:
+# tags, ARIA roles, contenteditable) in or at it, big enough to show a line, and painted where it
+# stands. bs #72's announcer (an empty role=alert div, 1x1, clip rect(0 0 0 0))
 # must stay refused. A hand-written list of hiding styles let five hidden kinds through (a
 # zero-area clip, clip-path, an ancestor's 0x0 overflow clip, an ancestor's opacity 0, an opaque
 # cover), so the browser decides: checkVisibility (display, visibility, opacity, ancestors too),
@@ -167,10 +168,11 @@ el => {
 _EMPTY_DISPLAY_JS = f"""
 el => {{
     {_SHADOW_DOM_HELPER_JS}
+    {_NEAREST_CONTROL_JS}
     if (['html', 'body'].includes(el.localName)) return false;
-    const SHOWS = 'img,svg,canvas,video,iframe,input,select,textarea,button,a,option,'
-        + '[contenteditable]:not([contenteditable="false"])';
-    if (el.matches(SHOWS) || el.querySelector(SHOWS)) return false;
+    const MEDIA = 'img,svg,canvas,video,iframe';
+    if (el.matches(MEDIA) || el.querySelector(MEDIA)) return false;
+    if (isControl(el) || [...el.querySelectorAll('*')].some(isControl)) return false;
     if ((el.textContent || '').trim() !== '') return false;
     const box = el.getBoundingClientRect();
     if (box.width < 8 || box.height < 8) return false;

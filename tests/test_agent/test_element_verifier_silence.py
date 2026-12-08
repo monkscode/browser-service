@@ -499,7 +499,8 @@ async def test_empty_named_read_without_a_match_is_refused(verdicts, kw, asks, c
     with caplog.at_level(logging.INFO, logger=LOGGER):
         (first, second), m = await _screen(verdicts * 2, calls=("elem_6", "elem_6"), **kw)
     _refused(first)
-    assert "NOT FOUND" in second.extracted_content and second.error is None
+    assert "NOT FOUND" in second.extracted_content
+    assert second.error is None
     assert m.verify.await_count == 2 * asks
     m.interaction.assert_not_awaited()
     assert "(signal: element-verifier-point-only-refused)" in caplog.text

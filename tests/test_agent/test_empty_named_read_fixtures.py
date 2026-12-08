@@ -15,6 +15,7 @@ import pytest
 from playwright.async_api import async_playwright
 
 from browser_service.agent.actions import find_unique_locator_action
+from browser_service.agent.element_verifier import ELEMENT_FACTS_JS, read_element_facts
 from browser_service.locators.pointed_identity import empty_named_target
 
 pytestmark = [pytest.mark.integration, pytest.mark.fixture]
@@ -93,3 +94,23 @@ async def test_a_display_that_shows_text_is_still_refused(page):
     assert out["error_type"] == "NoElementEvidence"
     assert out["evidence"] == "none"
     assert "empty_named_read" not in out
+
+
+async def test_the_verifier_is_told_the_screens_class_and_that_its_text_is_empty(page):
+    screen = page.locator(".screen")
+
+    told = await read_element_facts(screen, own=True)
+    plain = await read_element_facts(screen)
+
+    assert told["class"] == "screen" and told["own_text"] == "(empty)"
+    assert "text" not in told
+    assert plain == await screen.evaluate(ELEMENT_FACTS_JS)  # own=False: the facts as before
+    assert "class" not in plain and "own_text" not in plain
+    assert told == {**plain, "class": "screen", "own_text": "(empty)"}
+
+
+async def test_a_display_that_shows_text_is_not_told_it_is_empty(page):
+    said = await read_element_facts(page.locator(".said"), own=True)
+
+    assert said["text"] == "5" and said["class"] == "said"
+    assert "own_text" not in said

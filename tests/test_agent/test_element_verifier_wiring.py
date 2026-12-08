@@ -172,7 +172,7 @@ async def test_match_proceeds_to_the_interaction(caplog):
     m.interaction.assert_awaited_once()
     # the inputs: the request, NLRF's step words and its action — never the step's value
     m.verify.assert_awaited_once_with(LLM, QUERY, TYPE["description"], "input", FACTS)
-    m.read.assert_awaited_once_with("locator(css=#pick)")
+    m.read.assert_awaited_once_with("locator(css=#pick)", own=False)
     line = next(
         r.getMessage() for r in caplog.records if "signal: element-verifier-match" in r.getMessage()
     )
@@ -271,7 +271,7 @@ async def test_hidden_input_proxy_reads_facts_from_input_locator(info, target):
     engine = {**FOUND, "best_locator": "css=label.proxy", "element_info": info}
     (result,), m = await _run(["elem_1"], ["match"], engines=[engine])
     _shipped(result, "css=label.proxy")
-    m.read.assert_awaited_once_with(target)
+    m.read.assert_awaited_once_with(target, own=False)
 
 
 def _verdict_line(caplog):

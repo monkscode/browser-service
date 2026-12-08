@@ -89,7 +89,7 @@ async def test_silent_twice_words_agree_no_inner_control_ships(caplog):
     assert m.verify.await_count == 2
     # counted on the same Locator the facts were read from
     count.assert_awaited_once_with("locator(css=#pick)")
-    m.read.assert_awaited_once_with("locator(css=#pick)")
+    m.read.assert_awaited_once_with("locator(css=#pick)", own=False)
     assert "(signal: element-verifier-silent-words-agree)" in caplog.text
     assert "silent-words-refused" not in caplog.text
     assert "Sign in" not in caplog.text  # no fact logged
@@ -459,3 +459,57 @@ async def test_registration_asks_the_predicate_with_the_engines_inputs(caplog):
     po.assert_called_once_with(None, "Sign in", False, "click", None)
     _refused(first)
     assert "(signal: element-verifier-point-only-refused)" in caplog.text
+
+
+# ---- a wordless read of one empty display (empty_named_read) ships only on "match" -----------
+
+SCREEN = {"id": "elem_6", "action": "get_text", "value": "", "description": "calculator display"}
+EMPTY_NAMED = {**FOUND, "empty_named_read": True}
+
+
+async def _screen(verdicts=(), calls=("elem_6",), engine=EMPTY_NAMED, **kw):
+    """A read with no element data and no words, shipped from its candidate (actions.py flags it)."""
+    with patch.object(config.locator, "enable_action_fit", True):
+        return await _run(
+            list(calls), verdicts, elements=(SCREEN,), engines=[engine] * len(calls), **kw
+        )
+
+
+async def test_empty_named_read_match_ships_and_the_verifier_is_told_its_own_facts(caplog):
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        (result,), m = await _screen(["match"])
+    _shipped(result)
+    m.read.assert_awaited_once_with("locator(css=#pick)", own=True)
+    m.verify.assert_awaited_once_with(LLM, QUERY, SCREEN["description"], "get_text", FACTS)
+    assert "point-only-refused" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("verdicts", "kw", "asks"),
+    [
+        ([("mismatch", REASON)], {}, 1),
+        (["unsure"], {}, 1),
+        ([SILENT, SILENT], {}, 2),
+        ([("skipped", "no facts")], {"read_facts": AsyncMock(return_value=None)}, 1),
+        ([], {"verifier_llm": None}, 0),
+    ],
+    ids=["mismatch", "unsure", "silent-twice", "facts-unavailable", "verifier-off"],
+)
+async def test_empty_named_read_without_a_match_is_refused(verdicts, kw, asks, caplog):
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        (first, second), m = await _screen(verdicts * 2, calls=("elem_6", "elem_6"), **kw)
+    _refused(first)
+    assert "NOT FOUND" in second.extracted_content and second.error is None
+    assert m.verify.await_count == 2 * asks
+    m.interaction.assert_not_awaited()
+    assert "(signal: element-verifier-point-only-refused)" in caplog.text
+    assert ("(signal: element-verifier-silent-reask)" in caplog.text) is (asks == 2)
+
+
+async def test_a_read_without_the_flag_keeps_todays_rule(caplog):
+    """No flag: own=False, and an "unsure" read ships as before."""
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        (result,), m = await _screen(["unsure"], engine=FOUND)
+    _shipped(result)
+    m.read.assert_awaited_once_with("locator(css=#pick)", own=False)
+    assert "point-only-refused" not in caplog.text

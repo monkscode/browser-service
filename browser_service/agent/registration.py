@@ -2409,14 +2409,20 @@ def register_custom_actions(
                     # twice, a performed step ships only when the agent's own words agree and it holds
                     # no other control. A point-only pick ships only on "match": anything else, the
                     # verifier off or failing included, refuses it (D4). Every other step: as 615c9e7.
+                    # A wordless read of one empty display (empty_named_read) is judged as a point-only
+                    # pick, and the verifier is told the element's own class and that its text is empty.
                     _v_spec = _element_specs.get(params.element_id) or {}
                     _v_in_scope = _step_action in IDENTITY_ACTIONS
-                    _v_point_only = point_only(
-                        element_data_from_index,
-                        params.expected_text,
-                        _locate_only,
-                        _step_action,
-                        params.is_collection,
+                    _v_empty_named = result.get("empty_named_read") is True
+                    _v_point_only = (
+                        point_only(
+                            element_data_from_index,
+                            params.expected_text,
+                            _locate_only,
+                            _step_action,
+                            params.is_collection,
+                        )
+                        or _v_empty_named
                     )
                     if verifier_llm is not None or _v_point_only:
                         _v_refused, _v_why, _v_cause, _v_verdict = False, "", "", ""
@@ -2455,7 +2461,9 @@ def register_custom_actions(
                                     else best_locator
                                 )
                                 _v_target = _step_locator(active_page, _v_loc, iframe_context)[1]
-                                _v_facts = await element_verifier.read_element_facts(_v_target)
+                                _v_facts = await element_verifier.read_element_facts(
+                                    _v_target, own=_v_empty_named
+                                )
                                 _v_graphic = isinstance(_v_facts, dict) and "graphic" in _v_facts
                                 for _v_try in (1, 2):
                                     _v = await element_verifier.verify_pick(

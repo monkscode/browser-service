@@ -42,6 +42,8 @@ EXPECTED = {
     ".tiny": False,  # 4x4
     ".clear": False,  # opacity 0
     ".off": False,  # wholly off the page
+    ".clipped": False,  # 100x20, clip rect(0 0 0 0)
+    ".hidden": False,  # 100x20, visibility:hidden
     "body": False,
     "html": False,
     ".nothing": False,  # counts 0
@@ -63,6 +65,14 @@ async def page():
 
 async def test_only_the_empty_screen_is_an_empty_named_target(page):
     assert {sel: await empty_named_target(page, sel) for sel in EXPECTED} == EXPECTED
+
+
+@pytest.mark.parametrize("sel, prop", [(".clipped", "clip"), (".hidden", "visibility")])
+async def test_the_clip_and_the_visibility_rule_each_decide_alone(page, sel, prop):
+    """Each row fails one rule only: without that one style property it is a target."""
+    assert await empty_named_target(page, sel) is False
+    await page.locator(sel).evaluate("(el, prop) => el.style.removeProperty(prop)", prop)
+    assert await empty_named_target(page, sel) is True
 
 
 async def _read(page, candidate):

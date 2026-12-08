@@ -5,13 +5,17 @@ Mocked page, no Chromium; the real-DOM proof is test_no_evidence_refused_live.py
 Evidence is an element the index or the point lookup found (a non-empty
 ``element_data``, filled in by registration.py before the call) or an
 ``expected_text`` with a non-blank character. Without either the call names no
-element, so it is refused before the page is touched: no candidate is counted,
+element, so it is refused, as a rule before the page is touched: no candidate is counted,
 no frame is entered, the cascade does not run (one exception: a frame container as the
 only element data passes this check and is refused by the cascade itself, before any step).
 A row anchor, ``is_collection`` or a candidate locator alone are NOT evidence (owner:
 collections get no exception). Point-then-prove D4: a performed step (``IDENTITY_ACTIONS``) or a
 single-element locate-only step, with the flag on, is refused only when the point hits no element
-either (``pointed_target`` None); every other wordless call is refused as before.
+either (``pointed_target`` None). A single-element value read (``READ_ACTIONS``, not locate-only)
+with a candidate is the one call that touches the page first: its candidate is counted (and read
+when it counts 1), and the call goes on only when it names one empty display element
+(``empty_named_target``); it then ships from the candidate alone, never from the cascade. Every
+other wordless call is refused as before.
 """
 
 import logging
@@ -211,9 +215,16 @@ async def test_wordless_call_no_later_check_proves_is_refused_even_on_a_target(
 # --- an empty named target: a wordless read whose candidate names one empty element (d21) ---
 
 
-@pytest.mark.parametrize("frame", [None, FRAME])
+@pytest.mark.parametrize(
+    "frame, text",
+    [
+        pytest.param(None, None, id="page"),
+        pytest.param(FRAME, None, id="frame"),
+        pytest.param(None, "   ", id="blank-text"),
+    ],
+)
 async def test_a_wordless_read_whose_candidate_names_no_empty_element_is_refused(
-    page, cascade, caplog, frame
+    page, cascade, caplog, frame, text
 ):
     empty = AsyncMock(return_value=False)
     with (
@@ -221,7 +232,11 @@ async def test_a_wordless_read_whose_candidate_names_no_empty_element_is_refused
         caplog.at_level(logging.INFO, logger="browser_service.agent.actions"),
     ):
         result = await _call(
-            page, candidate_locator="id=status", action="get_text", iframe_context=frame
+            page,
+            candidate_locator="id=status",
+            action="get_text",
+            iframe_context=frame,
+            expected_text=text,
         )
 
     root = page.frame_locator.return_value if frame else page

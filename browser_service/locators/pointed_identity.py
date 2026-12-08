@@ -155,7 +155,9 @@ el => {
 # line. bs #72's announcer (an empty role=alert div, 1x1, clip rect(0 0 0 0)) must stay refused.
 # shortcut: an <input> used as a display and a hidden empty target stay refused; upgrade on a
 # real case. shortcut: the 8 px floor is a heuristic for "can show a line of text"; upgrade if a
-# real display smaller than 8 px is refused.
+# real display smaller than 8 px is refused. shortcut: text or a control only inside the
+# element's OWN shadow root is not seen, so such a custom-element display reads as empty (the
+# verifier is told "(empty)" and its match is still required); upgrade if a real one ships wrong.
 _EMPTY_DISPLAY_JS = """
 el => {
     if (['html', 'body'].includes(el.localName)) return false;

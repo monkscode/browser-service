@@ -175,23 +175,25 @@ async def test_locate_only_step_with_a_target_proceeds(page, cascade):
 
 
 @pytest.mark.parametrize(
-    "kwargs",
+    "kwargs, counted",
     [
-        pytest.param({"action": "get_text"}, id="value-read"),
-        pytest.param({"action": "get_attribute"}, id="attribute-read"),
-        pytest.param({"action": "select"}, id="select"),
+        pytest.param({"action": "get_text"}, True, id="value-read"),
+        pytest.param({"action": "get_attribute"}, True, id="attribute-read"),
+        pytest.param({"action": "select"}, False, id="select"),
         pytest.param(
             {"action": "get_text", "locate_only": True, "is_collection": True},
+            False,
             id="locate-only-collection",
         ),
-        pytest.param({"action": None, "locate_only": True}, id="flag-off"),
+        pytest.param({"action": None, "locate_only": True}, False, id="flag-off"),
     ],
 )
 async def test_wordless_call_no_later_check_proves_is_refused_even_on_a_target(
-    page, cascade, kwargs
+    page, cascade, kwargs, counted
 ):
-    """Value reads keep bs #72's refusal; so do select steps, locate-only collections (no gate,
-    no verifier) and every step with the flag off. The hit-test is not even run."""
+    """Value reads keep bs #72's refusal unless the candidate names one empty element (it
+    counts 0 here); so do select steps, locate-only collections (no gate, no verifier) and every
+    step with the flag off. The hit-test is not even run."""
     target = AsyncMock(return_value=object())
     with patch("browser_service.agent.actions.pointed_target", new=target):
         result = await _call(page, candidate_locator="id=status", **kwargs)
@@ -199,8 +201,94 @@ async def test_wordless_call_no_later_check_proves_is_refused_even_on_a_target(
     assert result["error_type"] == "NoElementEvidence"
     assert result["evidence"] == "none"
     target.assert_not_awaited()
+    if counted:
+        assert page.locator.call_args_list == [call("id=status")]
+    else:
+        page.locator.assert_not_called()
+    cascade.assert_not_called()
+
+
+# --- an empty named target: a wordless read whose candidate names one empty element (d21) ---
+
+
+@pytest.mark.parametrize("frame", [None, FRAME])
+async def test_a_wordless_read_whose_candidate_names_no_empty_element_is_refused(
+    page, cascade, caplog, frame
+):
+    empty = AsyncMock(return_value=False)
+    with (
+        patch("browser_service.agent.actions.empty_named_target", new=empty),
+        caplog.at_level(logging.INFO, logger="browser_service.agent.actions"),
+    ):
+        result = await _call(
+            page, candidate_locator="id=status", action="get_text", iframe_context=frame
+        )
+
+    root = page.frame_locator.return_value if frame else page
+    empty.assert_awaited_once_with(root, "id=status")
+    assert result["error_type"] == "NoElementEvidence"
+    assert result["error"] == ERROR
+    assert result["evidence"] == "none"
+    assert "empty_named_read" not in result
     page.locator.assert_not_called()
     cascade.assert_not_called()
+    assert [m for m in caplog.messages if "signal: no-evidence" in m] == [
+        "   ⛔ NO EVIDENCE: elem_1 'the status message' at (120, 340), candidate='id=status' "
+        "— no element data and no expected text; refused (signal: no-evidence-refused)"
+    ]
+
+
+async def test_an_empty_named_target_the_candidate_does_not_ship_never_reaches_the_cascade(
+    page, cascade, caplog
+):
+    """The gate lets it through, the candidate counts 0 by the time it is validated: the
+    cascade would ship whatever lies under the point, so the call is refused as bs #72."""
+    empty = AsyncMock(return_value=True)
+    with (
+        patch("browser_service.agent.actions.empty_named_target", new=empty),
+        caplog.at_level(logging.INFO, logger="browser_service.agent.actions"),
+    ):
+        result = await _call(page, candidate_locator="id=status", action="get_text")
+
+    empty.assert_awaited_once_with(page, "id=status")
+    assert page.locator.call_args_list == [call("id=status")]  # the candidate was counted
+    assert result["found"] is False
+    assert result["error_type"] == "NoElementEvidence"
+    assert result["error"] == ERROR
+    assert result["evidence"] == "none"
+    assert "empty_named_read" not in result
+    cascade.assert_not_called()
+    assert [m for m in caplog.messages if "signal: no-evidence" in m] == [
+        "   🎯 NO EVIDENCE BUT AN EMPTY NAMED TARGET: elem_1 'the status message' — candidate "
+        "'id=status' names one empty element; only the candidate may ship and only on the "
+        "verifier's match (signal: no-evidence-empty-named)",
+        "   ⛔ NO EVIDENCE: elem_1 — the empty named candidate did not ship; the cascade is not "
+        "run (signal: no-evidence-empty-named-not-shipped)",
+    ]
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        pytest.param({"action": "get_text", "locate_only": True}, id="locate-only"),
+        pytest.param({"action": "get_text", "is_collection": True}, id="collection"),
+        pytest.param({"action": None}, id="flag-off"),
+        pytest.param({"action": "click"}, id="click"),
+        pytest.param({"action": "select"}, id="select"),
+        pytest.param({"action": "get_text", "expected_text": "5"}, id="expected-text"),
+        pytest.param({"action": "get_text", "element_data": {"tagName": "div"}}, id="element-data"),
+        pytest.param({"action": "get_text", "candidate_locator": None}, id="no-candidate"),
+    ],
+)
+async def test_out_of_scope_calls_never_ask_for_an_empty_named_target(
+    page, cascade, no_target, kwargs
+):
+    empty = AsyncMock(return_value=True)
+    with patch("browser_service.agent.actions.empty_named_target", new=empty):
+        result = await _call(page, **{"candidate_locator": "id=status", **kwargs})
+
+    empty.assert_not_awaited()
+    assert "empty_named_read" not in result
 
 
 async def test_expected_text_is_evidence_and_the_candidate_is_counted(page, cascade):

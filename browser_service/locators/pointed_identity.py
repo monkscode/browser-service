@@ -12,14 +12,19 @@ lands on the target or on one allowlisted relation of it (``RELATION_JS``).
 ``point_only`` (D4) names a locate-only pick the point alone found; ``count_inner_controls`` (D6)
 tells a single control from a container of controls for the element verifier's silence rule.
 
+``empty_named_target`` (bs #72's one exception, weekly d21) lets a wordless read through when its
+candidate names exactly one EMPTY display element that is visibly rendered.
+
 Referenced by: agent/registration.py, agent/actions.py
 Depends on: locators/smart_locator.py (the open-shadow-aware hit-test helper),
-    locators/frame_locator.py, locators/validation.py, locators/action_fit.py
+    locators/frame_locator.py, locators/validation.py, locators/action_fit.py,
+    locators/css_tokens.py
 """
 
 import asyncio
 
 from browser_service.locators.action_fit import IDENTITY_ACTIONS
+from browser_service.locators.css_tokens import robot_safe
 from browser_service.locators.frame_locator import strip_frame
 from browser_service.locators.smart_locator import _SHADOW_DOM_HELPER_JS
 from browser_service.locators.validation import convert_to_playwright_locator
@@ -146,6 +151,27 @@ el => {
 }
 """
 
+# An empty display: no own text, no control or media in or at it, rendered big enough to show a
+# line. bs #72's announcer (an empty role=alert div, 1x1, clip rect(0 0 0 0)) must stay refused.
+# shortcut: an <input> used as a display and a hidden empty target stay refused; upgrade on a
+# real case. shortcut: the 8 px floor is a heuristic for "can show a line of text"; upgrade if a
+# real display smaller than 8 px is refused.
+_EMPTY_DISPLAY_JS = """
+el => {
+    if (['html', 'body'].includes(el.localName)) return false;
+    const SHOWS = 'img,svg,canvas,video,iframe,input,select,textarea,button,a,option,'
+        + '[contenteditable]:not([contenteditable="false"])';
+    if (el.matches(SHOWS) || el.querySelector(SHOWS)) return false;
+    if ((el.textContent || '').trim() !== '') return false;
+    const box = el.getBoundingClientRect();
+    if (box.width < 8 || box.height < 8) return false;
+    if (box.right + window.scrollX <= 0 || box.bottom + window.scrollY <= 0) return false;
+    const style = getComputedStyle(el);
+    return style.visibility !== 'hidden' && style.display !== 'none' && style.opacity !== '0'
+        && !['rect(0px, 0px, 0px, 0px)', 'rect(0px 0px 0px 0px)'].includes(style.clip);
+}
+"""
+
 
 async def _kept(handle):
     """The element ``handle`` names (``_TARGET_JS``), or None for none, body, html, an iframe."""
@@ -263,6 +289,23 @@ async def count_inner_controls(target, timeout_s: float = 2.0) -> int:
     """How many controls ``target`` (a Locator or an ElementHandle) holds, not counting a label's
     own control. Raises when the page cannot be read; the caller decides."""
     return await asyncio.wait_for(target.evaluate(_INNER_CONTROLS_JS), timeout_s)
+
+
+async def empty_named_target(search_root, candidate_locator: str | None) -> bool:
+    """True when ``candidate_locator`` names exactly one EMPTY display element in ``search_root``
+    (the page, or the step's frame locator): a Robot-safe string, counted once, read once
+    (``_EMPTY_DISPLAY_JS``). Any read error is False. Never raises."""
+    try:
+        if not isinstance(candidate_locator, str) or not candidate_locator.strip():
+            return False
+        if not robot_safe(candidate_locator):  # the candidate block would not ship it either
+            return False
+        matches = search_root.locator(convert_to_playwright_locator(candidate_locator)[0])
+        if await matches.count() != 1:
+            return False
+        return bool(await matches.evaluate(_EMPTY_DISPLAY_JS, timeout=XPATH_TIMEOUT_MS))
+    except Exception:
+        return False
 
 
 def point_only(element_data, expected_text, locate_only, action, is_collection) -> bool:

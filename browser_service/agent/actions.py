@@ -42,6 +42,7 @@ from browser_service.locators.css_tokens import robot_safe
 from browser_service.locators.frame_locator import ensure_frame_on_result, strip_frame
 from browser_service.locators.hidden_value import HIDES_VALUE_JS
 from browser_service.locators.pointed_identity import (
+    empty_named_target,
     point_only,
     pointed_target,
     pointed_target_or_raise,
@@ -1093,6 +1094,10 @@ async def find_unique_locator_action(
         # (The cascade refuses the one case left: a frame container it discards.)
         # Point-then-prove D4: a pointed target lets the call through only where a later check
         # proves the pick (the identity gate; the verifier for one located element), flag on.
+        # The one exception (weekly d21): a value read whose candidate names ONE EMPTY display
+        # element goes on, but may ship only from the candidate block (STEP 2 refuses it).
+        # shortcut: locate-only steps are left to point-then-prove D4, unchanged.
+        _empty_named = False
         if not element_data and not (expected_text or "").strip():
             provable = action in IDENTITY_ACTIONS or point_only(
                 element_data, expected_text, locate_only, action, is_collection
@@ -1101,21 +1106,39 @@ async def find_unique_locator_action(
                 not provable
                 or await pointed_target(page, iframe_context, None, False, (x, y)) is None
             ):
+                _empty_named = (
+                    action in READ_ACTIONS
+                    and not locate_only
+                    and is_collection is not True
+                    and bool(candidate_locator)
+                    and await empty_named_target(
+                        page.frame_locator(iframe_context) if iframe_context else page,
+                        candidate_locator,
+                    )
+                )
+                if not _empty_named:
+                    logger.info(
+                        f"   ⛔ NO EVIDENCE: {element_id} '{element_description}' at ({x}, {y}), "
+                        f"candidate={candidate_locator!r} — no element data and no expected "
+                        f"text; refused (signal: no-evidence-refused)"
+                    )
+                    return create_error_result(
+                        "NoElementEvidence",
+                        NO_EVIDENCE_ERROR,
+                        {"evidence": "none"},
+                    )
                 logger.info(
-                    f"   ⛔ NO EVIDENCE: {element_id} '{element_description}' at ({x}, {y}), "
-                    f"candidate={candidate_locator!r} — no element data and no expected text; "
-                    f"refused (signal: no-evidence-refused)"
+                    f"   🎯 NO EVIDENCE BUT AN EMPTY NAMED TARGET: {element_id} "
+                    f"'{element_description}' — candidate {candidate_locator!r} names one empty "
+                    f"element; only the candidate may ship and only on the verifier's match "
+                    f"(signal: no-evidence-empty-named)"
                 )
-                return create_error_result(
-                    "NoElementEvidence",
-                    NO_EVIDENCE_ERROR,
-                    {"evidence": "none"},
+            else:
+                logger.info(
+                    f"   🎯 NO EVIDENCE BUT A TARGET: {element_id} '{element_description}' at "
+                    f"({x}, {y}) — no element data and no expected text, but the point hits an "
+                    f"element; continuing (signal: no-evidence-point-target)"
                 )
-            logger.info(
-                f"   🎯 NO EVIDENCE BUT A TARGET: {element_id} '{element_description}' at ({x}, {y}) "
-                f"— no element data and no expected text, but the point hits an element; "
-                f"continuing (signal: no-evidence-point-target)"
-            )
 
         # ========================================
         # ROW-ANCHOR EXPECTED-TEXT CORRECTION (ASTPP gate q02)
@@ -1512,6 +1535,8 @@ async def find_unique_locator_action(
                                     "is_in_iframe": bool(iframe_context),
                                 },
                             }
+                            if _empty_named:  # the element verifier must match it (bs #72)
+                                candidate_result["empty_named_read"] = True
                             # E2a/E2c (flag on only): a candidate that cannot perform
                             # the step, or whose id is a session counter, is kept only
                             # as the last resort — the cascade runs first.
@@ -1721,6 +1746,13 @@ async def find_unique_locator_action(
                 logger.warning(f"⚠️ Candidate locator validation failed: {type(e).__name__}: {e}")
                 logger.warning(f"   Locator: {candidate_locator}")
                 logger.info("🔄 Continuing with smart locator finder...")
+
+        if _empty_named:  # the cascade would ship whatever lies under the point
+            logger.info(
+                f"   ⛔ NO EVIDENCE: {element_id} — the empty named candidate did not ship; "
+                f"the cascade is not run (signal: no-evidence-empty-named-not-shipped)"
+            )
+            return create_error_result("NoElementEvidence", NO_EVIDENCE_ERROR, {"evidence": "none"})
 
         # ========================================
         # STEP 2: Call Smart Locator Finder

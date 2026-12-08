@@ -319,6 +319,7 @@ async def test_tom_select_read_skips_empty_opener_input(page):
     "action, expected_text",
     [
         ("click", "India"),  # an enabled input fits a click
+        ("input", "India"),  # operate actions: no fit read at all (reads only)
         # Stated limit: the fit rule needs a needle; with none the read keeps 1a.
         ("get_text", None),
         (None, "India"),  # no action = today's path, no fit read

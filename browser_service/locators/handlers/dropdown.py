@@ -26,6 +26,8 @@ Referenced by:
 Depends on:
     - re, typing.Optional (stdlib), structlog
     - browser_service.locators.classifier.ElementTypeInfo (type hint only)
+    - browser_service.locators.action_fit (read-step fit rule)
+    - browser_service.locators.css_tokens, browser_service.locators.stability
 """
 
 import re

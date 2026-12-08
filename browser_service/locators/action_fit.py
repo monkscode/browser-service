@@ -27,7 +27,8 @@ actionability checks, because the generated test runs on Playwright:
   claims shows expected_text, when that text is not its placeholder,
   aria-label, title or label.
 
-Referenced by: locators/smart_locator.py, agent/actions.py, locators/read_target.py
+Referenced by: locators/smart_locator.py, agent/actions.py, locators/read_target.py,
+    locators/handlers/dropdown.py
 Depends on: (none — Playwright objects are passed in)
 """
 

@@ -34,6 +34,7 @@ Reference: docs/ELEMENT_TYPE_CLASSIFIER_ARCHITECTURE.md Section 10.
 """
 
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from playwright.async_api import async_playwright
@@ -318,11 +319,11 @@ async def test_tom_select_read_skips_empty_opener_input(page):
 @pytest.mark.parametrize(
     "action, expected_text",
     [
-        ("click", "India"),  # an enabled input fits a click
-        ("input", "India"),  # operate actions: no fit read at all (reads only)
+        ("click", "India"),  # operate actions keep 1a (the spy test below pins no fit read)
+        ("input", "India"),
         # Stated limit: the fit rule needs a needle; with none the read keeps 1a.
         ("get_text", None),
-        (None, "India"),  # no action = today's path, no fit read
+        (None, "India"),  # no action = today's path
     ],
 )
 async def test_tom_select_keeps_opener_input_when_it_fits(page, action, expected_text):
@@ -331,6 +332,19 @@ async def test_tom_select_keeps_opener_input_when_it_fits(page, action, expected
     assert result is not None
     assert result["best_locator"] == 'css=[id="country_id-ts-control"]'
     assert result["select_id"] == "country_id"
+
+
+@pytest.mark.parametrize(
+    "action, fit_reads",
+    [("click", 0), ("input", 0), (None, 0), ("get_text", 1)],  # get_text = positive control
+)
+async def test_tom_select_fit_check_runs_for_reads_only(page, action, fit_reads):
+    """Only a read runs the fit rule: an operate action's locator also anchors
+    NLRF's Tom Select JS template, which the fill / enabled rules do not model."""
+    with patch.object(dropdown_handler, "check_action_fit", new=AsyncMock(return_value="")) as fit:
+        await _country_tom_select(page, action, "India")
+
+    assert fit.await_count == fit_reads
 
 
 async def test_tom_select_read_through_orchestrator_lands_on_display_box(page):

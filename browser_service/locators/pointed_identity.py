@@ -12,14 +12,19 @@ lands on the target or on one allowlisted relation of it (``RELATION_JS``).
 ``point_only`` (D4) names a locate-only pick the point alone found; ``count_inner_controls`` (D6)
 tells a single control from a container of controls for the element verifier's silence rule.
 
+``empty_named_target`` (bs #72's one exception, weekly d21) lets a wordless read through when its
+candidate names exactly one EMPTY display element that is visibly rendered.
+
 Referenced by: agent/registration.py, agent/actions.py
 Depends on: locators/smart_locator.py (the open-shadow-aware hit-test helper),
-    locators/frame_locator.py, locators/validation.py, locators/action_fit.py
+    locators/frame_locator.py, locators/validation.py, locators/action_fit.py,
+    locators/css_tokens.py
 """
 
 import asyncio
 
 from browser_service.locators.action_fit import IDENTITY_ACTIONS
+from browser_service.locators.css_tokens import robot_safe
 from browser_service.locators.frame_locator import strip_frame
 from browser_service.locators.smart_locator import _SHADOW_DOM_HELPER_JS
 from browser_service.locators.validation import convert_to_playwright_locator
@@ -146,6 +151,44 @@ el => {
 }
 """
 
+# An empty display: no own text, no media and no control (the ONE Control definition, isControl:
+# tags, ARIA roles, contenteditable) in or at it, big enough to show a line, and painted where it
+# stands. bs #72's announcer (an empty role=alert div, 1x1, clip rect(0 0 0 0))
+# must stay refused. A hand-written list of hiding styles let five hidden kinds through (a
+# zero-area clip, clip-path, an ancestor's 0x0 overflow clip, an ancestor's opacity 0, an opaque
+# cover), so the browser decides: checkVisibility (display, visibility, opacity, ancestors too),
+# then its own hit test at the box centre must land on the element or inside it.
+# shortcut: a visible empty box with pointer-events:none, under a transparent layer, or outside
+# the viewport is refused (fail-safe: NOT FOUND, never a wrong ship); upgrade on a real case.
+# shortcut: an <input> used as a display stays refused; upgrade on a real case.
+# shortcut: a box hidden by a filter, by an opacity just above 0, or by how the parent page hides
+# its iframe is not seen (the verifier's match is still required); upgrade on a real case.
+# shortcut: the 8 px floor is a heuristic for "can show a line of text"; upgrade if a real display
+# smaller than 8 px is refused. shortcut: text or a control only inside a shadow root (the
+# element's own or a descendant's) is not seen, so such a display reads as empty (the verifier is
+# told "(empty)" and its match is still required); upgrade if a real one ships wrong.
+_EMPTY_DISPLAY_JS = f"""
+el => {{
+    {_SHADOW_DOM_HELPER_JS}
+    {_NEAREST_CONTROL_JS}
+    if (['html', 'body'].includes(el.localName)) return false;
+    const MEDIA = 'img,svg,canvas,video,iframe';
+    if (el.matches(MEDIA) || el.querySelector(MEDIA)) return false;
+    if (isControl(el) || [...el.querySelectorAll('*')].some(isControl)) return false;
+    if ((el.textContent || '').trim() !== '') return false;
+    const box = el.getBoundingClientRect();
+    if (box.width < 8 || box.height < 8) return false;
+    if (!el.checkVisibility({{opacityProperty: true, visibilityProperty: true}})) return false;
+    let n = getElementFromPointWithShadow(
+        document, box.left + box.width / 2, box.top + box.height / 2);
+    while (n && n !== el) {{
+        const root = n.getRootNode();
+        n = n.parentElement || (root instanceof ShadowRoot ? root.host : null);
+    }}
+    return n === el;
+}}
+"""
+
 
 async def _kept(handle):
     """The element ``handle`` names (``_TARGET_JS``), or None for none, body, html, an iframe."""
@@ -263,6 +306,23 @@ async def count_inner_controls(target, timeout_s: float = 2.0) -> int:
     """How many controls ``target`` (a Locator or an ElementHandle) holds, not counting a label's
     own control. Raises when the page cannot be read; the caller decides."""
     return await asyncio.wait_for(target.evaluate(_INNER_CONTROLS_JS), timeout_s)
+
+
+async def empty_named_target(search_root, candidate_locator: str | None) -> bool:
+    """True when ``candidate_locator`` names exactly one EMPTY display element in ``search_root``
+    (the page, or the step's frame locator): a Robot-safe string, counted once, read once
+    (``_EMPTY_DISPLAY_JS``). Any read error is False. Never raises."""
+    try:
+        if not isinstance(candidate_locator, str) or not candidate_locator.strip():
+            return False
+        if not robot_safe(candidate_locator):  # the candidate block would not ship it either
+            return False
+        matches = search_root.locator(convert_to_playwright_locator(candidate_locator)[0])
+        if await matches.count() != 1:
+            return False
+        return bool(await matches.evaluate(_EMPTY_DISPLAY_JS, timeout=XPATH_TIMEOUT_MS))
+    except Exception:
+        return False
 
 
 def point_only(element_data, expected_text, locate_only, action, is_collection) -> bool:

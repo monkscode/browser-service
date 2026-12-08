@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>empty display (d21 random calculator shape)</title>
+</head>
+<body>
+<!-- .screen is the one EMPTY named target; every other class is a near miss that stays refused -->
+<main><div class="calc"><div class="screen" style="width:212px;height:40px"></div><div class="keys"><span class="btn">7</span><span class="btn">8</span></div></div>
+<input class="field"><img class="pic" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="><div class="gone" style="display:none"></div>
+<div class="zero" style="width:0;height:0"></div><div class="dup"></div><div class="dup"></div><div class="wrap"><span class="ico"><svg></svg></span></div>
+<div class="said">5</div><div class="sr" role="alert" aria-live="assertive" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)"></div>
+<div class="tiny" style="width:4px;height:4px"></div><div class="clear" style="width:100px;height:20px;opacity:0"></div>
+<div class="off" style="position:absolute;left:-10000px;width:100px;height:20px"></div>
+<div class="clipped" style="position:absolute;left:300px;top:300px;width:100px;height:20px;clip:rect(0 0 0 0)"></div>
+<div class="hidden" style="width:100px;height:20px;visibility:hidden"></div>
+<!-- 100x20 boxes a list of hiding styles let through; each is its own 20px row in a 100px-wide column, overlapping no other case -->
+<div style="position:relative;width:100px;height:20px"><div class="cr-zero-area" style="position:absolute;width:100px;height:20px;clip:rect(1px,1px,1px,1px)"></div></div>
+<div class="cr-clip-path" style="width:100px;height:20px;clip-path:inset(50%)"></div>
+<div style="width:0;height:0;overflow:hidden;margin-bottom:20px"><div class="cr-anc-clip" style="width:100px;height:20px"></div></div>
+<div style="width:100px;opacity:0"><div class="cr-anc-opacity" style="width:100px;height:20px"></div></div>
+<div style="position:relative;width:100px"><div class="covered" style="width:100px;height:20px"></div><div style="position:absolute;left:0;top:0;width:100px;height:20px;background:#fff">cover</div></div>
+<!-- 100x20 empty boxes that are controls by their role alone (the module's ONE Control definition) -->
+<div class="cr-slider" role="slider" style="width:100px;height:20px"></div>
+<div class="role-btn-wrap" style="width:100px;height:20px"><span role="button"></span></div>
+<!-- stated limits (the shortcut: line above _EMPTY_DISPLAY_JS): visible to a person, refused all the same -->
+<div class="pe-none" style="width:100px;height:20px;pointer-events:none"></div>
+<div style="position:relative;width:100px"><div class="glass" style="width:100px;height:20px"></div><div style="position:absolute;left:0;top:0;width:100px;height:20px"></div></div>
+<div class="below" style="width:100px;height:20px;margin-top:3000px"></div></main>
+</body>
+</html>

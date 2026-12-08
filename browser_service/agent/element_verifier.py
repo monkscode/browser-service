@@ -3,7 +3,8 @@ Element verifier (bs #62 step 3): asks a model whether the element the agent pic
 
 ``read_element_facts`` reads a few plain facts off the picked element in ONE ``evaluate`` call (tag, short text,
 role, labels, landmark, the row's text, the table column, and for a wordless element its picture as text: svg
-viewBox / path start, or img alt / file name). ``verify_pick`` sends those facts, the user's request,
+viewBox / path start, or img alt / file name); with ``own`` a second call adds the element's own class and whether its
+own text is empty. ``verify_pick`` sends those facts, the user's request,
 the step and its action to the model and returns a verdict. The element's typed value is never read or sent; text
 inside an ``[nlrf-secret]`` element or an ``<input type=password>`` is dropped from every text field. Fail-open:
 a missing fact read, a timeout, an exception or a malformed reply is a "skipped" outcome, never a verdict, and
@@ -174,10 +175,23 @@ class VerifierOutcome:
     seconds: float = 0.0
 
 
-async def read_element_facts(target, timeout_ms: int = 2000) -> dict | None:
-    """The facts of the element ``target`` (a Playwright Locator) points at; None on any failure."""
+# A wordless read of one empty display (empty_named_read): its own class, and "(empty)" while its own text is empty.
+OWN_FACTS_JS = """(el) => {
+  const own = {};
+  const cls = (el.getAttribute('class') || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
+  if (cls) own.class = cls;
+  if (!(el.textContent || '').trim()) own.own_text = '(empty)';
+  return own;
+}"""
+
+
+async def read_element_facts(target, timeout_ms: int = 2000, own: bool = False) -> dict | None:
+    """The facts of the element ``target`` (a Playwright Locator) points at; None on any failure.
+    ``own`` adds the element's own class and, when its text is empty, ``own_text`` "(empty)"."""
     try:
         facts = await target.evaluate(ELEMENT_FACTS_JS, timeout=timeout_ms)
+        if own and isinstance(facts, dict) and facts:
+            facts = {**facts, **await target.evaluate(OWN_FACTS_JS, timeout=timeout_ms)}
     except Exception as exc:
         logger.info("element-facts-unavailable: %s", type(exc).__name__)
         return None

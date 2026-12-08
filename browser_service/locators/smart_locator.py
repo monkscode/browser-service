@@ -3222,6 +3222,7 @@ async def _generate_locators_from_element_data(
             search_context=search_context,
             iframe_context=iframe_context,
             confirmed_coords=confirmed_coords,
+            action=action,
         )
         if dropdown_result is not None:
             _attach_classifier_metadata(dropdown_result, type_info, probe_result, vision_type_hint)

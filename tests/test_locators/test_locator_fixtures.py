@@ -275,6 +275,63 @@ async def test_multi_instance_tom_select_handler_scoping(page, select_id, expect
     )
 
 
+async def _country_tom_select(page, action, expected_text):
+    """The handler on the picked Country instance (post-pick: the .item reads
+    "India", the opener <input> is empty), with the given step action."""
+    await page.goto(_file_url("multi_instance_tom_select.html"), wait_until="domcontentloaded")
+    bbox = await page.locator("#country_id-ts-control").bounding_box()
+    assert bbox is not None
+    coords = (bbox["x"] + bbox["width"] / 2, bbox["y"] + bbox["height"] / 2)
+    return await dropdown_handler.find_locator(
+        page=page,
+        element_data={
+            "tagName": "input",
+            "id": "country_id-ts-control",
+            "className": "",
+            "role": "combobox",
+        },
+        type_info=_HIGH_TS_INFO,
+        element_id="elem_country_id",
+        element_description="country id dropdown",
+        expected_text=expected_text,
+        search_context=page,
+        iframe_context=None,
+        confirmed_coords=coords,
+        action=action,
+    )
+
+
+async def test_tom_select_read_skips_empty_opener_input(page):
+    """A read of the picked value must not land on Strategy 1a's opener
+    <input> (empty after a pick, so the test reads ''): the action-fit rule
+    refuses it and Strategy 1b's display box, which shows the value, wins."""
+    result = await _country_tom_select(page, "get_text", "India")
+
+    assert result is not None
+    assert result["best_locator"] == 'css=[id="country_id"] + .ts-wrapper .ts-control'
+    assert result["dropdown_framework"] == "tom-select"
+    assert result["select_id"] == "country_id"
+    shown = await page.locator(result["best_locator"]).inner_text()
+    assert shown.strip() == "India"
+
+
+@pytest.mark.parametrize(
+    "action, expected_text",
+    [
+        ("click", "India"),  # an enabled input fits a click
+        # Stated limit: the fit rule needs a needle; with none the read keeps 1a.
+        ("get_text", None),
+        (None, "India"),  # no action = today's path, no fit read
+    ],
+)
+async def test_tom_select_keeps_opener_input_when_it_fits(page, action, expected_text):
+    result = await _country_tom_select(page, action, expected_text)
+
+    assert result is not None
+    assert result["best_locator"] == 'css=[id="country_id-ts-control"]'
+    assert result["select_id"] == "country_id"
+
+
 async def test_tom_select_no_label_for_handler_succeeds(page):
     """Strategy 1a does not depend on <label for=> — the input id alone
     is enough. This fixture has no `for=` attribute on the label."""

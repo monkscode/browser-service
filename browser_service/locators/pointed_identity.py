@@ -160,11 +160,13 @@ el => {
 # then its own hit test at the box centre must land on the element or inside it.
 # shortcut: a visible empty box with pointer-events:none, under a transparent layer, or outside
 # the viewport is refused (fail-safe: NOT FOUND, never a wrong ship); upgrade on a real case.
-# shortcut: an <input> used as a display and a hidden empty target stay refused; upgrade on a
-# real case. shortcut: the 8 px floor is a heuristic for "can show a line of text"; upgrade if a
-# real display smaller than 8 px is refused. shortcut: text or a control only inside the
-# element's OWN shadow root is not seen, so such a custom-element display reads as empty (the
-# verifier is told "(empty)" and its match is still required); upgrade if a real one ships wrong.
+# shortcut: an <input> used as a display stays refused; upgrade on a real case.
+# shortcut: a box hidden by a filter, by an opacity just above 0, or by how the parent page hides
+# its iframe is not seen (the verifier's match is still required); upgrade on a real case.
+# shortcut: the 8 px floor is a heuristic for "can show a line of text"; upgrade if a real display
+# smaller than 8 px is refused. shortcut: text or a control only inside a shadow root (the
+# element's own or a descendant's) is not seen, so such a display reads as empty (the verifier is
+# told "(empty)" and its match is still required); upgrade if a real one ships wrong.
 _EMPTY_DISPLAY_JS = f"""
 el => {{
     {_SHADOW_DOM_HELPER_JS}

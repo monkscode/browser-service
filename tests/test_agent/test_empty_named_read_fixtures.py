@@ -101,7 +101,7 @@ async def test_the_clip_and_the_visibility_rule_each_decide_alone(page, sel, pro
         (".below", "el => el.scrollIntoView()"),
     ],
 )
-async def test_each_hidden_box_is_refused_for_its_own_trick_alone(page, sel, undo):
+async def test_each_refused_box_becomes_a_target_once_its_one_trick_is_undone(page, sel, undo):
     """The layout decides nothing else: undo the one trick and the box is a target."""
     assert await empty_named_target(page, sel) is False
     await page.locator(sel).evaluate(undo)

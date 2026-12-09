@@ -462,10 +462,18 @@ async def _indexed_element_misfit(
     return await check_action_fit(search_root, f"xpath={xpath}", action, expected_text)
 
 
-async def _same_element(search_root, result, candidate, action, iframe_context=None) -> bool:
+async def _same_element(
+    search_root,
+    result,
+    candidate,
+    action,
+    iframe_context=None,
+    kept_signal: Optional[str] = "demotion-kept-candidate",
+) -> bool:
     """A stability demotion may change the locator, never the element: the replacement must resolve to the
     candidate's node (for a click, a node inside it). Unreadable = not the same (the candidate stands).
-    Both locators are read through ``search_root``, so a frame hop is stripped first."""
+    Both locators are read through ``search_root``, so a frame hop is stripped first. A "no" is logged
+    under ``kept_signal``; None = not logged (the caller names its own signal)."""
     if search_root is None:
         return True
     try:
@@ -482,12 +490,68 @@ async def _same_element(search_root, result, candidate, action, iframe_context=N
         why = "the replacement is a different element"
     except Exception as e:
         same, why = False, f"the candidate or replacement could not be read ({type(e).__name__})"
-    if not same:
+    if not same and kept_signal:
         logger.info(
             f"   ↪ DEMOTION KEPT CANDIDATE: '{candidate.get('best_locator')}' stays over "
-            f"'{result.get('best_locator')}' — {why} (signal: demotion-kept-candidate)"
+            f"'{result.get('best_locator')}' — {why} (signal: {kept_signal})"
         )
     return same
+
+
+async def _second_pass_flaw(new, step0, action, search_root, iframe_context) -> str:
+    """Why the second pass's answer cannot replace STEP 0's volatile one; "" = it can."""
+    found = f"'{new.get('best_locator')}'"
+    if new.get("evidence") == "none":
+        return "was refused (no element evidence)"
+    if not new.get("found"):
+        return "found nothing"
+    if new.get("stability") != STABLE:
+        return f"found only a {new.get('stability') or 'unlabelled'} locator {found}"
+    if new.get("semantic_match") is False:
+        return f"found a semantic mismatch {found}"
+    if not await _same_element(search_root, new, step0, action, iframe_context, kept_signal=None):
+        return f"found another element (or an unreadable one) {found}"
+    return ""
+
+
+async def _settle_volatile_step0(
+    step0: Dict[str, Any], search_again, action: str, search_root, iframe_context: Optional[str]
+) -> Dict[str, Any]:
+    """d23: STEP 0 ships a volatile address (``#ui-id-6``) only when no stable element-data candidate
+    validated. ``search_again`` runs the cascade once more without STEP 0 under its own timeout; its
+    answer replaces STEP 0's only when found, STABLE, not a semantic mismatch and the same element.
+    Anything else — a timeout or an error included — keeps STEP 0's answer, so found cannot fall."""
+    if not (
+        step0.get("found") and step0.get("step0_volatile") and step0.get("stability") == VOLATILE
+    ):
+        return step0
+    log = logger.info
+    try:
+        new = await search_again()
+    except asyncio.TimeoutError:
+        reason = "timed out"
+    except Exception as e:  # a cancellation is not an Exception: it still reaches the caller
+        log, reason = logger.warning, f"raised {type(e).__name__}: {e}"
+    else:
+        reason = await _second_pass_flaw(new, step0, action, search_root, iframe_context)
+    if reason:
+        log(
+            f"   ↪ VOLATILE STEP 0 KEPT: '{step0.get('best_locator')}' — the second pass "
+            f"{reason} (signal: volatile-step0-kept)"
+        )
+        return step0
+    # NLRF reads STEP 0's tagName / className (dropdown routing, class checks); a later step
+    # carries only expected_text.
+    info = {**(step0.get("element_info") or {}), **(new.get("element_info") or {})}
+    info.pop("select_id", None)
+    new["element_info"] = info
+    if not new.get("element_type") and step0.get("element_type"):
+        new["element_type"] = step0["element_type"]
+    logger.info(
+        f"   ↪ VOLATILE STEP 0 REPLACED: '{new.get('best_locator')}' (stable, same element) "
+        f"replaces '{step0.get('best_locator')}' (signal: volatile-step0-replaced)"
+    )
+    return new
 
 
 async def _candidate_proven(
@@ -1784,7 +1848,7 @@ async def find_unique_locator_action(
             # emitted on the timeout path too, so every element yields a sample.
             _locator_timer_start = time.monotonic()
 
-            async def _run_cascade(cascade_action: Optional[str]) -> Dict[str, Any]:
+            async def _search(cascade_action: Optional[str], skip_step0: bool) -> Dict[str, Any]:
                 return await asyncio.wait_for(
                     find_unique_locator_at_coordinates(
                         page=page,
@@ -1802,9 +1866,26 @@ async def find_unique_locator_action(
                         vision_framework_hint=vision_framework_hint,  # LLM's framework guess
                         row_anchor_text=row_anchor_text,  # Row-scoped rescue (G1)
                         action=cascade_action,  # E2 fitness rule; None = today's cascade
+                        skip_element_data_step=skip_step0,  # the second pass below
                     ),
                     timeout=custom_action_timeout,
                 )
+
+            async def _run_cascade(cascade_action: Optional[str]) -> Dict[str, Any]:
+                result = await _search(cascade_action, False)
+                # d23: a volatile STEP 0 answer gets one more search without STEP 0, under its own
+                # budget. A read's text search would return the value-holding locator (bs #31), and
+                # with action None a read cannot be recognised, so both keep today's answer.
+                if action and action not in READ_ACTIONS and is_collection is not True:
+                    result = await _settle_volatile_step0(
+                        result,
+                        lambda: _search(cascade_action, True),
+                        action,
+                        search_context,
+                        iframe_context,
+                    )
+                result.pop("step0_volatile", None)
+                return result
 
             try:
                 result = await _run_cascade(action)

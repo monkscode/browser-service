@@ -184,6 +184,8 @@ async def test_a_click_ships_a_stable_locator_that_finds_india_on_a_fresh_page(
     assert "step0_volatile" not in out
     assert REPLACED in caplog.text
     assert KEPT not in caplog.text
+    if candidate:  # d23's path: the candidate was proven, then demoted for its volatile id
+        assert "(signal: candidate-demoted)" in caplog.text
     assert await _fresh_count(browser, out["best_locator"]) == (1, "India")
     assert await _fresh_count(browser, f"#{DRAWN_TWICE_ID}") == (0, None)  # what d23 shipped
 

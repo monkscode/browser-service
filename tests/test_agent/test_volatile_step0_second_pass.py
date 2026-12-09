@@ -2,8 +2,11 @@
 
 STEP 0 shipped ``id=ui-id-6`` (a session counter, volatile) for the suggestion "India" only because
 no stable element-data candidate validated. ``_run_cascade`` then runs the cascade once more with
-``skip_element_data_step=True`` under its own timeout; the second answer ships only when it is found,
-STABLE, not a semantic mismatch and the same element. Anything else keeps STEP 0's answer.
+``skip_element_data_step=True`` under its own timeout, only when the outer step's action is set and is
+not a read, the request is not an explicit collection, and STEP 0's answer is found, marked
+``step0_volatile``, still labelled volatile and not row-anchored. The second answer ships only when it
+is STABLE, ``semantic_match is not False``, not a collection and the same element. Anything else keeps
+STEP 0's answer.
 
 The chooser (``_settle_volatile_step0``) is driven directly; the wiring tests drive
 find_unique_locator_action with the cascade mocked (same conventions as test_action_fit_actions.py).

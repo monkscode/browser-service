@@ -8,8 +8,8 @@ STEP 0 (element-data candidates):
   and never even tested the name (verified 2026-07-06 on this exact
   fixture shape).
 - A volatile-only element is still returned — marked
-  ``stability:"volatile"``, never rejected (locked decision #3), so
-  found=false cannot rise.
+  ``stability:"volatile"`` and ``step0_volatile``, never rejected (locked
+  decision #3), so found=false cannot rise.
 - Stable ids and bare all-digit ids (bench q01's ``id=880667900``) keep
   winning byte-identically — the narrowed digit rule regression guard.
 
@@ -92,6 +92,7 @@ async def test_volatile_id_demoted_stable_name_wins(page):
     assert result["best_locator"] == '[name="username"]'
     assert result["stability"] == "stable"
     assert result["all_locators"][0]["stability"] == "stable"
+    assert "step0_volatile" not in result
 
 
 async def test_volatile_only_element_returned_marked(page):
@@ -113,6 +114,8 @@ async def test_volatile_only_element_returned_marked(page):
     assert result["best_locator"] == "#ext-gen2001"
     assert result["stability"] == "volatile"
     assert result["all_locators"][0]["stability"] == "volatile"
+    # actions.py reads this mark to run its one second pass (d23 #ui-id-6).
+    assert result["step0_volatile"] is True
 
 
 async def test_stable_id_still_wins(page):

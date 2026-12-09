@@ -3587,6 +3587,8 @@ async def _generate_locators_from_element_data(
                     "best_locator": locator,
                     "element_type": element_type,
                     "stability": candidate_stability,
+                    # actions.py's one second pass (skip_element_data_step) looks for a stable address
+                    **({"step0_volatile": True} if candidate_stability == VOLATILE else {}),
                     **({"visibility_filtered": True} if visibility_filtered else {}),
                     **({"row_anchored": True} if row_anchored else {}),
                     **({"row_anchor_ambiguous": True} if row_anchor_ambiguous_seen else {}),
@@ -4199,6 +4201,7 @@ async def find_unique_locator_at_coordinates(
     vision_framework_hint: Optional[str] = None,  # LLM's framework guess
     row_anchor_text: Optional[str] = None,  # Row-identifying datum from the QA step (G1/Task B)
     action: Optional[str] = None,  # Step action (E2a); None = no fitness rule
+    skip_element_data_step: bool = False,  # actions.py's second pass after a step0_volatile answer
 ) -> dict:
     """
     Find a unique locator for an element using a semantic-first approach.
@@ -4237,6 +4240,8 @@ async def find_unique_locator_at_coordinates(
         search_context: The context to use for locator searches (page or frame_locator).
                        If None, defaults to page. Use frame_locator for iframe elements.
         iframe_context: Optional iframe locator (e.g., 'iframe[id="main"]') for composite locator generation.
+        skip_element_data_step: When True, STEP 0 does not run and the request is never treated as a
+                       collection (STEP 0 already proved ONE unique element); the steps after it run as usual.
 
     Returns:
         Dict with best_locator, all_locators, validation_summary, validation_method, semantic_match
@@ -4371,7 +4376,7 @@ async def find_unique_locator_at_coordinates(
     # ========================================
     # When element_index is provided, we already have element attributes from browser-use DOM.
     # This is the FASTEST approach - no coordinate-based JavaScript needed.
-    if element_data:
+    if element_data and not skip_element_data_step:
         result = await _generate_locators_from_element_data(
             search_context,
             element_data,
@@ -4410,7 +4415,8 @@ async def find_unique_locator_at_coordinates(
     # and return a multi-element locator even if only 1 element is currently visible.
 
     explicit_collection = is_collection is True
-    is_collection_request = _should_treat_as_collection(
+    # Skip mode: STEP 0 already proved ONE unique element, so a collection word must not skip STEP 1.
+    is_collection_request = not skip_element_data_step and _should_treat_as_collection(
         is_collection, element_description, row_anchor_text
     )
 

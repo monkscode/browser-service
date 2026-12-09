@@ -8,8 +8,8 @@ STEP 0 (element-data candidates):
   and never even tested the name (verified 2026-07-06 on this exact
   fixture shape).
 - A volatile-only element is still returned — marked
-  ``stability:"volatile"``, never rejected (locked decision #3), so
-  found=false cannot rise.
+  ``stability:"volatile"`` and ``step0_volatile``, never rejected (locked
+  decision #3), so found=false cannot rise.
 - Stable ids and bare all-digit ids (bench q01's ``id=880667900``) keep
   winning byte-identically — the narrowed digit rule regression guard.
 
@@ -17,6 +17,7 @@ Same conventions as test_text_first_identity.py: real headless Chromium,
 static fixtures in ``locator_fixtures/``, marked integration.
 """
 
+import logging
 from pathlib import Path
 from unittest.mock import patch
 
@@ -92,6 +93,7 @@ async def test_volatile_id_demoted_stable_name_wins(page):
     assert result["best_locator"] == '[name="username"]'
     assert result["stability"] == "stable"
     assert result["all_locators"][0]["stability"] == "stable"
+    assert "step0_volatile" not in result
 
 
 async def test_volatile_only_element_returned_marked(page):
@@ -113,6 +115,8 @@ async def test_volatile_only_element_returned_marked(page):
     assert result["best_locator"] == "#ext-gen2001"
     assert result["stability"] == "volatile"
     assert result["all_locators"][0]["stability"] == "volatile"
+    # actions.py reads this mark to run its one second pass (d23 #ui-id-6).
+    assert result["step0_volatile"] is True
 
 
 async def test_stable_id_still_wins(page):
@@ -281,9 +285,10 @@ async def _locate(page, selector, element_data, **kwargs):
     )
 
 
-async def test_jsf_counter_id_is_shipped_marked_volatile(blank_page, action_fit_on):
-    """The t1 repro: a JSF id (j_idt45) and its twin name are both counters; the id still ships (found=true is
-    never lost) but is labelled volatile."""
+async def test_jsf_counter_id_is_detected_volatile_and_replaced(blank_page, action_fit_on, caplog):
+    """The t1 repro: a JSF id (j_idt45) and its twin name are both counters, so STEP 0 answers ``#j_idt45``
+    labelled volatile; the second pass (d23) then ships ``text="Save"``, stable and the same element."""
+    caplog.set_level(logging.INFO, logger="browser_service.agent.actions")
     await blank_page.set_content(
         '<form><button id="j_idt45" name="j_idt45" type="button">Save</button>'
         '<button id="j_idt46" name="j_idt46" type="button">Delete</button></form>'
@@ -296,8 +301,11 @@ async def test_jsf_counter_id_is_shipped_marked_volatile(blank_page, action_fit_
         expected_text="Save",
         action="click",
     )
-    assert r["best_locator"] == "#j_idt45"
-    assert r["stability"] == "volatile"
+    assert r["best_locator"] == 'text="Save"'
+    assert r["stability"] == "stable"
+    # The pass runs only on a STEP 0 answer marked volatile, so this line proves #j_idt45 was detected volatile.
+    replaced = [m for m in caplog.messages if "volatile-step0-replaced" in m]
+    assert len(replaced) == 1 and "replaces '#j_idt45'" in replaced[0]
 
 
 async def test_hand_written_id_stays_stable(blank_page, action_fit_on):

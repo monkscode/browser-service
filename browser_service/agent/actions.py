@@ -505,6 +505,9 @@ async def _second_pass_flaw(new, step0, action, search_root, iframe_context) -> 
         return "was refused (no element evidence)"
     if not new.get("found"):
         return "found nothing"
+    # STEP 0 proved ONE element; NLRF builds a loop for a collection.
+    if new.get("element_type") == "collection":
+        return f"found a collection {found}"
     if new.get("stability") != STABLE:
         return f"found only a {new.get('stability') or 'unlabelled'} locator {found}"
     if new.get("semantic_match") is False:
@@ -519,25 +522,31 @@ async def _settle_volatile_step0(
 ) -> Dict[str, Any]:
     """d23: STEP 0 ships a volatile address (``#ui-id-6``) only when no stable element-data candidate
     validated. ``search_again`` runs the cascade once more without STEP 0 under its own timeout; its
-    answer replaces STEP 0's only when found, STABLE, not a semantic mismatch and the same element.
-    Anything else — a timeout or an error included — keeps STEP 0's answer, so found cannot fall."""
+    answer replaces STEP 0's only when found, not a collection, STABLE, not a semantic mismatch and the
+    same element. Anything else — a timeout or an error included — keeps STEP 0's answer, so found
+    cannot fall. A row-anchored answer is not searched again: its replacement may not name the row,
+    and the row-datum rule would then prefer a row-skipping candidate (bs #61)."""
     if not (
-        step0.get("found") and step0.get("step0_volatile") and step0.get("stability") == VOLATILE
+        step0.get("found")
+        and step0.get("step0_volatile")
+        and step0.get("stability") == VOLATILE
+        and not step0.get("row_anchored")
     ):
         return step0
-    log = logger.info
+    log, err = logger.info, None
     try:
         new = await search_again()
     except asyncio.TimeoutError:
         reason = "timed out"
     except Exception as e:  # a cancellation is not an Exception: it still reaches the caller
-        log, reason = logger.warning, f"raised {type(e).__name__}: {e}"
+        err, log, reason = e, logger.warning, f"raised {type(e).__name__}: {e}"
     else:
         reason = await _second_pass_flaw(new, step0, action, search_root, iframe_context)
     if reason:
         log(
             f"   ↪ VOLATILE STEP 0 KEPT: '{step0.get('best_locator')}' — the second pass "
-            f"{reason} (signal: volatile-step0-kept)"
+            f"{reason} (signal: volatile-step0-kept)",
+            exc_info=err,  # the exception itself: sys.exc_info() is empty once the except ends
         )
         return step0
     # NLRF reads STEP 0's tagName / className (dropdown routing, class checks); a later step

@@ -110,14 +110,26 @@ class TestChooser:
             pytest.param(
                 {**NEW_STABLE, "best_locator": 'text="India" >> nth=1', "stability": "positional"},
                 _Root(),
-                "positional",
+                "found only a positional locator",
                 id="positional",
             ),
             pytest.param(
                 {**NEW_STABLE, "best_locator": "id=ui-id-7", "stability": "volatile"},
                 _Root(),
-                "volatile",
+                "found only a volatile locator",  # bare "volatile" is in the signal name itself
                 id="volatile",
+            ),
+            pytest.param(
+                # table detection still runs in skip mode; one data row = one node, so it is "same"
+                {
+                    **NEW_STABLE,
+                    "best_locator": "tbody tr",
+                    "element_type": "collection",
+                    "unique": False,
+                },
+                _Root(same=True),
+                "found a collection",
+                id="one-member-collection",
             ),
             pytest.param(
                 {**NEW_STABLE, "semantic_match": False},
@@ -156,6 +168,7 @@ class TestChooser:
         kept = [r for r in caplog.records if "volatile-step0-kept" in r.getMessage()]
         assert [r.levelname for r in kept] == ["WARNING"]
         assert "RuntimeError" in kept[0].getMessage()
+        assert kept[0].exc_info and kept[0].exc_info[0] is RuntimeError  # the traceback is kept
 
     async def test_a_cancellation_is_not_swallowed(self):
         with pytest.raises(asyncio.CancelledError):
@@ -167,12 +180,15 @@ class TestChooser:
             pytest.param({k: v for k, v in STEP0.items() if k != "step0_volatile"}, id="no-flag"),
             pytest.param({**STEP0, "stability": "stable"}, id="final-label-not-volatile"),
             pytest.param({**STEP0, "found": False}, id="not-found"),
+            # its locator names the row; a stable replacement may not, and the row-datum rule
+            # would then hand the win to a row-skipping candidate
+            pytest.param({**STEP0, "row_anchored": True}, id="row-anchored"),
         ],
     )
     async def test_not_run_without_a_found_still_volatile_step0_answer(self, step0):
         out, again = await _settle(dict(NEW_STABLE), step0=step0)
         again.assert_not_awaited()
-        assert out["best_locator"] == "id=ui-id-6"
+        assert out == step0
 
 
 async def test_same_element_can_silence_its_kept_signal(caplog):
@@ -287,6 +303,19 @@ class TestWiring:
         out = await _call(cascade, action=action, is_collection=is_collection)
         assert cascade.await_count == 1
         assert out["best_locator"] == "id=ui-id-6"
+        assert "step0_volatile" not in out
+
+    async def test_a_row_anchored_step0_answer_ships_unchanged_without_the_flag(self):
+        anchored = {
+            **STEP0,
+            "best_locator": 'tr:has-text("John") >> .css-1x2y3z',
+            "row_anchored": True,
+        }
+        cascade = AsyncMock(side_effect=[dict(anchored), dict(NEW_STABLE)])
+        out = await _call(cascade)
+        assert cascade.await_count == 1
+        assert out["best_locator"] == anchored["best_locator"]
+        assert out["row_anchored"] is True
         assert "step0_volatile" not in out
 
     async def test_a_slow_second_pass_times_out_on_its_own_and_keeps_step0(self, monkeypatch):

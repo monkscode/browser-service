@@ -92,6 +92,38 @@ class TestChooser:
             "expected_text": "India",
         }
 
+    async def test_an_empty_replacement_value_never_erases_a_step0_value(self):
+        """CodeRabbit on PR #111: the coordinate step (STEP 3) builds ariaInvalid / parentClassName with
+        ``.get(..., "")``; NLRF asserts the invalid state from ariaInvalid, so "" must not erase "true"."""
+        step0 = {
+            **STEP0,
+            "element_info": {
+                "tagName": "INPUT",
+                "ariaInvalid": "true",
+                "parentClassName": "form-group has-error",
+                "className": "old",
+                "select_id": "ui-id-1",
+            },
+        }
+        coordinate_shaped = {
+            **NEW_STABLE,
+            "element_info": {
+                "tagName": "INPUT",
+                "ariaInvalid": "",
+                "parentClassName": None,
+                "className": "new",  # a non-empty replacement value still wins
+                "placeholder": "",  # a key STEP 0 lacks is kept as the replacement gives it
+            },
+        }
+        out, _ = await _settle(coordinate_shaped, step0=step0)
+        assert out["element_info"] == {
+            "tagName": "INPUT",
+            "ariaInvalid": "true",
+            "parentClassName": "form-group has-error",
+            "className": "new",
+            "placeholder": "",
+        }
+
     async def test_a_replace_keeps_step0_element_type_when_the_new_one_is_empty(self):
         out, _ = await _settle(dict(NEW_STABLE))
         assert out["element_type"] == "listitem"

@@ -550,8 +550,17 @@ async def _settle_volatile_step0(
         )
         return step0
     # NLRF reads STEP 0's tagName / className (dropdown routing, class checks); a later step
-    # carries only expected_text.
-    info = {**(step0.get("element_info") or {}), **(new.get("element_info") or {})}
+    # carries only expected_text. An empty new value ("" / None, e.g. STEP 3's ariaInvalid) never
+    # erases STEP 0's value for the same element.
+    old_info = step0.get("element_info") or {}
+    info = {
+        **old_info,
+        **{
+            k: v
+            for k, v in (new.get("element_info") or {}).items()
+            if v not in ("", None) or not old_info.get(k)
+        },
+    }
     info.pop("select_id", None)
     new["element_info"] = info
     if not new.get("element_type") and step0.get("element_type"):

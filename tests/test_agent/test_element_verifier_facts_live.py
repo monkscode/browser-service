@@ -5,7 +5,7 @@ pytest tests/test_agent/test_element_verifier_facts_live.py -m integration
 
 import pytest
 
-from browser_service.agent.element_verifier import read_element_facts
+from browser_service.agent.element_verifier import read_element_facts, words_agree
 
 TABLE = """
 <main aria-label="Accounts">
@@ -133,6 +133,42 @@ class TestElementFactsOnARealDom:
         assert facts["text"] == "Note: end"
         own = await read_element_facts(page.locator("#own"))
         assert "text" not in own and "secret" not in str(own)
+
+    async def test_submit_input_reads_its_caption_as_text(self, page):
+        # 2026-12-09: a button-type input's caption is its value, not a text node
+        await page.set_content('<form><input type="submit" id="login-button" value="Login"></form>')
+        facts = await read_element_facts(page.locator("#login-button"))
+        assert facts["text"] == "Login"
+        assert words_agree("Login", facts)
+
+    async def test_button_reset_and_upper_case_submit_inputs_read_their_caption(self, page):
+        await page.set_content(
+            '<input id="g" type="button" value="  Go   now ">'
+            '<input id="r" type="reset" value="Clear"><input id="u" TYPE="SUBMIT" value="Send">'
+        )
+        assert (await read_element_facts(page.locator("#g")))["text"] == "Go now"
+        assert (await read_element_facts(page.locator("#r")))["text"] == "Clear"
+        assert (await read_element_facts(page.locator("#u")))["text"] == "Send"
+
+    async def test_no_other_input_value_and_no_secret_caption_is_read(self, page):
+        await page.set_content(
+            '<input id="t" type="text" value="typed"><input id="s1" type="text">'
+            '<input id="s2" type="text"><input id="pw" type="password" value="hunter2">'
+            '<input id="m" type="submit" value="topsecret" nlrf-secret>'
+            '<div nlrf-secret><input id="in" type="submit" value="topsecret"></div>'
+        )
+        await page.evaluate("document.getElementById('s1').value = 'typed'")
+        await page.evaluate("document.getElementById('s2').setAttribute('value', 'typed')")
+        for sel in ("#t", "#s1", "#s2", "#pw", "#m", "#in"):
+            facts = await read_element_facts(page.locator(sel))
+            assert "text" not in facts, sel
+            assert not any(w in str(facts) for w in ("typed", "hunter2", "topsecret")), sel
+
+    async def test_submit_input_without_value_attribute_has_no_text(self, page):
+        # Chromium draws its default "Submit" caption, but el.value is "" with no value attribute
+        await page.set_content('<input id="n" type="submit">')
+        assert await page.evaluate("document.getElementById('n').value") == ""
+        assert "text" not in await read_element_facts(page.locator("#n"))
 
     async def test_shadow_root_reads_empty_landmark(self, page):
         await page.set_content(SHADOW)

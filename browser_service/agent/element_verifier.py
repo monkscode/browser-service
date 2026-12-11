@@ -1,9 +1,9 @@
 """
 Element verifier (bs #62 step 3): asks a model whether the element the agent picked is the element a step means.
 
-``read_element_facts`` reads a few plain facts off the picked element in ONE ``evaluate`` call (tag, short text,
-role, labels, landmark, the row's text, the table column, and for a wordless element its picture as text: svg
-viewBox / path start, or img alt / file name); with ``own`` a second call adds the element's own class and whether its
+``read_element_facts`` reads a few plain facts off the picked element in ONE ``evaluate`` call (tag, short text
+(for a submit / button / reset input: its caption, the value), role, labels, landmark, the row's text, the table
+column, and for a wordless element its picture as text: svg viewBox / path start, or img alt / file name); with ``own`` a second call adds the element's own class and whether its
 own text is empty. ``verify_pick`` sends those facts, the user's request,
 the step and its action to the model and returns a verdict. The element's typed value is never read or sent; text
 inside an ``[nlrf-secret]`` element or an ``<input type=password>`` is dropped from every text field. Fail-open:
@@ -30,8 +30,9 @@ from browser_service.locators.hidden_value import HIDES_VALUE_JS, SECRET_MARK
 
 logger = logging.getLogger(__name__)
 
-# Facts the verifier sees, one function of the element. Text fields go through safe_text(): a clone of the node
-# minus secret-marked and password descendants (an element that itself hides its value has no text). Omits empty keys.
+# Facts the verifier sees, one function of the element. Text fields go through safe_text() (a button-type input's caption
+# excepted): a clone of the node minus secret-marked and password descendants (an element that itself hides its value has
+# no text). Omits empty keys.
 # shortcut: closest() stops at a shadow root, so landmark reads empty inside one; column header ignores colspan.
 ELEMENT_FACTS_JS = (
     """(el) => {
@@ -52,6 +53,9 @@ ELEMENT_FACTS_JS = (
     return squash(parts.join(' ')).slice(0, max);
   };
   const attr = (n) => el.getAttribute(n) || '';
+  // A button-type input's caption is its value; no other input's value is read (it holds typed text).
+  // shortcut: an <input type=image>'s alt is not read as text; upgrade if an image submit button is refused.
+  const caption = el.tagName === 'INPUT' && ['submit', 'button', 'reset'].includes(el.type) && !hides(el);
   const labelNode = (el.labels && el.labels[0]) || el.closest('label')
     || (attr('aria-labelledby') ? document.getElementById(attr('aria-labelledby').split(/\\s+/)[0]) : null);
   const NAMES = {banner: 'header', navigation: 'nav', complementary: 'aside', contentinfo: 'footer'};
@@ -96,7 +100,7 @@ ELEMENT_FACTS_JS = (
   const facts = {
     tag: el.tagName.toLowerCase(),
     id: attr('id').trim(),
-    text: safeText(el, 80),
+    text: caption ? squash(el.value).slice(0, 80) : safeText(el, 80),
     role: attr('role'),
     aria_label: attr('aria-label').trim(),
     title: attr('title').trim(),

@@ -154,12 +154,14 @@ class TestElementFactsOnARealDom:
         await page.set_content(
             '<input id="t" type="text" value="typed"><input id="s1" type="text">'
             '<input id="s2" type="text"><input id="pw" type="password" value="hunter2">'
+            '<input id="nt" value="typed"><input id="bt" type="submit " value="typed">'
             '<input id="m" type="submit" value="topsecret" nlrf-secret>'
             '<div nlrf-secret><input id="in" type="submit" value="topsecret"></div>'
         )
         await page.evaluate("document.getElementById('s1').value = 'typed'")
         await page.evaluate("document.getElementById('s2').setAttribute('value', 'typed')")
-        for sel in ("#t", "#s1", "#s2", "#pw", "#m", "#in"):
+        # #nt has no type and #bt an unknown one ("submit " with a space): el.type reads "text" for both.
+        for sel in ("#t", "#s1", "#s2", "#pw", "#nt", "#bt", "#m", "#in"):
             facts = await read_element_facts(page.locator(sel))
             assert "text" not in facts, sel
             assert not any(w in str(facts) for w in ("typed", "hunter2", "topsecret")), sel

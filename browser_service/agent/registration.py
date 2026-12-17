@@ -1871,6 +1871,10 @@ def register_custom_actions(
             The browser_session parameter is provided by browser-use and contains
             the active browser context with the page that's currently open.
             """
+            # bs #114: a refusal without an error sets this so browser-use's multi_act skips the actions
+            # queued after this call (an error would too, but counts a failure); read after each call.
+            _own_action = tools.registry.registry.actions["find_unique_locator"]
+            _own_action.terminates_sequence = False
             try:
                 logger.info("🎯 Custom action 'find_unique_locator' called by agent")
                 logger.info(f"   Element: {params.element_id} - {params.element_description}")
@@ -2648,13 +2652,14 @@ def register_custom_actions(
                                     f"is attached to your next message (when available)."
                                 )
                                 if _v_uncounted and _v_spec.get("action") in _PERFORMED_ACTIONS:
-                                    # no error below, so browser-use runs the actions queued after this call
+                                    # no error below, so nothing else tells the agent the pick is not to be used
                                     retry_msg += " Do not perform this step's action on it."
                                 logger.info(
                                     f"🔄 ELEMENT VERIFIER RETRY for {params.element_id}: {_v_why} "
                                     f"(signal: element-verifier-retry)"
                                 )
                                 _keep_vision_on(agent)
+                                _own_action.terminates_sequence = _v_uncounted
                                 return ActionResult(
                                     extracted_content=retry_msg,
                                     # An error counts toward max_failures (5 in a row end the run); an
@@ -2676,6 +2681,7 @@ def register_custom_actions(
                             )
                             # No error: browser-use counts an error result as an agent
                             # failure, and 5 in a row end the run (max_failures).
+                            _own_action.terminates_sequence = True
                             return ActionResult(
                                 extracted_content=final_msg,
                                 is_done=False,

@@ -14,9 +14,12 @@ is pinned in tests/test_locators/test_pointed_identity_fixtures.py.
 """
 
 import logging
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from browser_use.agent.service import Agent
+from browser_use.agent.views import ActionResult
 
 from browser_service.agent import element_verifier
 from browser_service.config import config
@@ -34,6 +37,7 @@ from tests.test_agent.test_element_verifier_wiring import (
     _shipped,
 )
 from tests.test_agent.test_no_evidence_gate import _call, cascade, page
+from tests.test_agent.test_vision_escalation import FakeAgent
 
 COUNT = "browser_service.agent.registration.count_inner_controls"
 SILENT = ("skipped", "timeout")
@@ -323,6 +327,104 @@ async def test_a_mismatch_on_one_element_leaves_another_elements_pick_alone(capl
     _shipped(second)
     assert "(signal: element-verifier-silent-words-agree)" in caplog.text
     assert AFTER_MISMATCH not in caplog.text
+
+
+# A refusal without an error must still stop the actions the agent queued after this call (CodeRabbit,
+# PR #115): browser-use's multi_act stops a queue after an action whose terminates_sequence is True, and
+# counts no failure for it (an error does both).
+
+
+def _stops_queue(agent):
+    return agent.tools.registry.registry.actions["find_unique_locator"].terminates_sequence
+
+
+async def test_an_uncounted_refusal_stops_the_queued_actions():
+    agent = FakeAgent()
+    with patch(COUNT, new=AsyncMock(return_value=0)):
+        await _run(
+            ["elem_1", "elem_1"], [("mismatch", REASON), SILENT, SILENT], agent=agent, extra=WORDS
+        )
+    assert _stops_queue(agent) is True
+
+
+async def test_a_shipped_pick_after_a_refusal_lets_the_queued_actions_run():
+    agent = FakeAgent()
+    other_click = {**CLICK, "id": "elem_2", "description": "the Sign In link in the footer"}
+    with patch(COUNT, new=AsyncMock(return_value=0)):
+        (*_, shipped), _ = await _run(
+            ["elem_1", "elem_1", "elem_2"],
+            [("mismatch", REASON), SILENT, SILENT, "match"],
+            agent=agent,
+            extra=WORDS,
+            elements=(CLICK, other_click),
+        )
+    _shipped(shipped)
+    assert _stops_queue(agent) is False
+
+
+async def test_a_not_found_result_stops_the_queued_actions():
+    agent = FakeAgent()
+    (_, second), _ = await _run(
+        ["elem_1", "elem_1"], [("mismatch", REASON), ("mismatch", REASON)], agent=agent
+    )
+    assert "NOT FOUND" in second.extracted_content and second.error is None
+    assert _stops_queue(agent) is True
+
+
+async def _multi_act(agent, first):
+    """browser-use's own Agent.multi_act on the queue [find_unique_locator, click], the agent faked.
+
+    find_unique_locator replays ``first``, the result the real handler returned; the flag it set stays on
+    the registry, which multi_act reads after the action. Returns the names of the actions that ran."""
+    ran = []
+
+    async def act(action, **_):
+        name = next(iter(action.model_dump()))
+        ran.append(name)
+        return first if name == "find_unique_locator" else ActionResult()
+
+    url = AsyncMock(return_value="https://example.com/products")
+    fake = SimpleNamespace(
+        browser_session=SimpleNamespace(
+            _cached_browser_state_summary=None, get_current_page_url=url, agent_focus_target_id="t"
+        ),
+        browser_profile=SimpleNamespace(wait_between_actions=0),
+        tools=SimpleNamespace(act=act, registry=agent.tools.registry),
+        _check_stop_or_pause=AsyncMock(),
+        _log_action=AsyncMock(),
+        _demo_mode_log=AsyncMock(),
+        file_system=None,
+        settings=SimpleNamespace(page_extraction_llm=None),
+        sensitive_data=None,
+        available_file_paths=None,
+        extraction_schema=None,
+        state=SimpleNamespace(n_steps=1),
+        logger=logging.getLogger("multi_act"),
+    )
+    queue = [
+        SimpleNamespace(model_dump=lambda n=n, **_: {n: {}})
+        for n in ("find_unique_locator", "click")
+    ]
+    await Agent.multi_act(fake, queue)
+    return ran
+
+
+@pytest.mark.parametrize(
+    ("verdicts", "ran"),
+    [
+        ([("mismatch", REASON), SILENT, SILENT], ["find_unique_locator"]),
+        ([SILENT, SILENT], ["find_unique_locator", "click"]),
+    ],
+    ids=["refused-stops-the-click", "shipped-runs-the-click"],
+)
+async def test_browser_use_runs_the_queued_click_only_after_a_shipped_pick(verdicts, ran):
+    agent = FakeAgent()
+    with patch(COUNT, new=AsyncMock(return_value=0)):
+        results, _ = await _run(
+            ["elem_1"] * (len(verdicts) - 1), verdicts, agent=agent, extra=WORDS
+        )
+    assert results[-1].error is None
+    assert await _multi_act(agent, results[-1]) == ran
 
 
 # ---- ruling 7: a count that cannot be read is not 0 -------------------------------------------

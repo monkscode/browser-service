@@ -211,6 +211,45 @@ async def test_silent_twice_label_wrapping_its_checkbox_ships(caplog):
 
 AFTER_MISMATCH = "(signal: element-verifier-silent-after-mismatch-refused)"
 OTHER = {**FOUND, "best_locator": "css=#other"}
+NOT_ON_IT = "Do not perform this step's action on it."
+
+
+def _retried_without_error(result):
+    """An uncounted refusal: the retry text and the screenshot, but no error."""
+    assert result.error is None
+    assert RETRY in result.extracted_content
+    assert result.metadata["found"] is False
+    assert result.metadata["best_locator"] is None
+    assert result.metadata["include_screenshot"] is True
+
+
+async def _mismatch_then_silent_twice():
+    with patch(COUNT, new=AsyncMock(return_value=0)):
+        (first, second), _ = await _run(
+            ["elem_1", "elem_1"], [("mismatch", REASON), SILENT, SILENT], extra=WORDS
+        )
+    return first, second
+
+
+async def test_an_uncounted_refusal_returns_no_error():
+    """browser-use counts an error result as an agent failure and 5 in a row end the run
+    (max_failures); an uncounted refusal can repeat without bound, so it carries no error."""
+    _, second = await _mismatch_then_silent_twice()
+    _retried_without_error(second)
+
+
+async def test_a_counted_first_refusal_keeps_its_error():
+    (first,), _ = await _run(["elem_1"], [("mismatch", REASON)])
+    _refused(first)
+    assert first.error == first.extracted_content
+    assert NOT_ON_IT not in first.extracted_content
+
+
+async def test_an_uncounted_refusal_of_a_performed_step_says_not_to_perform_it():
+    """Without an error browser-use runs the actions the agent queued after this call."""
+    first, second = await _mismatch_then_silent_twice()
+    assert second.extracted_content.endswith(NOT_ON_IT)
+    assert NOT_ON_IT not in first.extracted_content
 
 
 async def test_silent_twice_on_a_locator_judged_mismatch_is_refused(caplog):
@@ -220,7 +259,7 @@ async def test_silent_twice_on_a_locator_judged_mismatch_is_refused(caplog):
             count, [("mismatch", REASON), SILENT, SILENT], calls=("elem_1", "elem_1"), extra=WORDS
         )
     _refused(first)
-    _refused(second)
+    _retried_without_error(second)
     assert "NOT FOUND" not in second.extracted_content
     count.assert_not_awaited()  # refused before the words check
     m.interaction.assert_not_awaited()
@@ -241,8 +280,10 @@ async def test_the_refusal_after_a_mismatch_is_not_counted(caplog):
             extra=WORDS,
             engines=[FOUND, FOUND, FOUND, OTHER],
         )
+    _refused(results[0])
+    for refused in results[1:3]:
+        _retried_without_error(refused)
     for refused in results[:3]:
-        _refused(refused)
         assert "NOT FOUND" not in refused.extracted_content
     assert caplog.text.count(AFTER_MISMATCH) == 2
     assert "NOT FOUND" in results[3].extracted_content and results[3].error is None

@@ -2647,6 +2647,9 @@ def register_custom_actions(
                                     f"coordinates of its centre. A screenshot of the current page "
                                     f"is attached to your next message (when available)."
                                 )
+                                if _v_uncounted and _v_spec.get("action") in _PERFORMED_ACTIONS:
+                                    # no error below, so browser-use runs the actions queued after this call
+                                    retry_msg += " Do not perform this step's action on it."
                                 logger.info(
                                     f"🔄 ELEMENT VERIFIER RETRY for {params.element_id}: {_v_why} "
                                     f"(signal: element-verifier-retry)"
@@ -2654,7 +2657,9 @@ def register_custom_actions(
                                 _keep_vision_on(agent)
                                 return ActionResult(
                                     extracted_content=retry_msg,
-                                    error=retry_msg,
+                                    # An error counts toward max_failures (5 in a row end the run); an
+                                    # uncounted refusal can repeat without bound, so it carries none.
+                                    error=None if _v_uncounted else retry_msg,
                                     is_done=False,
                                     metadata={**_v_meta, "include_screenshot": True},
                                 )

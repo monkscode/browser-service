@@ -1871,10 +1871,11 @@ def register_custom_actions(
             The browser_session parameter is provided by browser-use and contains
             the active browser context with the page that's currently open.
             """
-            # bs #114: a refusal without an error sets this so browser-use's multi_act skips the actions
-            # queued after this call (an error would too, but counts a failure); read after each call.
+            # bs #114: browser-use's multi_act skips the actions queued after this call while this is True
+            # (read after the call); stopped by default, so a result with no error (a refusal, NOT FOUND, a
+            # kept earlier locator) stops them without counting a failure. Only a shipped pick lets them run.
             _own_action = tools.registry.registry.actions["find_unique_locator"]
-            _own_action.terminates_sequence = False
+            _own_action.terminates_sequence = True
             try:
                 logger.info("🎯 Custom action 'find_unique_locator' called by agent")
                 logger.info(f"   Element: {params.element_id} - {params.element_description}")
@@ -2409,7 +2410,8 @@ def register_custom_actions(
                     # A model judges whether the pick is the element NLRF's step means. A "mismatch"
                     # on a new element is asked again once, then NOT FOUND; on a re-query of an
                     # accepted element the accepted locator stands (D3's shape). Fail-open: any error
-                    # in this block logs a warning and the pick ships exactly as today. A silent first
+                    # in this block logs a warning and the pick ships, except a locator this element's
+                    # verifier called a mismatch: it ships again only on an answer (bs #114). A silent first
                     # answer on a picture-only pick is asked once more, and silent twice it is refused
                     # (bs #97). A performed step (D6) and a point-only pick get the same re-ask; silent
                     # twice, a performed step ships only when the agent's own words agree and it holds
@@ -2433,11 +2435,21 @@ def register_custom_actions(
                     if verifier_llm is not None or _v_point_only:
                         _v_refused, _v_why, _v_cause, _v_verdict = False, "", "", ""
                         _v_uncounted = False
+                        _v_loc = best_locator
+                        _v_accepted = _prev_locator is not None and best_locator == _prev_locator
+                        _v_mismatched = _verifier_mismatches.get(params.element_id, ())
                         try:
                             _v_type = result.get("element_type")
-                            _v_accepted = (
-                                _prev_locator is not None and best_locator == _prev_locator
-                            )
+                            # a hidden input's proxy is judged by the input: every path below compares
+                            # this string, the one a "mismatch" was stored under
+                            _v_info = result.get("element_info") or {}
+                            _v_input = _v_info.get("input_locator")
+                            if (
+                                _v_info.get("hidden_input")
+                                and isinstance(_v_input, str)
+                                and _v_input
+                            ):
+                                _v_loc = _v_input
                             if verifier_llm is None:
                                 _v_skip = "the verifier is off"
                             elif _v_type in ("collection", "file-upload"):
@@ -2458,15 +2470,6 @@ def register_custom_actions(
                                 # that locator was already accepted: it ships as today
                                 _v_refused, _v_cause = _v_point_only and not _v_accepted, _v_skip
                             else:
-                                _v_info = result.get("element_info") or {}
-                                _v_input = _v_info.get("input_locator")
-                                _v_loc = (
-                                    _v_input
-                                    if _v_info.get("hidden_input")
-                                    and isinstance(_v_input, str)
-                                    and _v_input
-                                    else best_locator
-                                )
                                 _v_target = _step_locator(active_page, _v_loc, iframe_context)[1]
                                 _v_facts = await element_verifier.read_element_facts(
                                     _v_target, own=_v_empty_named
@@ -2491,12 +2494,18 @@ def register_custom_actions(
                                         f"(signal: element-verifier-{_v.verdict})"
                                     )
                                     # A silent verifier is asked once more on a pick whose facts were
-                                    # read (without facts verify_pick makes no model call).
+                                    # read (without facts verify_pick makes no model call); on a
+                                    # judged locator too, so a read is not refused on one silence.
                                     if not (
                                         _v_facts
                                         and _v.verdict == "skipped"
                                         and _v_try == 1
-                                        and (_v_graphic or _v_point_only or _v_in_scope)
+                                        and (
+                                            _v_graphic
+                                            or _v_point_only
+                                            or _v_in_scope
+                                            or _v_loc in _v_mismatched
+                                        )
                                     ):
                                         break
                                     if _v_graphic:
@@ -2535,22 +2544,13 @@ def register_custom_actions(
                                         f"(signal: element-verifier-{_v_signal}-graphic-refused)"
                                     )
                                     _v_refused = True
+                                # a locator judged a mismatch: the rule after the except decides
                                 elif (
                                     _v.verdict == "skipped"
                                     and _v_facts
                                     and _v_in_scope
-                                    and _v_loc in _verifier_mismatches.get(params.element_id, ())
+                                    and _v_loc not in _v_mismatched
                                 ):
-                                    # bs #114: silence is no answer, so it never overrules this element's own
-                                    # "mismatch" on the same locator; not counted (owner): the agent keeps looking.
-                                    _v_refused, _v_uncounted = True, True
-                                    _v_why = "the verifier judged this same pick a different element earlier"
-                                    logger.info(
-                                        f"   ⛔ Element verifier gave no answer twice on {params.element_id}, "
-                                        f"but it judged '{_v_loc}' a different element earlier — refused "
-                                        f"(signal: element-verifier-silent-after-mismatch-refused)"
-                                    )
-                                elif _v.verdict == "skipped" and _v_facts and _v_in_scope:
                                     # D6, a performed step silent twice: the agent's own words decide, only for
                                     # an element that holds no other control (a container's text holds every word).
                                     _v_detail = ""
@@ -2591,8 +2591,27 @@ def register_custom_actions(
                                 _v_refused = False
                                 logger.warning(
                                     f"   Element verifier step skipped for {params.element_id} "
-                                    f"({type(_v_err).__name__}) — the pick ships as today"
+                                    f"({type(_v_err).__name__}) — no verdict"
                                 )
+                        # bs #114: a locator this element's verifier called a mismatch ships again only on an
+                        # answer ("match", or "unsure": the facts cannot tell). Silence, no facts, an error or
+                        # the verifier not asked never overrule it. Not counted (owner): the agent keeps
+                        # looking. An accepted locator queried again (its click failed, say) still ships.
+                        if (
+                            not _v_refused
+                            and not _v_accepted
+                            and _v_verdict not in ("match", "unsure")
+                            and _v_loc in _v_mismatched
+                        ):
+                            _v_refused, _v_uncounted = True, True
+                            _v_why = (
+                                "the verifier judged this same pick a different element earlier"
+                            )
+                            logger.info(
+                                f"   ⛔ Element verifier gave no answer on {params.element_id}, but it "
+                                f"judged '{_v_loc}' a different element earlier — refused "
+                                f"(signal: element-verifier-silent-after-mismatch-refused)"
+                            )
                         if _v_refused and _v_point_only:
                             logger.info(
                                 f"   ⛔ Element verifier did not confirm the point-only pick of "
@@ -2659,7 +2678,6 @@ def register_custom_actions(
                                     f"(signal: element-verifier-retry)"
                                 )
                                 _keep_vision_on(agent)
-                                _own_action.terminates_sequence = _v_uncounted
                                 return ActionResult(
                                     extracted_content=retry_msg,
                                     # An error counts toward max_failures (5 in a row end the run); an
@@ -2681,7 +2699,6 @@ def register_custom_actions(
                             )
                             # No error: browser-use counts an error result as an agent
                             # failure, and 5 in a row end the run (max_failures).
-                            _own_action.terminates_sequence = True
                             return ActionResult(
                                 extracted_content=final_msg,
                                 is_done=False,
@@ -3009,6 +3026,8 @@ def register_custom_actions(
                         logger.info(f"{'=' * 80}")
                         logger.info("")
 
+                    # a shipped pick: the actions queued after this call run as before
+                    _own_action.terminates_sequence = False
                     action_result = ActionResult(
                         extracted_content=success_msg,
                         long_term_memory=long_term,

@@ -207,6 +207,83 @@ async def test_silent_twice_label_wrapping_its_checkbox_ships(caplog):
     assert "(signal: element-verifier-silent-words-agree)" in caplog.text
 
 
+# ---- bs #114: silence never overrules a "mismatch" the verifier gave the same pick -------------
+
+AFTER_MISMATCH = "(signal: element-verifier-silent-after-mismatch-refused)"
+OTHER = {**FOUND, "best_locator": "css=#other"}
+
+
+async def test_silent_twice_on_a_locator_judged_mismatch_is_refused(caplog):
+    count = AsyncMock(return_value=0)
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        (first, second), m = await _silent(
+            count, [("mismatch", REASON), SILENT, SILENT], calls=("elem_1", "elem_1"), extra=WORDS
+        )
+    _refused(first)
+    _refused(second)
+    assert "NOT FOUND" not in second.extracted_content
+    count.assert_not_awaited()  # refused before the words check
+    m.interaction.assert_not_awaited()
+    assert m.verify.await_count == 3
+    line = next(msg for msg in caplog.messages if AFTER_MISMATCH in msg)
+    assert "elem_1" in line and "css=#pick" in line
+    assert "silent-words-agree" not in caplog.text
+
+
+async def test_the_refusal_after_a_mismatch_is_not_counted(caplog):
+    """Owner, 17 Dec: it neither adds to the rejections nor ends the element."""
+    count = AsyncMock(return_value=0)
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        results, m = await _silent(
+            count,
+            [("mismatch", REASON), SILENT, SILENT, SILENT, SILENT, ("mismatch", REASON)],
+            calls=("elem_1",) * 4,
+            extra=WORDS,
+            engines=[FOUND, FOUND, FOUND, OTHER],
+        )
+    for refused in results[:3]:
+        _refused(refused)
+        assert "NOT FOUND" not in refused.extracted_content
+    assert caplog.text.count(AFTER_MISMATCH) == 2
+    assert "NOT FOUND" in results[3].extracted_content and results[3].error is None
+    assert "after 2 rejections (signal: element-verifier-not-found)" in caplog.text
+    m.interaction.assert_not_awaited()
+
+
+async def test_silent_twice_on_a_new_locator_after_a_mismatch_ships(caplog):
+    count = AsyncMock(return_value=0)
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        (first, second), m = await _silent(
+            count,
+            [("mismatch", REASON), SILENT, SILENT],
+            calls=("elem_1", "elem_1"),
+            extra=WORDS,
+            engines=[FOUND, OTHER],
+        )
+    _refused(first)
+    _shipped(second, "css=#other")
+    count.assert_awaited_once_with("locator(css=#other)")
+    assert "(signal: element-verifier-silent-words-agree)" in caplog.text
+    assert AFTER_MISMATCH not in caplog.text
+
+
+async def test_a_mismatch_on_one_element_leaves_another_elements_pick_alone(caplog):
+    other_click = {**CLICK, "id": "elem_2", "description": "the Sign In link in the footer"}
+    count = AsyncMock(return_value=0)
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        (first, second), m = await _silent(
+            count,
+            [("mismatch", REASON), SILENT, SILENT],
+            calls=("elem_1", "elem_2"),
+            extra=WORDS,
+            elements=(CLICK, other_click),
+        )
+    _refused(first)
+    _shipped(second)
+    assert "(signal: element-verifier-silent-words-agree)" in caplog.text
+    assert AFTER_MISMATCH not in caplog.text
+
+
 # ---- ruling 7: a count that cannot be read is not 0 -------------------------------------------
 
 

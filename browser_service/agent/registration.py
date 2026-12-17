@@ -1590,6 +1590,8 @@ def register_custom_actions(
         _no_evidence_attempts: dict = {}
         # bs #62: element_id → picks the verifier judged a different element; the second is NOT FOUND.
         _verifier_rejections: dict = {}
+        # bs #114: element_id → the locators the verifier answered "mismatch" for.
+        _verifier_mismatches: dict = {}
         # D3 (dialog-clobber): element_id → True when the stored result was
         # fully validated (validated=True and semantic_match not False).
         # A re-query may only replace a fully-validated result with another
@@ -2426,6 +2428,7 @@ def register_custom_actions(
                     )
                     if verifier_llm is not None or _v_point_only:
                         _v_refused, _v_why, _v_cause, _v_verdict = False, "", "", ""
+                        _v_uncounted = False
                         try:
                             _v_type = result.get("element_type")
                             _v_accepted = (
@@ -2505,6 +2508,10 @@ def register_custom_actions(
                                             f"(signal: element-verifier-silent-reask)"
                                         )
                                 _v_verdict = _v.verdict
+                                if _v.verdict == "mismatch":
+                                    _verifier_mismatches.setdefault(params.element_id, set()).add(
+                                        _v_loc
+                                    )
                                 # a skip reason (timeout, error name) is no judgement
                                 if _v.verdict == "skipped":
                                     _v_why = ""
@@ -2524,6 +2531,21 @@ def register_custom_actions(
                                         f"(signal: element-verifier-{_v_signal}-graphic-refused)"
                                     )
                                     _v_refused = True
+                                elif (
+                                    _v.verdict == "skipped"
+                                    and _v_facts
+                                    and _v_in_scope
+                                    and _v_loc in _verifier_mismatches.get(params.element_id, ())
+                                ):
+                                    # bs #114: silence is no answer, so it never overrules this element's own
+                                    # "mismatch" on the same locator; not counted (owner): the agent keeps looking.
+                                    _v_refused, _v_uncounted = True, True
+                                    _v_why = "the verifier judged this same pick a different element earlier"
+                                    logger.info(
+                                        f"   ⛔ Element verifier gave no answer twice on {params.element_id}, "
+                                        f"but it judged '{_v_loc}' a different element earlier — refused "
+                                        f"(signal: element-verifier-silent-after-mismatch-refused)"
+                                    )
                                 elif _v.verdict == "skipped" and _v_facts and _v_in_scope:
                                     # D6, a performed step silent twice: the agent's own words decide, only for
                                     # an element that holds no other control (a container's text holds every word).
@@ -2605,8 +2627,10 @@ def register_custom_actions(
                                         _already_performed,
                                     ),
                                 )
-                            _v_n = _verifier_rejections.get(params.element_id, 0) + 1
-                            _verifier_rejections[params.element_id] = _v_n
+                            _v_n = _verifier_rejections.get(params.element_id, 0)
+                            if not _v_uncounted:
+                                _v_n += 1
+                                _verifier_rejections[params.element_id] = _v_n
                             _v_meta = {
                                 **result,
                                 "found": False,
@@ -2614,7 +2638,7 @@ def register_custom_actions(
                                 "error": _v_why,
                             }
                             # No long_term_memory: browser-use 0.13.7 drops extracted_content when it is set.
-                            if _v_n == 1:
+                            if _v_n <= 1:  # an uncounted refusal may leave it at 0
                                 retry_msg = (
                                     f"The element picked for '{params.element_id}' is not the "
                                     f"element the step means: {_v_why}. Re-examine the attached "

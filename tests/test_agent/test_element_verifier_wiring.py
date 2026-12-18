@@ -63,11 +63,16 @@ async def _run(
     verifier_llm=LLM,
     read_facts=None,
     extra=None,
+    last=None,
 ):
     """Register once, then call find_unique_locator once per element id in ``calls``.
 
     ``verdicts`` (a verdict, or (verdict, reason)) feed verify_pick in order; ``engines`` feed the engine
-    (FOUND for every call by default). Returns the ActionResults and the mocks."""
+    (FOUND for every call by default). ``last(agent, params)``, when given, makes the last call itself,
+    inside the patches, and returns its ActionResult. Returns the ActionResults and the mocks.
+
+    After every call the queue flag (browser-use's ``terminates_sequence``) is False exactly when the
+    pick shipped: bs #114, every other result stops the actions queued after the call."""
     agent = agent or FakeAgent()
     engines = engines or [FOUND] * len(calls)
     engine = AsyncMock(
@@ -98,14 +103,18 @@ async def _run(
             )
             is True
         )
-        results = [
-            await agent.tools.registry.execute_action(
-                "find_unique_locator",
-                {**PARAMS, **(extra or {}), "element_id": eid},
-                browser_session=FakeBrowserSession(),
-            )
-            for eid in calls
-        ]
+        results = []
+        for i, eid in enumerate(calls):
+            params = {**PARAMS, **(extra or {}), "element_id": eid}
+            if last is not None and i == len(calls) - 1:
+                result = await last(agent, params)
+            else:
+                result = await agent.tools.registry.execute_action(
+                    "find_unique_locator", params, browser_session=FakeBrowserSession()
+                )
+            stops = agent.tools.registry.registry.actions["find_unique_locator"].terminates_sequence
+            assert stops is ("LOCATOR VALIDATED" not in (result.extracted_content or ""))
+            results.append(result)
     return results, mocks
 
 

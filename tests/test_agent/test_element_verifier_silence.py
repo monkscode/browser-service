@@ -6,7 +6,8 @@ silences a picture-only pick is refused; a performed step ships only when the ag
 occur in its facts AND it holds no other control (``count_inner_controls``). A point-only pick (a
 locate-only step the point alone found: no element data, no words) ships only on a "match";
 anything else, the verifier off included, is refused like a mismatch. Reads, selects, worded
-locate-only steps and the flag off keep 615c9e7's rules (R11).
+locate-only steps and the flag off keep 615c9e7's rules (R11), except bs #114: a locator the
+verifier called a mismatch for that element ships again only on an answer (the end of this file).
 
 Harness: test_element_verifier_wiring.py's ``_run`` (the real registered handler, the engine and
 Playwright faked); ``count_inner_controls`` is patched at registration's seam. The real-DOM count
@@ -14,9 +15,12 @@ is pinned in tests/test_locators/test_pointed_identity_fixtures.py.
 """
 
 import logging
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from browser_use.agent.service import Agent
+from browser_use.agent.views import ActionResult
 
 from browser_service.agent import element_verifier
 from browser_service.config import config
@@ -34,6 +38,7 @@ from tests.test_agent.test_element_verifier_wiring import (
     _shipped,
 )
 from tests.test_agent.test_no_evidence_gate import _call, cascade, page
+from tests.test_agent.test_vision_escalation import FakeAgent, FakeBrowserSession
 
 COUNT = "browser_service.agent.registration.count_inner_controls"
 SILENT = ("skipped", "timeout")
@@ -205,6 +210,242 @@ async def test_silent_twice_label_wrapping_its_checkbox_ships(caplog):
     _shipped(result, "css=label.agree")
     count.assert_awaited_once_with("locator(css=label.agree)")
     assert "(signal: element-verifier-silent-words-agree)" in caplog.text
+
+
+# ---- bs #114: silence never overrules a "mismatch" the verifier gave the same pick -------------
+
+AFTER_MISMATCH = "(signal: element-verifier-silent-after-mismatch-refused)"
+OTHER = {**FOUND, "best_locator": "css=#other"}
+NOT_ON_IT = "Do not perform this step's action on it."
+
+
+def _retried_without_error(result):
+    """An uncounted refusal: the retry text and the screenshot, but no error."""
+    assert result.error is None
+    assert RETRY in result.extracted_content
+    assert result.metadata["found"] is False
+    assert result.metadata["best_locator"] is None
+    assert result.metadata["include_screenshot"] is True
+
+
+async def _mismatch_then_silent_twice():
+    with patch(COUNT, new=AsyncMock(return_value=0)):
+        (first, second), _ = await _run(
+            ["elem_1", "elem_1"], [("mismatch", REASON), SILENT, SILENT], extra=WORDS
+        )
+    return first, second
+
+
+async def test_an_uncounted_refusal_returns_no_error():
+    """browser-use counts an error result as an agent failure and 5 in a row end the run
+    (max_failures); an uncounted refusal can repeat without bound, so it carries no error."""
+    _, second = await _mismatch_then_silent_twice()
+    _retried_without_error(second)
+
+
+async def test_a_counted_first_refusal_keeps_its_error():
+    (first,), _ = await _run(["elem_1"], [("mismatch", REASON)])
+    _refused(first)
+    assert first.error == first.extracted_content
+    assert NOT_ON_IT not in first.extracted_content
+
+
+async def test_an_uncounted_refusal_of_a_performed_step_says_not_to_perform_it():
+    """Without an error browser-use runs the actions the agent queued after this call."""
+    first, second = await _mismatch_then_silent_twice()
+    assert second.extracted_content.endswith(NOT_ON_IT)
+    assert NOT_ON_IT not in first.extracted_content
+
+
+async def test_silent_twice_on_a_locator_judged_mismatch_is_refused(caplog):
+    count = AsyncMock(return_value=0)
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        (first, second), m = await _silent(
+            count, [("mismatch", REASON), SILENT, SILENT], calls=("elem_1", "elem_1"), extra=WORDS
+        )
+    _refused(first)
+    _retried_without_error(second)
+    assert "NOT FOUND" not in second.extracted_content
+    count.assert_not_awaited()  # refused before the words check
+    m.interaction.assert_not_awaited()
+    assert m.verify.await_count == 3
+    line = next(msg for msg in caplog.messages if AFTER_MISMATCH in msg)
+    assert "elem_1" in line and "css=#pick" in line
+    assert "silent-words-agree" not in caplog.text
+
+
+async def test_the_refusal_after_a_mismatch_is_not_counted(caplog):
+    """Owner, 17 Dec: it neither adds to the rejections nor ends the element."""
+    count = AsyncMock(return_value=0)
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        results, m = await _silent(
+            count,
+            [("mismatch", REASON), SILENT, SILENT, SILENT, SILENT, ("mismatch", REASON)],
+            calls=("elem_1",) * 4,
+            extra=WORDS,
+            engines=[FOUND, FOUND, FOUND, OTHER],
+        )
+    _refused(results[0])
+    for refused in results[1:3]:
+        _retried_without_error(refused)
+    for refused in results[:3]:
+        assert "NOT FOUND" not in refused.extracted_content
+    assert caplog.text.count(AFTER_MISMATCH) == 2
+    assert "NOT FOUND" in results[3].extracted_content and results[3].error is None
+    assert "after 2 rejections (signal: element-verifier-not-found)" in caplog.text
+    m.interaction.assert_not_awaited()
+
+
+async def test_silent_twice_on_a_new_locator_after_a_mismatch_ships(caplog):
+    count = AsyncMock(return_value=0)
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        (first, second), m = await _silent(
+            count,
+            [("mismatch", REASON), SILENT, SILENT],
+            calls=("elem_1", "elem_1"),
+            extra=WORDS,
+            engines=[FOUND, OTHER],
+        )
+    _refused(first)
+    _shipped(second, "css=#other")
+    count.assert_awaited_once_with("locator(css=#other)")
+    assert "(signal: element-verifier-silent-words-agree)" in caplog.text
+    assert AFTER_MISMATCH not in caplog.text
+
+
+async def test_a_mismatch_on_one_element_leaves_another_elements_pick_alone(caplog):
+    other_click = {**CLICK, "id": "elem_2", "description": "the Sign In link in the footer"}
+    count = AsyncMock(return_value=0)
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        (first, second), m = await _silent(
+            count,
+            [("mismatch", REASON), SILENT, SILENT],
+            calls=("elem_1", "elem_2"),
+            extra=WORDS,
+            elements=(CLICK, other_click),
+        )
+    _refused(first)
+    _shipped(second)
+    assert "(signal: element-verifier-silent-words-agree)" in caplog.text
+    assert AFTER_MISMATCH not in caplog.text
+
+
+# A refusal without an error must still stop the actions the agent queued after this call (CodeRabbit,
+# PR #115): browser-use's multi_act stops a queue after an action whose terminates_sequence is True, and
+# counts no failure for it (an error does both).
+
+
+def _stops_queue(agent):
+    return agent.tools.registry.registry.actions["find_unique_locator"].terminates_sequence
+
+
+async def test_an_uncounted_refusal_stops_the_queued_actions():
+    agent = FakeAgent()
+    with patch(COUNT, new=AsyncMock(return_value=0)):
+        await _run(
+            ["elem_1", "elem_1"], [("mismatch", REASON), SILENT, SILENT], agent=agent, extra=WORDS
+        )
+    assert _stops_queue(agent) is True
+
+
+async def test_a_shipped_pick_after_a_refusal_lets_the_queued_actions_run():
+    agent = FakeAgent()
+    other_click = {**CLICK, "id": "elem_2", "description": "the Sign In link in the footer"}
+    with patch(COUNT, new=AsyncMock(return_value=0)):
+        (*_, shipped), _ = await _run(
+            ["elem_1", "elem_1", "elem_2"],
+            [("mismatch", REASON), SILENT, SILENT, "match"],
+            agent=agent,
+            extra=WORDS,
+            elements=(CLICK, other_click),
+        )
+    _shipped(shipped)
+    assert _stops_queue(agent) is False
+
+
+async def test_a_not_found_result_stops_the_queued_actions():
+    agent = FakeAgent()
+    (_, second), _ = await _run(
+        ["elem_1", "elem_1"], [("mismatch", REASON), ("mismatch", REASON)], agent=agent
+    )
+    assert "NOT FOUND" in second.extracted_content and second.error is None
+    assert _stops_queue(agent) is True
+
+
+async def test_every_result_but_a_shipped_pick_stops_the_queued_actions():
+    """Stopped by default: a re-query the verifier judged different keeps the earlier locator, no error."""
+    agent = FakeAgent()
+    (first, second), _ = await _run(
+        ["elem_1", "elem_1"], ["match", ("mismatch", REASON)], agent=agent, engines=[FOUND, OTHER]
+    )
+    _shipped(first)
+    assert second.error is None and "Locator: css=#pick" in second.extracted_content
+    assert _stops_queue(agent) is True
+
+
+def _in_multi_act(ran):
+    """A ``_run`` hook: its last call runs inside browser-use's own Agent.multi_act, queued before a
+    probe action on the same Tools, so the real handler runs through the real Tools.act. ``ran``
+    records the probe. Returns find_unique_locator's ActionResult."""
+
+    async def last(agent, params):
+        @agent.tools.registry.action("Record that it ran.")
+        async def probe():
+            ran.append("probe")
+            return ActionResult()
+
+        session = FakeBrowserSession()
+        session._cached_browser_state_summary = None
+        stub = SimpleNamespace(
+            browser_session=session,
+            browser_profile=SimpleNamespace(wait_between_actions=0),
+            tools=agent.tools,
+            _check_stop_or_pause=AsyncMock(),
+            _log_action=AsyncMock(),
+            _demo_mode_log=AsyncMock(),
+            file_system=None,
+            settings=SimpleNamespace(page_extraction_llm=None),
+            sensitive_data=None,
+            available_file_paths=None,
+            extraction_schema=None,
+            state=SimpleNamespace(n_steps=1),
+            logger=logging.getLogger("multi_act"),
+        )
+        # browser-use's ActionModel as multi_act and Tools.act read it: {action name: params}
+        queue = [
+            SimpleNamespace(model_dump=lambda a=a, **_: a)
+            for a in ({"find_unique_locator": params}, {"probe": {}})
+        ]
+        results = await Agent.multi_act(stub, queue)
+        return results[0]
+
+    return last
+
+
+@pytest.mark.parametrize(
+    ("calls", "verdicts", "engines", "ran"),
+    [
+        (2, [("mismatch", REASON), SILENT, SILENT], None, []),
+        (2, ["match", ("mismatch", REASON)], [FOUND, OTHER], []),
+        (1, [SILENT, SILENT], None, ["probe"]),
+    ],
+    ids=["uncounted-refusal-stops-it", "kept-earlier-locator-stops-it", "shipped-pick-runs-it"],
+)
+async def test_browser_use_runs_the_queued_action_only_after_a_shipped_pick(
+    calls, verdicts, engines, ran
+):
+    probe_ran = []
+    with patch(COUNT, new=AsyncMock(return_value=0)):
+        results, m = await _run(
+            ["elem_1"] * calls,
+            verdicts,
+            engines=engines,
+            extra=WORDS,
+            last=_in_multi_act(probe_ran),
+        )
+    assert results[-1].error is None
+    assert m.verify.await_count == len(verdicts)  # the real handler ran inside multi_act
+    assert probe_ran == ran
 
 
 # ---- ruling 7: a count that cannot be read is not 0 -------------------------------------------
@@ -514,3 +755,192 @@ async def test_a_read_without_the_flag_keeps_todays_rule(caplog):
     _shipped(result)
     m.read.assert_awaited_once_with("locator(css=#pick)", own=False)
     assert "point-only-refused" not in caplog.text
+
+
+# ---- bs #114 Fix 3: a judged locator ships again only on an answer ("match" / "unsure") ----------
+# After the verifier called css=#pick a mismatch for this element, no non-answer ships css=#pick:
+# silence, no facts, an error in the check, or the verifier not asked. Not counted (owner). On a new
+# locator each of them keeps today's behaviour.
+
+BOOM = RuntimeError("boom")
+
+
+def _with(extra):
+    """A ``_run`` hook: the last call adds ``extra`` to its parameters."""
+
+    async def last(agent, params):
+        return await agent.tools.registry.execute_action(
+            "find_unique_locator", {**params, **extra}, browser_session=FakeBrowserSession()
+        )
+
+    return last
+
+
+NON_ANSWERS = {
+    # element, the second call's verdicts, its facts reader, its engine, its extra params, asks in all
+    "silent-click": (CLICK, [SILENT, SILENT], None, {}, None, 3),
+    "silent-read": (READ_1, [SILENT, SILENT], None, {}, None, 3),
+    "silent-select": (SELECT, [SILENT, SILENT], None, {}, None, 3),
+    "no-facts": (CLICK, [("skipped", "no facts")], [FACTS, None], {}, None, 2),
+    "exception": (CLICK, [], [FACTS, BOOM], {}, None, 1),
+    "not-asked-is-collection": (
+        CLICK,
+        [],
+        None,
+        {},
+        {"is_collection": True, "row_anchor_text": "Sign in"},
+        1,
+    ),
+    "not-asked-file-upload": (CLICK, [], None, {"element_type": "file-upload"}, None, 1),
+}
+
+
+async def _judged_then(kind, locator):
+    element, second, facts, engine, extra, _ = NON_ANSWERS[kind]
+    read = AsyncMock(side_effect=facts) if facts else None
+    with (
+        patch(COUNT, new=AsyncMock(return_value=0)),
+        patch.object(config.locator, "enable_action_fit", True),
+    ):
+        return await _run(
+            [element["id"]] * 2,
+            [("mismatch", REASON), *second],
+            elements=(element,),
+            engines=[FOUND, {**FOUND, **engine, "best_locator": locator}],
+            read_facts=read,
+            extra=WORDS,
+            last=_with(extra) if extra else None,
+        )
+
+
+@pytest.mark.parametrize("kind", list(NON_ANSWERS))
+async def test_a_non_answer_never_ships_a_locator_judged_mismatch(kind, caplog):
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        (first, second), m = await _judged_then(kind, "css=#pick")
+    _refused(first)
+    _retried_without_error(second)  # uncounted: a counted second refusal is NOT FOUND
+    assert "NOT FOUND" not in second.extracted_content
+    m.interaction.assert_not_awaited()
+    assert m.verify.await_count == NON_ANSWERS[kind][-1]  # a silent read / select is asked twice
+    line = next(msg for msg in caplog.messages if AFTER_MISMATCH in msg)
+    assert "elem_1" in line and "'css=#pick'" in line and "gave no answer" in line
+    assert "silent-words-agree" not in caplog.text and "ships as today" not in caplog.text
+
+
+@pytest.mark.parametrize("kind", list(NON_ANSWERS))
+async def test_a_non_answer_on_a_new_locator_keeps_todays_rule(kind, caplog):
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        (first, second), m = await _judged_then(kind, "css=#other")
+    _refused(first)
+    _shipped(second, "css=#other")
+    m.interaction.assert_awaited_once()
+    assert AFTER_MISMATCH not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("element", "second"),
+    [
+        (CLICK, ["match"]),
+        (READ_1, [SILENT, "match"]),
+        (CLICK, ["unsure"]),
+        (CLICK, [SILENT, "unsure"]),
+    ],
+    ids=["match", "read-silent-once-then-match", "unsure", "silent-once-then-unsure"],
+)
+async def test_an_answer_ships_a_locator_judged_mismatch(element, second, caplog):
+    """ "unsure" is an answer, the facts cannot tell (owner, 17 Dec): it ships as today."""
+    with (
+        caplog.at_level(logging.INFO, logger=LOGGER),
+        patch.object(config.locator, "enable_action_fit", True),
+    ):
+        (first, shipped), m = await _run(
+            [element["id"]] * 2, [("mismatch", REASON), *second], elements=(element,)
+        )
+    _refused(first)
+    _shipped(shipped)
+    assert m.verify.await_count == 1 + len(second)
+    assert AFTER_MISMATCH not in caplog.text
+
+
+async def test_a_judged_locator_accepted_later_ships_when_it_is_queried_again(caplog):
+    """A retry of the accepted locator (its click failed, say) is never refused."""
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        (first, accepted, again), m = await _run(["elem_1"] * 3, [("mismatch", REASON), "match"])
+    _refused(first)
+    _shipped(accepted)
+    _shipped(again)
+    assert m.verify.await_count == 2
+    assert AFTER_MISMATCH not in caplog.text
+
+
+async def test_silence_on_a_judged_locator_keeps_the_accepted_one(caplog):
+    agent = FakeAgent()
+    with caplog.at_level(logging.INFO, logger=LOGGER), patch(COUNT, new=AsyncMock(return_value=0)):
+        (first, accepted, kept), m = await _run(
+            ["elem_1"] * 3,
+            [("mismatch", REASON), "match", SILENT, SILENT],
+            engines=[FOUND, OTHER, FOUND],
+            extra=WORDS,
+            agent=agent,
+        )
+    _refused(first)
+    _shipped(accepted, "css=#other")
+    assert kept.error is None and "Locator: css=#other" in kept.extracted_content
+    assert "could not be confirmed" in kept.extracted_content
+    assert _stops_queue(agent) is True
+    assert (
+        AFTER_MISMATCH in caplog.text and "(signal: element-verifier-requery-kept)" in caplog.text
+    )
+
+
+async def test_a_hidden_input_pick_is_remembered_by_its_input_locator(caplog):
+    info = {"hidden_input": True, "input_locator": "input#agree"}
+    proxy = {**FOUND, "best_locator": "css=label.proxy", "element_info": info}
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        (first, second), m = await _run(
+            ["elem_1"] * 2,
+            [("mismatch", REASON)],
+            engines=[proxy, proxy],
+            last=_with({"is_collection": True}),
+        )
+    _refused(first)
+    _retried_without_error(second)
+    assert "'input#agree'" in next(msg for msg in caplog.messages if AFTER_MISMATCH in msg)
+
+
+# Every result that does not ship a pick stops the queued actions; ``_run`` checks the flag after each call.
+
+
+async def test_an_identity_not_found_stops_the_queued_actions():
+    agent = FakeAgent()
+    unproven = {
+        "found": False,
+        "identity_unproven": "the locator missed the pointed element",
+        "error": "The locator missed the pointed element.",
+    }
+    (first, second), _ = await _run(["elem_1"] * 2, engines=[unproven, unproven], agent=agent)
+    assert first.error is not None
+    assert "NOT FOUND" in second.extracted_content and second.error is None
+    assert _stops_queue(agent) is True
+
+
+async def test_an_absent_option_not_found_stops_the_queued_actions():
+    agent = FakeAgent()
+    absent = {**FOUND, "record_tier": True, "error": "the option Blue is not in the list"}
+    (result,), m = await _run(
+        ["elem_1"], ["match"], elements=(SELECT,), engines=[absent], agent=agent
+    )
+    m.interaction.assert_awaited_once()
+    assert "NOT FOUND" in result.extracted_content and result.error is None
+    assert _stops_queue(agent) is True
+
+
+async def test_a_lower_confidence_repeat_stops_the_queued_actions():
+    agent = FakeAgent()
+    weak = {**FOUND, "semantic_match": False}
+    (first, second), _ = await _run(["elem_1"] * 2, ["match"], engines=[FOUND, weak], agent=agent)
+    _shipped(first)
+    assert (
+        second.error is None and "lower-confidence result was discarded" in second.extracted_content
+    )
+    assert _stops_queue(agent) is True

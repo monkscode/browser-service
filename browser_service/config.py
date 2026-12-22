@@ -4,7 +4,7 @@ Configuration management for Browser Service.
 This module centralizes all configuration settings including:
 - Batch processing configuration
 - Locator extraction configuration
-- LLM configuration (Gemini Developer API and Vertex AI)
+- LLM configuration (Gemini Developer API, Vertex AI and OpenRouter)
 - Feature flags
 
 All configuration values can be overridden via environment variables.
@@ -13,6 +13,8 @@ LLM provider selection:
   MODEL_PROVIDER=gemini  → Gemini Developer API (GEMINI_API_KEY required)
   MODEL_PROVIDER=vertex  → Vertex AI via service account JSON key
                            (VERTEXAI_CREDENTIALS, VERTEXAI_PROJECT, VERTEXAI_LOCATION required)
+  MODEL_PROVIDER=openrouter → OpenRouter (OPENROUTER_API_KEY, OPENROUTER_MODEL required;
+                           OPENROUTER_MODEL_SETTINGS optional)
   MODEL_PROVIDER=local   → not supported; browser-service requires a Google vision model
 
 Vertex AI credentials are loaded once at startup in BrowserServiceConfig.__init__()
@@ -20,6 +22,7 @@ and cached as config.llm.vertexai_credentials. workflow.py reads the cached obje
 directly — no file I/O occurs per request.
 """
 
+import json
 import logging
 import os
 from dataclasses import dataclass, field
@@ -93,7 +96,7 @@ class LocatorConfig:
 class LLMConfig:
     """LLM (Language Model) configuration settings."""
 
-    model_provider: str = "vertex"  # "gemini" | "vertex" | "local"
+    model_provider: str = "vertex"  # "gemini" | "vertex" | "openrouter" | "local"
     google_api_key: str = ""
     google_model: str = "gemini-2.5-flash"
 
@@ -104,6 +107,54 @@ class LLMConfig:
     # Loaded once at startup from vertexai_credentials_path.
     # google-auth handles OAuth2 token refresh on this object automatically.
     vertexai_credentials: object | None = None
+
+    # OpenRouter fields — only set when model_provider == "openrouter"
+    openrouter_api_key: str = field(default="", repr=False)
+    openrouter_model: str = ""
+    # Merged as it is into every request body
+    openrouter_body: Dict[str, Any] = field(default_factory=dict)
+    # Request fields never sent, not even as null
+    openrouter_omit: List[str] = field(default_factory=list)
+    # The unit the model gives its points in: "grid" (0-1000) or "pixel". None = not
+    # stated to the model, read as grid (gemini and vertex).
+    point_unit: str | None = None
+
+
+def parse_openrouter_model_settings(raw: str) -> Dict[str, Any]:
+    """OPENROUTER_MODEL_SETTINGS as {"body", "omit", "point_unit"}; empty = the defaults.
+
+    One value goes to NLRF and to this service, so this refuses exactly what NLRF's parser
+    of the same name (crew_ai/llm_provider_routing.py) refuses. Raises ValueError.
+    """
+
+    def refuse(why: str) -> ValueError:
+        return ValueError(f"OPENROUTER_MODEL_SETTINGS: {why}")
+
+    try:
+        value = json.loads(raw) if raw.strip() else {}
+    except json.JSONDecodeError as exc:
+        raise refuse(f"not valid JSON ({exc})") from exc
+    if not isinstance(value, dict):
+        raise refuse("must be a JSON object")
+    if unknown := sorted(value.keys() - {"body", "omit", "point_unit"}):
+        raise refuse(f"unknown key {unknown}; allowed: body, omit, point_unit")
+
+    body, omit = value.get("body", {}), value.get("omit", [])
+    point_unit = value.get("point_unit", "grid")
+    if not isinstance(body, dict) or not isinstance(body.get("provider", {}), dict):
+        raise refuse("body and body.provider must be JSON objects")
+    # A host that drops response_format would otherwise answer free text.
+    provider = {"require_parameters": True, **body.get("provider", {})}
+    if provider["require_parameters"] is not True:
+        raise refuse("body.provider.require_parameters must be true")
+    body = {**body, "provider": provider}
+    if not isinstance(omit, list) or not all(isinstance(name, str) for name in omit):
+        raise refuse("omit must be a list of field names")
+    if kept := sorted(set(omit) & {"model", "messages", "stream", "usage", *body}):
+        raise refuse(f"omit cannot name {kept}: always sent, or set in body")
+    if point_unit not in ("grid", "pixel"):
+        raise refuse(f"point_unit must be 'grid' or 'pixel', got {point_unit!r}")
+    return {"body": body, "omit": omit, "point_unit": point_unit}
 
 
 class BrowserServiceConfig:
@@ -190,6 +241,18 @@ class BrowserServiceConfig:
             vertexai_location=vertexai_location,
             vertexai_credentials_path=vertexai_credentials_path,
         )
+
+        if model_provider == "openrouter":
+            self.llm.openrouter_api_key = os.getenv("OPENROUTER_API_KEY", "")
+            self.llm.openrouter_model = os.getenv("OPENROUTER_MODEL", "")
+            # Raises on a bad value, like ROBOT_LIBRARY below: a run on silent defaults
+            # would measure another setting than the one asked for.
+            model_settings = parse_openrouter_model_settings(
+                os.getenv("OPENROUTER_MODEL_SETTINGS", "")
+            )
+            self.llm.openrouter_body = model_settings["body"]
+            self.llm.openrouter_omit = model_settings["omit"]
+            self.llm.point_unit = model_settings["point_unit"]
 
         # Load Vertex AI credentials once at startup and cache on the config singleton.
         # workflow.py reads config.llm.vertexai_credentials directly — no file I/O per request.
@@ -316,6 +379,11 @@ class BrowserServiceConfig:
                 errors.append("VERTEXAI_PROJECT environment variable is not set")
             if not self.llm.vertexai_location:
                 errors.append("VERTEXAI_LOCATION environment variable is not set")
+        elif self.llm.model_provider == "openrouter":
+            if not self.llm.openrouter_api_key:
+                errors.append("OPENROUTER_API_KEY environment variable is not set")
+            if not self.llm.openrouter_model:
+                errors.append("OPENROUTER_MODEL environment variable is not set")
         elif self.llm.model_provider == "local":
             # browser-service requires a Google vision model — local/Ollama is not supported.
             # Raising an error here gives a clear startup message rather than a cryptic
@@ -326,7 +394,7 @@ class BrowserServiceConfig:
             )
         else:
             errors.append(
-                f"MODEL_PROVIDER must be 'gemini', 'vertex', or 'local', "
+                f"MODEL_PROVIDER must be 'gemini', 'vertex', 'openrouter', or 'local', "
                 f"got '{self.llm.model_provider}'"
             )
 

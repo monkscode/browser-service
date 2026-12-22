@@ -74,7 +74,7 @@ Config is nested, not flat. Import the shared instance:
 ```python
 from browser_service.config import config
 
-config.llm.model_provider      # "vertex" (default) | "gemini"  ("local" is rejected)
+config.llm.model_provider      # "vertex" (default) | "gemini" | "openrouter"  ("local" is rejected)
 config.headless                # bool
 config.batch                   # BatchConfig
 config.locator                 # LocatorConfig
@@ -90,7 +90,7 @@ is importable:
 
 | Variable | Resolution | Notes |
 |---|---|---|
-| `MODEL_PROVIDER` | env → NLRF → `vertex` | `gemini` or `vertex`. **`local` is rejected** — this service requires a Google vision model, and `validate()` reports an error for it |
+| `MODEL_PROVIDER` | env → NLRF → `vertex` | `gemini`, `vertex` or `openrouter`. **`local` is rejected** — this service requires a Google vision model, and `validate()` reports an error for it |
 | `GEMINI_API_KEY` | env → NLRF → unset | required when `MODEL_PROVIDER=gemini` |
 | `VERTEXAI_PROJECT` | env → NLRF → unset | required when `MODEL_PROVIDER=vertex` |
 | `VERTEXAI_LOCATION` | env → NLRF → unset | required when `MODEL_PROVIDER=vertex` |
@@ -107,6 +107,9 @@ They never consult NLRF:
 | Variable | Default | Notes |
 |---|---|---|
 | `VERTEXAI_CREDENTIALS` | unset | service-account JSON path; not an NLRF settings field |
+| `OPENROUTER_API_KEY` | unset | required when `MODEL_PROVIDER=openrouter` |
+| `OPENROUTER_MODEL` | unset | required when `MODEL_PROVIDER=openrouter`; the full id, e.g. `qwen/qwen3.8-flash` |
+| `OPENROUTER_MODEL_SETTINGS` | unset | JSON object, read when `MODEL_PROVIDER=openrouter`: `body` (merged into every request), `omit` (request fields never sent), `point_unit` (`grid` = 0-1000, or `pixel`). Unset = `provider.require_parameters` only, `grid`; a bad value raises at construction |
 | `ROBOT_LIBRARY` | `browser` | any other value raises at construction |
 | `BROWSER_HEADLESS` | `true` | run without a visible browser |
 | `AGENT_VISION_MODE` | `auto` | `auto` or `on`; any other value raises at construction |

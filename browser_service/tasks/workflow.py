@@ -281,6 +281,31 @@ def summarize_dom_samples(samples: list[int]) -> tuple[int, int]:
     return (max(samples), int(statistics.median(samples)))
 
 
+async def _raise_status_of_error_body(response) -> None:
+    """httpx response hook for OpenRouter: a host's error inside an HTTP 200 gets the error's own status.
+
+    openai then raises it as that error; without this it reads as a model answer with no choices.
+    Logs nothing: the response holds the request, and that holds the key.
+    """
+    if response.status_code != 200 or "event-stream" in response.headers.get("content-type", ""):
+        return
+    await response.aread()
+    try:
+        body = response.json()
+    except ValueError:
+        return
+    if not isinstance(body, dict):
+        return
+    error, choices = body.get("error"), body.get("choices")
+    if not error and isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        error = choices[0].get("error")
+        if error:
+            response._content = json.dumps({"error": error}).encode()
+    if error:
+        code = error.get("code") if isinstance(error, dict) else None
+        response.status_code = code if isinstance(code, int) and 400 <= code <= 599 else 502
+
+
 def instrument_llm_timing(llm, durations: list[float] | None = None) -> list[float]:
     """Wrap llm.ainvoke to record each model call's wall clock.
 
@@ -786,6 +811,29 @@ def process_workflow_task(
                     f"🔑 Using Vertex AI: project={config.llm.vertexai_project}, "
                     f"location={config.llm.vertexai_location}, model={config.llm.google_model}"
                 )
+            elif config.llm.model_provider == "openrouter":
+                from browser_use.llm.openrouter.chat import ChatOpenRouter
+                from openai import DefaultAsyncHttpxClient, omit
+
+                # ChatOpenRouter passes an unset temperature / top_p / seed as null, and a null
+                # counts as sent. openai drops a body field whose extra_body value is `omit`.
+                absent = dict.fromkeys(["top_p", "seed", *config.llm.openrouter_omit], omit)
+                llm_instance = ChatOpenRouter(
+                    model=config.llm.openrouter_model,
+                    api_key=config.llm.openrouter_api_key,
+                    temperature=0.1,
+                    max_retries=1,
+                    http_client=DefaultAsyncHttpxClient(
+                        event_hooks={"response": [_raise_status_of_error_body]}
+                    ),
+                    # Nested: ChatOpenRouter spreads its extra_body as arguments of create().
+                    extra_body={"extra_body": {**absent, **config.llm.openrouter_body}},
+                )
+                logger.info(
+                    f"🔑 Using OpenRouter: model={config.llm.openrouter_model}, "
+                    f"body={config.llm.openrouter_body}, omit={config.llm.openrouter_omit}, "
+                    f"point_unit={config.llm.point_unit}"
+                )
             elif config.llm.model_provider == "local":
                 # browser-service does not support local/Ollama — validate() already reports
                 # this as an error at startup. Raise explicitly if execution somehow reaches here.
@@ -845,6 +893,10 @@ def process_workflow_task(
                 calculate_cost=True,
                 use_judge=False,
             )
+            if config.llm.model_provider == "openrouter":
+                # browser-use turns vision off for any model name holding "deepseek"
+                # (agent/service.py:475); the models we run there do read images.
+                agent.settings.use_vision = use_vision
             if verifier_llm is not None:
                 # Its tokens must reach the usage summary; an untracked client is never used.
                 try:

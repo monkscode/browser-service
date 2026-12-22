@@ -388,9 +388,18 @@ class TestHealthProviderFields:
         assert data["model_provider"] == "local"
         assert data["google_api_configured"] is False
 
+    def test_health_openrouter_provider(self):
+        """openrouter: healthy, and no Google credential is claimed."""
+        with self._make_app_with_config("openrouter", credentials_obj=None) as client:
+            resp = client.get("/health")
+        data = resp.get_json()
+        assert (resp.status_code, data["status"]) == (200, "healthy")
+        assert data["model_provider"] == "openrouter"
+        assert data["google_api_configured"] is False
+
     def test_health_model_provider_key_always_present(self):
         """model_provider key is always present in /health response."""
-        for provider in ("gemini", "vertex", "local"):
+        for provider in ("gemini", "vertex", "openrouter", "local"):
             with self._make_app_with_config(provider, credentials_obj=None) as client:
                 resp = client.get("/health")
             data = resp.get_json()

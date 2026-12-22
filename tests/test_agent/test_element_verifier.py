@@ -67,6 +67,18 @@ async def test_exception_is_skipped():
     assert out.verdict == "skipped"
 
 
+async def test_the_skip_reason_names_the_cause_of_a_wrapped_error():
+    """browser-use wraps every provider error in one class; the log line names what is inside."""
+    wrapped = RuntimeError("wrapped")
+    wrapped.__cause__ = KeyError("host")
+    assert (await verify_pick(FakeLLM(exc=wrapped), "q", "s", "click", FACTS)).reason == "KeyError"
+    plain = FakeLLM(exc=RuntimeError("down"))
+    assert (await verify_pick(plain, "q", "s", "click", FACTS)).reason == "RuntimeError"
+    slow = FakeLLM(Verdict(verdict="match"), _usage(), delay=0.5)
+    out = await verify_pick(slow, "q", "s", "click", FACTS, timeout_s=0.05)
+    assert out.reason == "timeout"
+
+
 async def test_bad_reply_is_skipped():
     llm = FakeLLM(completion=None, usage=_usage())
     assert (await verify_pick(llm, "q", "s", "click", FACTS)).verdict == "skipped"

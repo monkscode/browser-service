@@ -322,9 +322,41 @@ def _keep_vision_on(agent) -> bool:
     return True
 
 
+def _point_unit():
+    """The point unit stated to the model: "grid", "pixel", or None (gemini / vertex: nothing stated)."""
+    from browser_service.config import config
+
+    return config.llm.point_unit
+
+
+def _point_description(axis: str) -> str:
+    """The x / y field description of find_unique_locator, with the unit when one is stated."""
+    base = f"{axis} coordinate of element center"
+    side, size = ("width", 1920) if axis == "X" else ("height", 1080)
+    unit = _point_unit()
+    if unit == "grid":
+        return f"{base}, 0-1000 of the screenshot {side} ((0, 0) is the top-left corner)"
+    if unit == "pixel":
+        return f"{base}, in pixels of the 1920x1080 screenshot, 0-{size} ((0, 0) is the top-left corner)"
+    return base
+
+
+def _pixels_to_grid(params, browser_session):
+    """The params with a pixel point put on the 0-1000 grid that every later line reads."""
+    width, height = getattr(browser_session, "_original_viewport_size", None) or (1920, 1080)
+    # + 0.5 = the pixel's centre: the scaling truncates, and an edge could come back one pixel off.
+    return params.model_copy(
+        update={
+            "x": (int(params.x) + 0.5) * 1000 / width,
+            "y": (int(params.y) + 0.5) * 1000 / height,
+        }
+    )
+
+
 def _pixel_point(params, scaled_x, scaled_y, viewport_w, viewport_h):
     """bs #75: an index-less call's raw point read as screen pixels, or None when it has an index, lies outside the viewport or equals the scaled point."""
-    if params.element_index is not None:
+    # In pixel mode the point was pixels and is converted: there is no second reading of it.
+    if params.element_index is not None or _point_unit() == "pixel":
         return None
     point = (int(params.x), int(params.y))
     inside = 0 <= point[0] < viewport_w and 0 <= point[1] < viewport_h
@@ -1740,8 +1772,8 @@ def register_custom_actions(
         class FindUniqueLocatorParams(BaseModel):
             """Parameters for find_unique_locator custom action"""
 
-            x: float = Field(description="X coordinate of element center")
-            y: float = Field(description="Y coordinate of element center")
+            x: float = Field(description=_point_description("X"))
+            y: float = Field(description=_point_description("Y"))
             element_id: str = Field(description="Element identifier (elem_1, elem_2, etc.)")
             element_description: str = Field(description="Human-readable description of element")
             expected_text: Optional[str] = Field(
@@ -1890,6 +1922,8 @@ def register_custom_actions(
                         f"(action: {_step['action']})"
                     )
                 logger.info(f"   Coordinates: ({params.x}, {params.y})")
+                if _point_unit() == "pixel":
+                    params = _pixels_to_grid(params, browser_session)
                 if params.expected_text:
                     logger.info(f'   Expected text: "{params.expected_text}"')
 

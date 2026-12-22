@@ -247,6 +247,7 @@ async def verify_pick(
             seconds=time.monotonic() - start,
         )
     except Exception as exc:
-        reason = "timeout" if isinstance(exc, TimeoutError) else type(exc).__name__
+        # browser-use wraps every provider error in one class: name what is inside
+        reason = "timeout" if isinstance(exc, TimeoutError) else type(exc.__cause__ or exc).__name__
         logger.info("element-verifier-skipped: %s", reason)
         return VerifierOutcome(verdict="skipped", reason=reason, seconds=time.monotonic() - start)

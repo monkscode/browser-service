@@ -4,6 +4,7 @@
   It judges a found result of a performed step (IDENTITY_ACTIONS) by the call's own point and
   index, and refuses with ``identity_unproven`` when the locator does not land on the target.
   Select steps, reads, locate-only steps, action None and page None pass untouched.
+- After a refusal, one second search for the pointed control when the agent's text belongs to it.
 - A proven agent candidate skips the row-anchor reject, the identity reject and the word check;
   the action fit and the volatile demotion still run.
 - registration: the first refusal asks again with a screenshot; the second is NOT FOUND with no
@@ -241,6 +242,162 @@ async def test_reaimed_inner_control_proven():
     assert out["inner_control"] is True
     assert resolve.await_count == 1
     assert resolve.await_args.args[1:] == (None, inner.element_data, True, (300.0, 200.0))
+
+
+# ---------------------------------------------------------------------------
+# One second search after a refusal (d24, d25); the pages run in test_identity_gate_fixtures.py
+# ---------------------------------------------------------------------------
+
+SECOND_LINE = "(signal: pointed-second-search)"
+OWN = {"how": "own-text", "role": "button", "tag": "button"}
+ROW = {"how": "row-text"}
+PIG = 'role=button[name="Pig"]'
+
+
+async def _twice(second, *, belongs=OWN, same=(PIG, "id=pig"), verdict=(False, WHY), **call):
+    """The gate over a body whose first answer is refused (``verdict``) and whose second is
+    ``second`` (a result or an exception): the gate's answer, the body and the text read."""
+    body = AsyncMock(side_effect=[dict(FOUND), second])
+
+    async def judge(page, frame, locator, target, collection):
+        return (True, "same") if locator in same else verdict
+
+    async def action(
+        x,
+        y,
+        element_id,
+        element_description,
+        expected_text=None,
+        candidate_locator=None,
+        element_data=None,
+        page=None,
+        iframe_context=None,
+        is_collection=None,
+        vision_type_hint=None,
+        row_anchor_text=None,
+        action=None,
+        pointed_by_index=False,
+    ):
+        return await body(expected_text, candidate_locator, row_anchor_text)
+
+    read = (
+        AsyncMock(side_effect=belongs)
+        if isinstance(belongs, Exception)
+        else AsyncMock(return_value=belongs)
+    )
+    kwargs = dict(x=10, y=20, element_id="elem_1", element_description="d", expected_text="Pig")
+    kwargs.update({"page": _page(), "action": "click", "candidate_locator": "id=agent", **call})
+    with (
+        patch.object(actions, "pointed_target_or_raise", new=AsyncMock(return_value=TARGET)),
+        patch.object(actions, "proven", new=judge),
+        patch.object(actions, "text_belongs", new=read),
+    ):
+        out = await _through_identity_gate(action)(**kwargs)
+    return out, body, read
+
+
+SHIPPED = {**FOUND, "best_locator": "id=pig", "approach_metrics": {"locator_approach": "x"}}
+
+
+@pytest.mark.parametrize(
+    ("belongs", "again"),
+    [(OWN, (None, PIG, "a row")), (ROW, (None, None, "Pig"))],
+    ids=["own-text", "row-text"],
+)
+async def test_second_search_call_and_its_answer(caplog, belongs, again):
+    data = {"xpath": "html/body/button"}
+    with caplog.at_level(logging.INFO, logger="browser_service.agent.actions"):
+        out, body, _ = await _twice(
+            dict(SHIPPED), belongs=belongs, element_data=data, row_anchor_text="a row"
+        )
+
+    assert out == {
+        **SHIPPED,
+        "approach_metrics": {"locator_approach": "pointed_second_search"},
+    }
+    assert [c.args for c in body.await_args_list] == [("Pig", "id=agent", "a row"), again]
+    assert data == {"xpath": "html/body/button"}
+    assert [m for m in caplog.messages if m.endswith(SECOND_LINE)] == [
+        f"   ↪ POINTED SECOND SEARCH ({belongs['how']}): shipped 'id=pig' {SECOND_LINE}"
+    ]
+
+
+async def test_own_text_falls_back_to_the_tag_with_its_text():
+    by_tag = 'button:has-text("Pig")'
+    out, body, _ = await _twice(dict(SHIPPED), same=(by_tag, "id=pig"))
+
+    assert out["best_locator"] == "id=pig"
+    assert body.await_args.args == (None, by_tag, None)
+
+
+@pytest.mark.parametrize(
+    ("second", "options", "flaw"),
+    [
+        pytest.param(RuntimeError("closed"), {}, "raised RuntimeError", id="raises"),
+        pytest.param({"found": False}, {}, "found nothing", id="finds-nothing"),
+        pytest.param(
+            {**FOUND, "best_locator": "id=cow"}, {}, "not the pointed element", id="another"
+        ),
+        pytest.param(
+            {**FOUND, "best_locator": "xpath=//tr[2]/input[1]"},
+            {"same": (PIG, "xpath=//tr[2]/input[1]")},
+            "a positional locator",
+            id="positional",
+        ),
+        pytest.param(
+            {**FOUND, "best_locator": f"{FRAME} >>> id=ui-id-6"},
+            {"same": (PIG, f"{FRAME} >>> id=ui-id-6"), "iframe_context": FRAME},
+            "a volatile locator",
+            id="volatile-in-a-frame",
+        ),
+    ],
+)
+async def test_second_search_failure_keeps_the_first_refusal(caplog, second, options, flaw):
+    with caplog.at_level(logging.INFO, logger="browser_service.agent.actions"):
+        out, body, _ = await _twice(second, **options)
+
+    assert body.await_count == 2
+    assert (out["found"], out["best_locator"], out["identity_unproven"]) == (False, None, WHY)
+    (line,) = [m for m in caplog.messages if m.endswith(SECOND_LINE)]
+    assert f"— {flaw} (" in line
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        pytest.param({"same": ()}, id="own-text-not-unique"),
+        pytest.param({"expected_text": "a  \\ b"}, id="text-robot-would-change"),
+        pytest.param({"belongs": None}, id="text-of-another-element"),
+        pytest.param({"belongs": RuntimeError("detached")}, id="unreadable-text"),
+        pytest.param({"expected_text": None}, id="no-text"),
+        pytest.param({"expected_text": "  "}, id="blank-text"),
+        pytest.param({"is_collection": True}, id="collection"),
+        pytest.param({"verdict": (False, "unreadable")}, id="unreadable"),
+    ],
+)
+async def test_no_second_search(options):
+    out, body, _ = await _twice(dict(SHIPPED), **options)
+
+    assert body.await_count == 1
+    assert (out["found"], out["best_locator"]) == (False, None)
+
+
+@pytest.mark.parametrize(
+    ("call", "box_step"),
+    [
+        ({"vision_type_hint": "checkbox"}, True),
+        ({"vision_type_hint": "radio"}, True),
+        ({"vision_type_hint": "switch"}, True),
+        ({"action": "check"}, True),
+        ({"action": "uncheck"}, True),
+        ({"vision_type_hint": "link"}, False),
+        ({}, False),
+    ],
+)
+async def test_which_steps_may_take_their_text_from_the_row(call, box_step):
+    _, _, read = await _twice(dict(SHIPPED), belongs=None, row_anchor_text="a row", **call)
+
+    assert read.await_args.args == (TARGET, "Pig", "a row", box_step)
 
 
 # ---------------------------------------------------------------------------

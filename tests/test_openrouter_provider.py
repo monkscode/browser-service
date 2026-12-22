@@ -22,8 +22,11 @@ from browser_use.browser.views import BrowserStateSummary
 from browser_use.dom.views import SerializedDOMState
 from browser_use.llm.messages import SystemMessage, UserMessage
 from browser_use.llm.openrouter.chat import ChatOpenRouter
+from browser_use.llm.schema import SchemaOptimizer
 from pydantic import BaseModel
 
+from browser_service.agent.element_verifier import Verdict
+from browser_service.agent.openrouter_client import repair_answer
 from browser_service.agent.registration import _keep_vision_on, register_custom_actions
 from browser_service.config import (
     BrowserServiceConfig,
@@ -90,10 +93,10 @@ def _config(settings="", **env):
 
 
 class _Wire:
-    """A fake OpenRouter: keeps every request body, answers ``content``."""
+    """A fake OpenRouter: keeps every request body, answers ``content`` (in the tool call if it got a tool)."""
 
-    def __init__(self, content="{}", status=200):
-        self.content, self.status, self.bodies = content, status, []
+    def __init__(self, content="{}", status=200, as_text=False):
+        self.content, self.status, self.as_text, self.bodies = content, status, as_text, []
 
     def attach(self, llm):
         llm.http_client = httpx.AsyncClient(transport=httpx.MockTransport(self._answer))
@@ -105,6 +108,10 @@ class _Wire:
         if self.status != 200:
             return httpx.Response(self.status, json={"error": {"message": "no"}})
         message = {"role": "assistant", "content": self.content}
+        if "tools" in self.bodies[-1] and not self.as_text:
+            call = {"name": "agent_output", "arguments": self.content}
+            message["content"] = None
+            message["tool_calls"] = [{"id": "c", "type": "function", "function": call}]
         choice = {"index": 0, "finish_reason": "stop", "message": message}
         usage = {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
         return httpx.Response(
@@ -125,15 +132,23 @@ def _on_the_built_http_client(llm, answer):
     llm.http_client._transport, llm.http_client._mounts = httpx.MockTransport(answer), {}
 
 
+def _sent_schema(body):
+    if "tools" in body:
+        return body["tools"][0]["function"]["parameters"]
+    return body["response_format"]["json_schema"]["schema"]
+
+
 class Reply(BaseModel):
     code: str
 
 
-def _clients(harness, arm):
+def _clients(harness, arm, reasoning=None):
     """(the agent's client, the element checker's clone), as the workflow builds them."""
     from browser_service.tasks import workflow as wf
 
     model, setting = ARMS[arm]
+    if reasoning is not None:
+        setting = {**setting, "body": {**setting["body"], "reasoning": reasoning}}
     harness.config.llm = _config(setting, OPENROUTER_MODEL=model).llm
     harness.config.locator.enable_element_verifier = True
 
@@ -221,8 +236,22 @@ class TestTheWire:
         assert answer.completion == Reply(code="x")
         model, setting = ARMS[arm]
         (body,) = wire.bodies
-        assert body.pop("response_format")["json_schema"]["strict"] is True
+        schema = SchemaOptimizer.create_optimized_json_schema(Reply)
+        if arm == "H":
+            function = {
+                "name": "agent_output",
+                "description": "Give your whole answer by calling this tool.",
+                "parameters": schema,
+            }
+            answer_shape = {
+                "tools": [{"type": "function", "function": function}],
+                "tool_choice": "auto",
+            }
+        else:
+            json_schema = {"name": "agent_output", "strict": True, "schema": schema}
+            answer_shape = {"response_format": {"type": "json_schema", "json_schema": json_schema}}
         assert body == {
+            **answer_shape,
             "model": model,
             "messages": [
                 {"role": "system", "content": "s"},
@@ -423,7 +452,7 @@ class TestTheRealAgent:
         assert flipped == [True]
         assert [len(_images(b)) for b in wire.bodies] == [0, 1]
         # what browser-use decides by model name: no coordinate clicking for any of the six
-        assert "coordinate_x" not in json.dumps(wire.bodies[0]["response_format"])
+        assert "coordinate_x" not in json.dumps(_sent_schema(wire.bodies[0]))
         assert agent.settings.llm_timeout == (90 if arm in "DH" else 75)
 
     def test_vision_mode_on_is_kept_for_deepseek(self, workflow_harness):
@@ -439,11 +468,11 @@ class TestTheRealAgent:
         [
             (None, "Failed to parse structured output"),
             ("", "Invalid JSON: EOF while parsing"),
-            (f"Here it is: {json.dumps(DONE)}", "Invalid JSON: expected value"),
-            (f"{json.dumps(DONE)}\nDone.", "Invalid JSON: trailing characters"),
+            (f"Here it is: {json.dumps(DONE)[:-1]}", "Invalid JSON: expected value"),
+            (f"Clicking {{Save}}: {json.dumps(DONE)}", "Invalid JSON: expected value"),
             ('{"action": "click"}', "validation error"),
         ],
-        ids=["null", "empty", "text-before", "text-after", "wrong-shape"],
+        ids=["null", "empty", "broken-after-text", "a-brace-in-the-text", "wrong-shape"],
     )
     def test_a_bad_answer_is_one_failed_step(self, workflow_harness, caplog, content, shown):
         """Not a crash: the step fails with the reason in the log, and the next step runs."""
@@ -467,6 +496,114 @@ class TestTheRealAgent:
         assert shown in errors[0]
         assert errors[1]["done"]["text"] == "ok"
         assert any("Result failed 1/" in m and shown in m for m in caplog.messages)
+
+
+def _ask_real_agent(harness, arm, wire):
+    """One call with the agent's real answer model: (its own schema, the actions it reads)."""
+    seen = []
+
+    async def steps(agent):
+        assert register_custom_actions(agent, elements=ELEMENTS) is True
+        await agent._update_action_models_for_page("https://example.test/")
+        seen.append(SchemaOptimizer.create_optimized_json_schema(agent.AgentOutput))
+        reply = await agent.llm.ainvoke([UserMessage(content="u")], agent.AgentOutput)
+        seen.append([a.model_dump(exclude_unset=True) for a in reply.completion.action])
+
+    _run_real_agent(harness, arm, wire, steps)
+    return seen
+
+
+def _repairs(caplog):
+    return [m.removeprefix("answer-repaired: ") for m in caplog.messages if "answer-rep" in m]
+
+
+# Muse Ember 1.1, 22 Dec 2026: every first step looked like this
+MUSE = (
+    "Opening your account settings page to locate the three controls. "
+    '{"evaluation_previous_goal":null,"memory":null,"next_goal":null,"action":'
+    '[{"navigate":{"url":"https://portal.example/account","new_tab":false}}]}'
+)
+OPENED = [{"navigate": {"url": "https://portal.example/account", "new_tab": False}}]
+CUT = "text around the JSON cut"
+LISTED = "the action object made a list of one"
+
+
+class TestAnAnswerWrappedWrong:
+    @pytest.mark.parametrize("arm", ["M", "H"])
+    @pytest.mark.parametrize(
+        "content, actions, repairs",
+        [
+            (json.dumps(DONE), DONE["action"], []),
+            (MUSE, OPENED, [CUT]),
+            (f"```json\n{json.dumps(DONE)}\n```", DONE["action"], [CUT]),
+            (f"{json.dumps(DONE)}\nDone.", DONE["action"], [CUT]),
+            (f"{json.dumps(DONE)}\n{MUSE}", DONE["action"], [CUT]),
+            # Qwen3.8 Flash, 22 Dec 2026
+            (
+                json.dumps({**DONE, "action": {"scroll": {"down": True, "pages": 2.0}}}),
+                [{"scroll": {"down": True, "pages": 2.0}}],
+                [LISTED],
+            ),
+        ],
+        ids=["valid", "sentence", "fence", "text-after", "two-answers", "action-object"],
+    )
+    def test_the_agent_reads_it(self, workflow_harness, caplog, arm, content, actions, repairs):
+        with caplog.at_level(logging.INFO):
+            _, read = _ask_real_agent(workflow_harness, arm, _Wire(content, as_text=True))
+        assert (read, _repairs(caplog)) == (actions, repairs)
+
+    @pytest.mark.parametrize("arm", ["M", "H"])
+    def test_so_does_the_checker(self, workflow_harness, caplog, arm):
+        checker = _clients(workflow_harness, arm)[1]
+        _Wire('It fits. {"verdict": "match", "reason": "[1]"}', as_text=True).attach(checker)
+        with caplog.at_level(logging.INFO):
+            reply = asyncio.run(checker.ainvoke([UserMessage(content="u")], Verdict))
+        assert reply.completion == Verdict(verdict="match", reason="[1]")
+        assert _repairs(caplog) == [CUT]
+
+    @pytest.mark.parametrize(
+        "content", [f" {json.dumps(DONE)}\n", '{"memory": "[1]"}', "[]", "7", "none", "{", ""]
+    )
+    def test_the_rest_is_kept_byte_for_byte(self, content):
+        fields = {"memory": {"anyOf": [{"type": "string"}, {"type": "null"}]}}
+        assert repair_answer(content, fields) == content
+
+    def test_a_call_without_a_schema_is_left_alone(self, workflow_harness):
+        for arm in "HM":
+            llm = _clients(workflow_harness, arm)[0]
+            wire = _Wire(MUSE)
+            wire.attach(llm)
+            reply = asyncio.run(llm.ainvoke([UserMessage(content="u")]))
+            assert reply.completion == MUSE
+            assert not {"tools", "tool_choice", "response_format"} & set(wire.bodies[0])
+
+
+class TestClaudeAnswersByATool:
+    """Anthropic refuses the agent's strict schema (22 Dec 2026: 17 unions, then "grammar too large")."""
+
+    def test_the_tool_holds_browser_uses_own_schema(self, workflow_harness):
+        wire = _Wire(json.dumps(DONE))
+        own, read = _ask_real_agent(workflow_harness, "H", wire)
+        assert json.dumps(_sent_schema(wire.bodies[0])) == json.dumps(own)
+        assert read == DONE["action"]
+
+    @pytest.mark.parametrize(
+        "action, repairs",
+        [
+            (json.dumps(DONE["action"]), ["action was JSON inside a string"]),
+            (json.dumps(DONE["action"][0]), ["action was JSON inside a string", LISTED]),
+            ('[{"done": {"text": "a\nb", "success": true}}]', ["action was JSON inside a string"]),
+        ],
+        ids=["list", "object", "raw-newline"],
+    )
+    def test_a_field_encoded_twice_is_read(self, workflow_harness, caplog, action, repairs):
+        """Only a field that cannot be text: a memory of "[1]" stays the text it is."""
+        wire = _Wire(json.dumps({**DONE, "memory": "[1]", "action": action}))
+        with caplog.at_level(logging.INFO):
+            _, read = _ask_real_agent(workflow_harness, "H", wire)
+        text = "a\nb" if "a\n" in action else "ok"
+        assert read == [{"done": {"text": text, "success": True}}]
+        assert _repairs(caplog) == repairs
 
 
 def _point_fields(unit):

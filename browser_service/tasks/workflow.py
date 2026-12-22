@@ -812,13 +812,14 @@ def process_workflow_task(
                     f"location={config.llm.vertexai_location}, model={config.llm.google_model}"
                 )
             elif config.llm.model_provider == "openrouter":
-                from browser_use.llm.openrouter.chat import ChatOpenRouter
                 from openai import DefaultAsyncHttpxClient, omit
+
+                from browser_service.agent.openrouter_client import RepairingChatOpenRouter
 
                 # ChatOpenRouter passes an unset temperature / top_p / seed as null, and a null
                 # counts as sent. openai drops a body field whose extra_body value is `omit`.
                 absent = dict.fromkeys(["top_p", "seed", *config.llm.openrouter_omit], omit)
-                llm_instance = ChatOpenRouter(
+                llm_instance = RepairingChatOpenRouter(
                     model=config.llm.openrouter_model,
                     api_key=config.llm.openrouter_api_key,
                     temperature=0.1,

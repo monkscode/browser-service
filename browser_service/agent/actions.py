@@ -38,7 +38,7 @@ from browser_service.agent.read_step_identity import read_identity_facts, read_s
 from browser_service.locators.action_fit import IDENTITY_ACTIONS, READ_ACTIONS, check_action_fit
 from browser_service.locators.classifier import classify_element_type
 from browser_service.locators.click_target import find_inner_control
-from browser_service.locators.css_tokens import robot_safe
+from browser_service.locators.css_tokens import quote_value, robot_safe
 from browser_service.locators.frame_locator import ensure_frame_on_result, strip_frame
 from browser_service.locators.hidden_value import HIDES_VALUE_JS
 from browser_service.locators.pointed_identity import (
@@ -47,6 +47,7 @@ from browser_service.locators.pointed_identity import (
     pointed_target,
     pointed_target_or_raise,
     proven,
+    text_belongs,
 )
 from browser_service.locators.read_target import apply_read_target_policy, carries_value
 from browser_service.locators.smart_locator import (
@@ -818,13 +819,74 @@ async def _gate_target(page, frame: Optional[str], bound: Dict[str, Any]) -> Tup
     return target, "" if target is not None else _NO_TARGET
 
 
+async def _search_pointed_again(action, bound: Dict[str, Any], target) -> Optional[Dict[str, Any]]:
+    """One more search, for the pointed control itself, after the gate refused a found locator (d24,
+    d25): the text search does not know what the agent pointed at. It starts only when the agent's text
+    belongs to that control (``text_belongs``). own-text: the control's role name, then its tag with the
+    text, whichever lands on it, as the candidate. row-text: the text names the row of a checkbox /
+    radio / switch step. The answer, only when it is the pointed element and STABLE; else None (the
+    refusal stands), any error included."""
+    text = bound.get("expected_text")
+    if not (isinstance(text, str) and text.strip()):
+        return None
+    page, frame = bound["page"], bound.get("iframe_context")
+    how, best = "not started", None
+    try:
+        box_step = bound.get("action") in ("check", "uncheck") or bound.get("vision_type_hint") in (
+            "checkbox",
+            "radio",
+            "switch",
+        )
+        belongs = await text_belongs(target, text, bound.get("row_anchor_text"), box_step)
+        if not belongs:
+            return None
+        how = belongs["how"]
+        call = {**bound, "expected_text": None, "candidate_locator": None}
+        if how == "own-text":
+            name = quote_value(text, collapse=True)
+            role_name = f"role={belongs['role']}[name={name}]"
+            for candidate in (role_name, f"{belongs['tag']}:has-text({name})") if name else ():
+                if await proven(page, frame, candidate, target, False) == (True, "same"):
+                    call["candidate_locator"] = candidate
+                    break
+        else:
+            call["row_anchor_text"] = text
+        if how == "own-text" and not call["candidate_locator"]:
+            flaw = "no locator by its text finds only it"
+        else:
+            result = await action(**call)
+            best = result.get("best_locator") if result.get("found") else None
+            if not best:
+                flaw = "found nothing"
+            elif await proven(page, frame, best, target, False) != (True, "same"):
+                flaw = "not the pointed element"
+            else:
+                tier = classify_locator(strip_frame(best, frame))
+                flaw = "" if tier == STABLE else f"a {tier} locator"
+    except Exception as e:  # a cancellation is not an Exception: it still reaches the caller
+        flaw = f"raised {type(e).__name__}"
+    if flaw:
+        logger.info(
+            f"   ↪ POINTED SECOND SEARCH ({how}): refused {best!r} — {flaw} "
+            f"(signal: pointed-second-search)"
+        )
+        return None
+    if isinstance(result.get("approach_metrics"), dict):
+        result["approach_metrics"]["locator_approach"] = "pointed_second_search"
+    logger.info(
+        f"   ↪ POINTED SECOND SEARCH ({how}): shipped '{best}' (signal: pointed-second-search)"
+    )
+    return result
+
+
 def _through_identity_gate(action):
     """Ship a performed step's locator only when it lands on the pointed element (point-then-prove D3).
 
     For a found result of a step in IDENTITY_ACTIONS (flag on) with a page, the target is the
     indexed node or the element under the call's OWN (x, y) — never ``vision_point``, which a
     re-aimed call keeps on the dead container. The result stands only when ``proven``; else it
-    comes back not found with ``identity_unproven`` (registration's one retry, then NOT FOUND).
+    comes back not found with ``identity_unproven`` (registration's one retry, then NOT FOUND),
+    unless one second search finds the pointed control (``_search_pointed_again``).
     Everything else passes as the same object. Stacked inside the inner-control re-aim and
     outside the frame gate, so it sees the framed string every exit ships.
     """
@@ -854,6 +916,10 @@ def _through_identity_gate(action):
         logger.warning(
             f"   ⛔ POINTED IDENTITY REFUSED: '{best}' — {why} (signal: pointed-identity-refused)"
         )
+        if target is not None and not collection and why != _UNREADABLE:
+            again = await _search_pointed_again(action, bound, target)
+            if again is not None:
+                return again
         return {
             **result,
             "found": False,

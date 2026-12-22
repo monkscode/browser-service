@@ -7,7 +7,12 @@ never "the smallest indexed box around the point", which on TodoMVC was the whol
 control at or above it.
 
 ``proven`` (D2) is the identity gate's test: a locator ships for a performed step only when it
-lands on the target or on one allowlisted relation of it (``RELATION_JS``).
+lands on the target or on one allowlisted relation of it (``RELATION_JS``). For a control, "the one
+control of its kind beside it" must itself be a form field: a click on the <label> of nothing, the
+button or the link beside a checkbox ticks nothing (d19).
+
+``text_belongs`` tells the gate, after a refusal, whether the agent's text is the pointed control's own
+text or the name of the row its checkbox stands in, so that one more search can aim at it (d24, d25).
 
 ``point_only`` (D4) names a locate-only pick the point alone found; ``count_inner_controls`` (D6)
 tells a single control from a container of controls for the element verifier's silence rule.
@@ -18,7 +23,7 @@ candidate names exactly one EMPTY display element that is visibly rendered.
 Referenced by: agent/registration.py, agent/actions.py
 Depends on: locators/smart_locator.py (the open-shadow-aware hit-test helper),
     locators/frame_locator.py, locators/validation.py, locators/action_fit.py,
-    locators/css_tokens.py
+    locators/css_tokens.py, locators/hidden_value.py
 """
 
 import asyncio
@@ -26,6 +31,7 @@ import asyncio
 from browser_service.locators.action_fit import IDENTITY_ACTIONS
 from browser_service.locators.css_tokens import robot_safe
 from browser_service.locators.frame_locator import strip_frame
+from browser_service.locators.hidden_value import HIDES_VALUE_JS
 from browser_service.locators.smart_locator import _SHADOW_DOM_HELPER_JS
 from browser_service.locators.validation import convert_to_playwright_locator
 
@@ -111,6 +117,21 @@ RELATION_JS = f"""
     // The one control of its kind beside the target. A container is never proven, and neither
     // is the body: an overlay's common ancestor with any page control is the body.
     if (nearestControl(el) !== el) return '';
+    // Beside a control only a form field stands for it: a label of nothing, a button or a link does
+    // not act on it. Kept: a drawn switch (a label with no text), a label around or inside the target
+    // whose control, if any, is inside the target, and a combobox with its own text field, either way
+    // round (Select2, vue-select): one widget.
+    if (isControl(t) && t.localName !== 'label'
+        && !['input', 'select', 'textarea'].includes(el.localName)) {{
+        const drawn = !el.textContent.trim();
+        const nested = (el.contains(t) || t.contains(el)) && (!el.control || t.contains(el.control));
+        const field = 'input:is(:not([type]), [type=text], [type=search]), textarea, '
+            + '[role=textbox], [role=searchbox]';
+        const combo = (o, i) => o.getAttribute('role') === 'combobox' && o.contains(i)
+            && i.matches(field);
+        if (!combo(el, t) && !combo(t, el)
+            && (el.localName !== 'label' || !(drawn || nested))) return '';
+    }}
     const above = [];
     for (let n = t, d = 0; n && d <= 3; n = n.parentElement, d++) above.push(n);
     let lca = null;
@@ -123,6 +144,41 @@ RELATION_JS = f"""
     const mine = kind(el);
     const same = [lca, ...lca.querySelectorAll(el.localName)].filter((n) => kind(n) === mine);
     return same.length === 1 ? 'only-control' : '';
+}}
+"""
+
+# Whose text is ``want`` (whitespace folded, any letter case)? {how: 'own-text', role, tag}: the
+# target control's own; {how: 'row-text'}: ``boxStep`` and the target is a wordless checkbox / radio /
+# switch, the only control of its kind in its row, and an element of that row has exactly that text;
+# null: neither, or ``anchor`` (the step's row) is not in the text of the target's row, or of the target
+# when it stands in no row: the agent pointed into another row. A value is read only from a button-type
+# input, and a secret-marked field never.
+_TEXT_BELONGS_JS = f"""
+(t, {{want, anchor, boxStep}}) => {{
+    {_NEAREST_CONTROL_JS}
+    const hides = {HIDES_VALUE_JS};
+    const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+    const role = (n) => (n.getAttribute('role') || '').trim().toLowerCase();
+    const type = (n) => (typeof n.type === 'string' ? n.type : '');
+    const text = norm(want);
+    if (!text || !isControl(t) || hides(t)) return null;
+    const captioned = t.localName === 'input' && ['button', 'submit', 'reset'].includes(type(t));
+    const own = norm(captioned ? t.value : t.innerText);
+    const row = t.closest('tr, li, [role=row], [role=listitem]');
+    if (!(row ? norm(row.innerText) : own).includes(norm(anchor))) return null;
+    if (own === text) {{
+        const aria = role(t) || (t.localName === 'a' ? 'link' : 'button');
+        return {{how: 'own-text', role: aria, tag: t.localName}};
+    }}
+    const box = (t.localName === 'input' && ['checkbox', 'radio'].includes(type(t)))
+        || ['checkbox', 'radio', 'switch'].includes(role(t));
+    if (!boxStep || !box || own || !row) return null;
+    const kind = (n) => [n.localName, type(n), role(n)].join('|');
+    if ([...row.querySelectorAll(t.localName)].filter((n) => kind(n) === kind(t)).length !== 1) {{
+        return null;
+    }}
+    const named = [...row.querySelectorAll('*')].some((n) => norm(n.innerText) === text && !hides(n));
+    return named ? {{how: 'row-text'}} : null;
 }}
 """
 
@@ -281,6 +337,14 @@ async def proven(
         return False, f"finds {found}; the element you pointed at is {await _named(target)}"
     except Exception:
         return False, "unreadable"
+
+
+async def text_belongs(target, text: str, row_anchor: str | None, box_step: bool) -> dict | None:
+    """How ``text`` belongs to the pointed control (``_TEXT_BELONGS_JS``), or None. ``row_anchor``: the
+    text that names the step's row. ``box_step``: the step is a checkbox / radio / switch step. Raises
+    when the element cannot be read."""
+    args = {"want": text, "anchor": row_anchor, "boxStep": box_step}
+    return await target.evaluate(_TEXT_BELONGS_JS, args)
 
 
 async def _named(handle) -> str:

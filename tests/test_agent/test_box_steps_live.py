@@ -9,10 +9,13 @@ cascade.
     pytest tests/test_agent/test_box_steps_live.py -m fixture
 """
 
+import asyncio
+import contextlib
 import logging
 from unittest.mock import patch
 
 import pytest
+from playwright.async_api import Error
 
 from browser_service.agent.registration import _do_interaction
 from browser_service.config import config
@@ -35,6 +38,23 @@ def _switch(delay=0):
     )
 
 
+# Libraries that draw their own box over the input and listen there: a click event on the input is undone.
+# The shapes of iCheck 1 (AdminLTE 2) and Bootstrap Toggle 2, written by hand.
+ICHECK = """<label class="lab"><div style="position:relative;display:inline-block;width:22px;height:22px;
+background:#ddd"><input type="checkbox" id="b" CHECKED style="position:absolute;top:-20%;left:-20%;width:140%;
+height:140%;opacity:0"><ins style="position:absolute;top:-20%;left:-20%;width:140%;height:140%"></ins></div>
+Terms</label><script>{
+  const input = document.getElementById('b'), flip = e => { input.checked = !input.checked; stop(e); };
+  const stop = e => { e.stopPropagation(); e.preventDefault(); };
+  document.querySelector('ins').onclick = flip; document.querySelector('.lab').onclick = flip;
+  input.onclick = stop; }</script>"""
+TOGGLE = """<div class="toggle" style="position:relative;width:80px;height:34px;overflow:hidden"><input
+type="checkbox" id="b" CHECKED style="position:absolute;opacity:0;width:80px;height:34px"><div style="position:
+absolute;top:0;left:0;width:200%;height:100%;background:#cde">Terms</div></div><script>{
+  const input = document.getElementById('b');
+  document.querySelector('.toggle').onclick = e => { input.checked = !input.checked; e.preventDefault(); };
+}</script>"""
+
 # name -> (the page's row, what the agent points at, whether that has a number)
 SHAPES = {
     "plain": ('<input id="b" type="checkbox" CHECKED><label for="b">Terms</label>', "#b", True),
@@ -55,13 +75,10 @@ SHAPES = {
         "label",
         True,
     ),
-    "under-a-drawn-box": (
-        '<input id="b" type="checkbox" CHECKED style="width:20px;height:20px"><span style="position:'
-        'absolute;left:0;top:0;width:24px;height:24px;background:#ddd"></span>'
-        '<label for="b" style="margin-left:20px">Terms</label>',
-        "#b",
-        True,
-    ),
+    "icheck-box": (ICHECK, "#b", True),
+    "icheck-row": (ICHECK, ".lab", True),
+    "icheck-drawn": (ICHECK, "ins", False),
+    "bootstrap-toggle": (TOGGLE, "#b", True),
     "switch": (_switch(), "#b", True),
     "slow-switch": (_switch(700), "#b", True),
     "drawn-by-role": (
@@ -78,6 +95,8 @@ SHAPES = {
         True,
     ),
 }
+# A click on a label is two click events: the browser sends the second to the label's box.
+CLICKS = {"its-label": 2, "zero-size": 2, "not-displayed": 2}
 TICKED = """e => e.localName === 'input' ? e.checked : e.getAttribute('aria-checked') === 'true'"""
 
 
@@ -107,7 +126,7 @@ async def test_check_ticks_a_box_once_and_leaves_a_ticked_one_alone(shape, ticke
         _, result = await _tick(page, shape, "check")
         assert found(result), result.extracted_content
         assert await page.locator("#b").evaluate(TICKED) is True
-        assert bool(await page.evaluate("clicks")) is not ticked
+        assert await page.evaluate("clicks") == (0 if ticked else CLICKS.get(shape, 1))
         assert result.metadata["interaction_status"] == "auto_ok"
         assert result.long_term_memory.startswith("elem_1 ✅ check performed · validated = ")
         assert result.long_term_memory.endswith(" · DONE · next: elem_2")
@@ -120,7 +139,7 @@ async def test_uncheck_is_the_same_the_other_way(shape, ticked):
         _, result = await _tick(page, shape, "uncheck")
         assert found(result), result.extracted_content
         assert await page.locator("#b").evaluate(TICKED) is False
-        assert bool(await page.evaluate("clicks")) is ticked
+        assert await page.evaluate("clicks") == (CLICKS.get(shape, 1) if ticked else 0)
         assert result.long_term_memory.startswith("elem_1 ✅ uncheck performed · validated = ")
 
 
@@ -250,16 +269,38 @@ async def test_the_label_of_nothing_is_not_clicked_without_the_fitness_rules():
         with patch.object(config.locator, "enable_action_fit", False):
             service = Service(page, _steps("check"), index={5: ".t"})
             result = await service.call(".t", element_index=5, expected_text="Terms")
-        if found(result) and not await page.locator("#b").is_checked():
-            assert "check NOT performed: it is no checkbox" in result.long_term_memory
-            assert await page.evaluate("clicks") == 0
+        assert found(result), result.extracted_content
+        assert "check NOT performed: it is no checkbox" in result.long_term_memory
+        assert not await page.locator("#b").is_checked()
+        assert await page.evaluate("clicks") == 0
+
+
+async def test_a_drawn_part_nobody_listens_on_is_clicked_as_the_test_clicks_it():
+    """The box stays as it is, and the test's own line says the same."""
+    row = (
+        '<input id="b" type="checkbox" style="width:20px;height:20px"><span style="position:absolute;'
+        'left:0;top:0;width:24px;height:24px;background:#ddd"></span>'
+        '<label for="b" style="margin-left:20px">Terms</label>'
+    )
+    async with open_page(_page(row, False)) as page:
+        service = Service(page, _steps("check"), index={5: "#b"})
+        result = await service.call("#b", element_index=5, expected_text="Terms")
+        assert found(result) and await page.evaluate("clicks") == 1
+        assert "it was clicked once and is still not ticked" in result.long_term_memory
+        with pytest.raises(Error, match="did not change its state"):
+            await page.locator("#b").check(force=True)
 
 
 # --- the action alone: frame, cover, disabled, replaced ---------------------------------------------
 
 
-async def _act(page, locator, action="check", refused=None, **kw):
-    performed = set()
+# The page's own hit test in the middle of the box: nothing lies over it.
+ON_TOP = """e => { const r = e.getBoundingClientRect();
+return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === e }"""
+
+
+async def _act(page, locator, action="check", refused=None, performed=None, **kw):
+    performed = set() if performed is None else performed
     note, status, _, _ = await _do_interaction(
         None,
         page,
@@ -275,26 +316,91 @@ async def _act(page, locator, action="check", refused=None, **kw):
 
 
 async def test_in_a_frame_the_frames_box_is_ticked_and_not_its_twin():
-    inner = "<label><input id=b type=checkbox style='opacity:0;width:0;height:0'>Terms</label>"
+    inner = (
+        "<script>let clicks = 0; addEventListener('click', () => clicks++, true)</script>"
+        "<label><input id=b type=checkbox style='opacity:0;width:0;height:0'>Terms</label>"
+    )
     html = f'<input id="b" type="checkbox"><iframe id="f" srcdoc="{inner}"></iframe>'
     async with open_page(html) as page:
         frame = 'iframe[id="f"]'
         _, status, performed = await _act(page, f"{frame} >>> id=b", iframe_context=frame)
         assert (status, performed) == ("auto_ok", {"elem_1"})
         assert await page.frame_locator(frame).locator("#b").is_checked()
+        assert await page.frames[1].evaluate("clicks") == 1
         assert not await page.locator("#b").is_checked()
 
 
-async def test_what_covers_the_box_is_not_pressed():
-    """A forced click would land on the cookie bar; the box itself is pressed instead."""
-    html = (
-        "<input id=b type=checkbox><div id=bar style='position:fixed;inset:0;background:#fff' "
-        'onclick="this.dataset.hit = 1">We use cookies</div>'
-    )
-    async with open_page(html) as page:
+BAR = "left:0;top:0;width:100%;height:200px;background:#fff"
+COVERS = {
+    "bar-with-a-button": f'<div style="position:fixed;{BAR}">We use cookies <button>Fine</button></div>',
+    "bar-of-words": f'<div style="position:fixed;{BAR}">We use cookies</div>',
+    "bar-that-scrolls": f'<div style="position:absolute;{BAR}">We use cookies</div>',
+    "bubble": '<div style="position:fixed;left:30px;top:70px;width:40px;height:40px;background:#fff">?</div>',
+    "modal": '<div style="position:fixed;inset:0;background:#0008"><div style="margin:20px;width:400px;'
+    'height:200px;background:#fff"><p>Stay signed in?</p><button>Yes</button></div></div>',
+    "modal-of-words": '<div style="position:fixed;inset:0;background:#0008"><p>Loading</p></div>',
+}
+
+
+@pytest.mark.parametrize("root", ["{}", '<div id="app">{}</div>'], ids=["body", "one-root"])
+@pytest.mark.parametrize("cover", COVERS)
+async def test_what_covers_the_box_is_not_clicked(cover, root):
+    """A forced click would land on the cookie bar; the box itself is pressed instead. In a page with one
+    root the box can be the only control of the element that holds it and the bar."""
+    html = root.format(f'<input id="b" type="checkbox">{COVERS[cover]}')
+    async with open_page(HEAD + html) as page:
+        assert not await page.locator("#b").evaluate(ON_TOP)
         _, status, _ = await _act(page, "id=b")
         assert status == "auto_ok" and await page.locator("#b").is_checked()
-        assert await page.locator("#bar").get_attribute("data-hit") is None
+        assert await page.evaluate("clicks") == 1  # the box's own, so none on the cover
+
+
+LATE = """onclick="const end = Date.now() + BUSY; while (Date.now() < end); const s = document.getElementById('b');
+setTimeout(() => s.setAttribute('aria-checked', s.getAttribute('aria-checked') !== 'true'), 1000)" """
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        f'<button id="b" role="switch" aria-checked="false" {LATE.replace("BUSY", "5100")}>x</button>',
+        f'<div {LATE.replace("BUSY", "2500")} style="position:relative;width:60px;height:30px"><button '
+        'id="b" role="switch" aria-checked="false" style="width:60px;height:30px"></button><span style="'
+        'position:absolute;inset:0;background:#ddd"></span></div>',
+    ],
+    ids=["normal-click", "through-its-own-cover"],
+)
+async def test_a_click_that_landed_and_raised_is_not_made_again(html):
+    """The box's script keeps the page busy, so Playwright gives up on a click that landed; the state
+    changes a second later. Read at once it looks untouched."""
+    async with open_page(HEAD + html) as page:
+        note, status, performed = await _act(page, "id=b")
+        assert await page.evaluate("clicks") == 1
+        assert (status, performed) == ("auto_ok", {"elem_1"}), note
+
+
+async def test_a_switch_that_opens_a_slow_page_asks_the_site_once():
+    async with open_page() as page:
+        asked = []
+        switch = (
+            '<button id="b" role="switch" aria-checked="false" style="width:80px;height:30px" '
+            "onclick=\"location.href='https://shop.test/toggle'\">x</button>"
+        )
+
+        async def serve(route):
+            if "toggle" in route.request.url:
+                asked.append(route.request.url)
+                await asyncio.sleep(7)
+            with contextlib.suppress(Error):  # the test may be over
+                await route.fulfill(body=switch, content_type="text/html")
+
+        await page.route("**/shop.test/**", serve)
+        await page.goto("https://shop.test/list")
+        performed, refused = set(), set()
+        for _ in range(2):
+            note, *_ = await _act(page, "id=b", refused=refused, performed=performed)
+            assert "NOT performed" not in note
+            await page.wait_for_url("**/toggle")
+        assert len(asked) == 1
 
 
 @pytest.mark.parametrize(

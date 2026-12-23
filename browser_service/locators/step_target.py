@@ -12,14 +12,20 @@ plain click, as before.
 
 A file input is the pointed element, its label's control, or the only one in the nearest container around
 it that holds any (3 levels, never the body). Failing that, the page's only file input when it is hidden
-and has no label: a drop zone's script puts it at the end of the body, tied to nothing.
+and has no label: a drop zone's script puts it at the end of the body, tied to nothing. Not when a frame of
+the page holds a file input too: then the far one may be somebody else's (a chat widget's).
 
 Referenced by: agent/actions.py (the gate), agent/registration.py (the action)
 Depends on: locators/pointed_identity.py (the one Control definition)
 """
 
+import asyncio
+import logging
+
 from browser_service.locators.action_fit import FIT_READ_TIMEOUT_MS
 from browser_service.locators.pointed_identity import _NEAREST_CONTROL_JS
+
+logger = logging.getLogger(__name__)
 
 BOX_ACTIONS = frozenset({"check", "uncheck"})
 
@@ -48,9 +54,30 @@ _BOX_JS = f"""
 """
 
 
-# The one file input ``t`` leads to, or null.
+# What lies over the middle of ``el``, where a click lands, is a part of the box's own widget: the element
+# that holds both holds no other control (iCheck, Bootstrap Toggle). In a page with one root a cookie bar
+# can pass that, so nothing between the cover and that element may be fixed to the window or far larger
+# than the box. A box of no size takes no click.
+# shortcut: a small cover of somebody else that is not fixed counts as own; upgrade on a real case.
+_OWN_COVER_JS = """
+(el) => {
+    const b = el.getBoundingClientRect();
+    if (!b.width || !b.height) return false;
+    let n = el.ownerDocument.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+    for (; n && !n.contains(el); n = n.parentElement) {
+        const c = n.getBoundingClientRect();
+        if (['fixed', 'sticky'].includes(getComputedStyle(n).position)) return false;
+        if (c.width > 4 * b.width || c.height > 4 * b.height) return false;
+    }
+    return !!n && !['body', 'html'].includes(n.localName)
+        && n.querySelectorAll('a, button, input, select, textarea').length === 1;
+}
+"""
+
+
+# The one file input ``t`` leads to, or null. ``far``: also the page's only one, tied to nothing.
 _FILE_INPUT_JS = """
-(t) => {
+(t, far) => {
     const isFile = (n) => !!n && n.localName === 'input' && n.type === 'file';
     const filesIn = (root) => {
         const out = [];
@@ -72,6 +99,7 @@ _FILE_INPUT_JS = """
         const near = filesIn(n);
         if (near.length) return near.length === 1 ? near[0] : null;
     }
+    if (!far) return null;
     const all = filesIn(t.ownerDocument);
     const shown = (n) => n.checkVisibility({opacityProperty: true, visibilityProperty: true});
     return all.length === 1 && !all[0].labels.length && !shown(all[0]) ? all[0] : null;
@@ -91,7 +119,39 @@ _FILE_FLAW_JS = """
 async def file_input_of(target):
     """The one file input the ElementHandle ``target`` leads to, as an ElementHandle, or None. Raises when
     the page cannot be read."""
-    return (await target.evaluate_handle(_FILE_INPUT_JS)).as_element()
+    near = (await target.evaluate_handle(_FILE_INPUT_JS, False)).as_element()
+    if near is not None:
+        return near
+    far = (await target.evaluate_handle(_FILE_INPUT_JS, True)).as_element()
+    if far is None or not await _in_a_frame_below(target):
+        return far
+    logger.info(
+        "   ⛔ The page's only file field is far from the element, and a frame of the page holds "
+        "another one (signal: far-file-input-refused)"
+    )
+    return None
+
+
+async def _in_a_frame_below(target) -> bool:
+    """True when a frame inside the document of ``target`` holds a file input. Read through Playwright,
+    which enters a frame of another site too. A frame that does not answer does not count."""
+    own = await target.owner_frame()
+    frames = list(own.child_frames) if own else []
+    for frame in frames:
+        frames.extend(frame.child_frames)
+    return any(await asyncio.gather(*(_holds_file_input(frame) for frame in frames)))
+
+
+async def _holds_file_input(frame) -> bool:
+    try:
+        count = frame.locator('input[type="file"]').count()
+        return await asyncio.wait_for(count, FIT_READ_TIMEOUT_MS / 1000) > 0
+    except Exception as e:
+        logger.info(
+            f"   A frame could not be searched for a file field ({type(e).__name__}) "
+            f"(signal: far-file-input-frame-unreadable)"
+        )
+        return False
 
 
 async def file_flaw(target) -> str:
@@ -114,3 +174,9 @@ async def box_state(target, hidden_input=None, press: bool = False) -> dict | No
     if state is None and hidden_input is not None:
         state = await hidden_input.evaluate(_BOX_JS, press, timeout=FIT_READ_TIMEOUT_MS)
     return state
+
+
+async def under_own_part(target) -> bool:
+    """True when what covers the Locator ``target`` is a part of the box's own widget. Raises when the
+    page cannot be read."""
+    return await target.evaluate(_OWN_COVER_JS, timeout=FIT_READ_TIMEOUT_MS)

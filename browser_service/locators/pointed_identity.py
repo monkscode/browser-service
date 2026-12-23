@@ -132,6 +132,9 @@ RELATION_JS = f"""
     // The one control of its kind beside the target. A container is never proven, and neither
     // is the body: an overlay's common ancestor with any page control is the body.
     if (nearestControl(el) !== el) return '';
+    // The button that sends a form never stands for its file field; a "Browse" outside a form does.
+    const by = nearestControl(t);
+    if (el.type === 'file' && by && by.form && ['submit', 'image'].includes(by.type)) return '';
     // Beside a control only a form field stands for it: a label of nothing, a button or a link does
     // not act on it. Kept: a drawn switch (a label with no text), a label around or inside the target
     // whose control, if any, is inside the target, and a combobox with its own text field, either way

@@ -45,6 +45,8 @@ from browser_service.prompts.templates import (
     STRICT_SCOPE_RULES,
     THEN_STEPS_NOTE,
     UNIQUENESS_REQUIREMENT,
+    UNTIL_CLICKS,
+    UNTIL_NOTE,
     UPLOAD_NOTE,
     WORKFLOW_STEPS_LEGACY,
 )
@@ -96,6 +98,16 @@ def then_steps(elem: Dict[str, Any]) -> List[str]:
             f"the agent (signal: then-step-not-known)"
         )
     return known
+
+
+def until_steps(elements: List[Dict[str, Any]]) -> int:
+    """The agent steps the plan's loops of clicks may take, beside the steps every element has."""
+    loops = [
+        elem
+        for elem in elements
+        if any(step.startswith("click it again until ") for step in then_steps(elem))
+    ]
+    return UNTIL_CLICKS * len(loops)
 
 
 def _render_element_lines(idx: int, elem: Dict[str, Any]) -> List[str]:
@@ -280,6 +292,8 @@ def build_workflow_prompt(
     # Explained only in a plan that holds one: any other prompt stays byte for byte as it was.
     asked = [step_action(elem) for elem in elements]
     notes = THEN_STEPS_NOTE if "→ then YOU: " in elements_str else ""
+    loops = re.search(r"→ then YOU: .*click it again until ", elements_str)
+    notes += UNTIL_NOTE if loops else ""
     notes += UPLOAD_NOTE if "upload" in asked else ""
     notes += HOVER_NOTE if "hover" in asked else ""
     notes += SHOWS_NOTE if '(action: get_text, shows "' in elements_str else ""

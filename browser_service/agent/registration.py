@@ -93,6 +93,7 @@ from browser_service.locators.step_target import (
     box_state,
     file_flaw,
     hidden_input_of,
+    under_own_part,
 )
 from browser_service.prompts.workflow import file_name, step_action, then_steps
 
@@ -1156,6 +1157,20 @@ def _not_performed(action: str, why: str) -> tuple[str, str]:
 # How long a clicked box may take to change (a switch that asks its server first).
 _BOX_WAIT_S = 3.0
 
+# Playwright's call log, a part of its error text, holds this line once a click was sent to the page.
+_CLICK_SENT = "performing click action"
+
+
+async def _click_once(loc, **how) -> None:
+    """One click; raises only when none was sent. A script that keeps the page busy makes Playwright give
+    up on a click that landed. What the click opens is not waited for: a slow page would raise too."""
+    try:
+        await loc.click(no_wait_after=True, **how)
+    except Exception as e:
+        if _CLICK_SENT not in str(e):
+            raise
+        logger.info(f"   🖱️ the click was sent, then {type(e).__name__} (signal: click-sent-raised)")
+
 
 async def _set_box(
     loc, hidden_input, action: str, element_id: str, performed_actions: set, refused_actions
@@ -1163,10 +1178,11 @@ async def _set_box(
     """Tick or untick the box ``loc`` leads to: read its state, click only when it differs, read it again.
     None for a toggle button, which the caller clicks. ``hidden_input``: see ``box_state``.
 
-    One click, never a second. It is a normal click; a box that cannot take one (zero size, not
-    displayed, under a drawn box) is pressed in the page. No forced click between the two: it lands on
-    whatever covers the box, a cookie bar for one. Playwright's own ``check()`` is not used: it waits
-    for a visible input, so it fails on most styled boxes.
+    One click, never a second. It is a normal click. A box under a part of its own widget is clicked
+    there, as the test clicks it: such a library listens on its drawn part only (``under_own_part``).
+    Any other box that cannot take a click (zero size, not displayed, under a cookie bar) is pressed in
+    the page. No forced click on those: it lands on whatever covers the box. Playwright's own ``check()``
+    is not used: it waits for a visible input, so it fails on most styled boxes.
     What no later call can change (a ticked radio to untick, a state that did not change) joins
     ``refused_actions``."""
     tick = action == "check"
@@ -1194,11 +1210,14 @@ async def _set_box(
         )
     try:
         try:
-            await loc.click(timeout=5000)
+            await _click_once(loc, timeout=5000)
         except Exception:
-            # the click may have landed before it raised
+            # none was sent; the page may have changed the box itself since
             if (await box_state(loc, hidden_input) or state)["ticked"] is not tick:
-                await box_state(loc, hidden_input, press=True)
+                if await under_own_part(loc):
+                    await _click_once(loc, force=True, timeout=2000)
+                else:
+                    await box_state(loc, hidden_input, press=True)
     except Exception as e:
         return _not_performed(action, f"it could not be clicked ({type(e).__name__})")
     end = time.monotonic() + _BOX_WAIT_S
@@ -1230,9 +1249,13 @@ async def _set_box(
 _PLACEHOLDER = b"Placeholder file, sent while the test was written.\n"
 
 
-async def _set_file(loc, path: str, element_id: str, performed_actions: set) -> tuple[str, str]:
+async def _set_file(
+    loc, path: str, element_id: str, performed_actions: set, refused_actions
+) -> tuple[str, str]:
     """Give the file input a placeholder under the name in ``path``, a path of the user's machine: its
     folder is dropped and nothing is opened here. No click: that opens a file dialog.
+    When the giving itself raises, the file may be in (a script that works on it for long): the element
+    joins ``refused_actions``, so no later call gives it again. A flaw found before can be tried again.
     shortcut: a page that reads the content (an image preview, a CSV import) refuses the placeholder and
     shows its error; upgrade when a user's own file can be sent."""
     name = file_name(path)
@@ -1241,13 +1264,21 @@ async def _set_file(loc, path: str, element_id: str, performed_actions: set) -> 
     kind = mimetypes.guess_type(name)[0] or "application/octet-stream"
     try:
         flaw = await file_flaw(loc)
-        if flaw:
-            return _not_performed("upload", flaw)
+    except Exception as e:
+        flaw = f"the page did not take the file ({type(e).__name__})"
+    if flaw:
+        return _not_performed("upload", flaw)
+    try:
         await loc.set_input_files(
             {"name": name, "mimeType": kind, "buffer": _PLACEHOLDER}, timeout=5000
         )
     except Exception as e:
-        return _not_performed("upload", f"the page did not take the file ({type(e).__name__})")
+        if refused_actions is not None:
+            refused_actions.add(element_id)
+        return _not_performed(
+            "upload",
+            f"giving the file raised {type(e).__name__}; the page may have taken it, do not repeat it",
+        )
     performed_actions.add(element_id)
     return f"\n✅ AUTO-ACTION COMPLETE: gave the page a placeholder named '{name}'", "auto_ok"
 
@@ -1271,7 +1302,8 @@ async def _do_interaction_playwright(
 ):
     """Playwright fallback with layered retry chains.
 
-    refused_actions and hidden_input are for a check / uncheck step (``_set_box``).
+    refused_actions is for a check / uncheck / upload step (``_set_box``, ``_set_file``), hidden_input
+    for a check / uncheck step.
 
     secret is the NAME when value is an org secret: every note and log line shows
     ``<NAME>`` where it would show the value or the field's read-back, and an exception
@@ -1622,7 +1654,7 @@ async def _do_interaction_playwright(
             )
 
         elif action == "upload":
-            return await _set_file(loc, value, element_id, performed_actions)
+            return await _set_file(loc, value, element_id, performed_actions, refused_actions)
 
         elif action == "hover":
             # The pointer stays, so what opened is open for the next element. Never forced: on a

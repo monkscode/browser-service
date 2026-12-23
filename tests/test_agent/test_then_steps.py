@@ -12,6 +12,7 @@ import pytest
 
 from browser_service.agent.registration import register_custom_actions
 from tests.test_agent.page_service import Service, found, open_page, shipped
+from tests.test_agent.test_element_closes import REASONS
 from tests.test_agent.test_element_verifier_wiring import FOUND, _run
 
 A, B, C = "elem_1", "elem_2", "elem_3"
@@ -113,6 +114,26 @@ async def test_nothing_is_left_to_do_after_the_last_element():
     )
     assert results[0].is_done is True  # no element follows: the page behind the key is not needed
     assert results[0].long_term_memory == "elem_1 ✅ input performed · validated = css=#pick"
+
+
+@pytest.mark.parametrize("why", ["miss", "mismatch", "identity", "read-address", "no-evidence"])
+@pytest.mark.parametrize("spec", [CLICK, {**READS[0], "id": A}], ids=["click", "read"])
+async def test_nothing_is_to_do_after_an_element_that_was_not_found(spec, why):
+    """ "go back" without the element would leave the page the next one is on. Asked again, NOT FOUND,
+    closed, and asked once more when closed: none of these replies names the step, nor how to do it."""
+    engine, verdict = REASONS[why]
+    results, _ = await _run(
+        [A] * 4 + [B],
+        [verdict] * 3 + ["match"] if verdict else ["match"],
+        engines=[engine] * 3 + [None, FOUND],
+        elements=[{**spec, "then": ["go back"]}, *READS],
+        interaction=_acting(),
+    )
+    *lost, following = results
+    assert "was not found after 3 tries" in lost[3].extracted_content
+    for reply in [*lost, following]:
+        said = f"{reply.extracted_content}{reply.error}{reply.long_term_memory}"
+        assert "go back" not in said and "go_back" not in said
 
 
 @pytest.mark.parametrize("then", [None, [], "press Enter", ["type shoes"], [""], [7]], ids=repr)

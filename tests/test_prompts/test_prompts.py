@@ -34,6 +34,8 @@ from browser_service.prompts.templates import (
     HOVER_NOTE,
     SHOWS_NOTE,
     THEN_STEPS_NOTE,
+    UNTIL_CLICKS,
+    UNTIL_NOTE,
     UPLOAD_NOTE,
 )
 from browser_service.prompts.workflow import build_workflow_prompt
@@ -555,6 +557,17 @@ class TestThenSteps:
         assert line == f'   - elem_1: the box (action: input, value: "shoes") → then YOU: {words}'
         assert THEN_STEPS_NOTE.strip() in prompt
 
+    def test_the_step_waits_for_a_found_element(self):
+        """NOT FOUND is an answer too, and "go back" would then leave the page."""
+        assert "after find_unique_locator has found that element" in THEN_STEPS_NOTE
+
+    def test_only_a_plan_with_a_loop_is_told_where_it_ends(self):
+        loop = 'click it again until the month shows "May 2026"'
+        prompt, _ = _step_lines({**SEARCH_BOX, "then": [loop]})
+        assert f"{UNTIL_CLICKS} clicks" in UNTIL_NOTE and UNTIL_NOTE.strip() in prompt
+        for then in (["press Enter"], ["click it again", "go back"], []):
+            assert UNTIL_NOTE.strip() not in _step_lines({**SEARCH_BOX, "then": then})[0]
+
     def test_only_the_carrying_element_is_marked(self):
         other = {"id": "elem_2", "description": "the title", "action": "get_text"}
         _, lines = _step_lines({**SEARCH_BOX, "then": ["press Enter"]}, other)
@@ -594,7 +607,7 @@ class TestThenSteps:
         plain, lines = _step_lines(*plan)
         assert lines[1] == "   - elem_2: the price (action: get_text)"
         assert _step_lines(*[{**e, "then": [], "shows": ""} for e in plan])[0] == plain
-        for note in (THEN_STEPS_NOTE, UPLOAD_NOTE, HOVER_NOTE, SHOWS_NOTE):
+        for note in (THEN_STEPS_NOTE, UNTIL_NOTE, UPLOAD_NOTE, HOVER_NOTE, SHOWS_NOTE):
             assert note.strip() not in plain
 
     def test_a_hover_is_explained(self):

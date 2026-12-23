@@ -51,6 +51,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from browser_service.prompts.templates import UNTIL_CLICKS
+
 FIXTURES_DIR = Path(__file__).resolve().parents[1] / "test_locators" / "locator_fixtures"
 
 # --------------------------------------------------------------------------
@@ -1196,6 +1198,29 @@ class TestAgentConfiguration:
         )
 
         assert workflow_harness.agent.run_calls == [1 + 3 * 6 + 1 + 8]
+
+    @pytest.mark.parametrize(
+        "thens, loops",
+        [
+            ([["press Enter"], ["click it again", "go back"], []], 0),
+            ([['click it again until the month shows "May"', "go back"], [], []], 1),
+            ([['click it again until a shows "1"'], ['click it again until b shows "2"'], None], 2),
+            ([["click it again until it works"], "click it again until a", [7]], 0),
+        ],
+        ids=["no-loop", "one", "two", "no-known-step"],
+    )
+    def test_a_loop_of_clicks_has_its_own_steps(self, workflow_harness, thens, loops):
+        arm(workflow_harness, [])
+
+        run_workflow(
+            workflow_harness,
+            elements=[
+                {"id": f"elem_{i}", "description": "x", "action": "click", "then": then}
+                for i, then in enumerate(thens)
+            ],
+        )
+
+        assert workflow_harness.agent.run_calls == [1 + 3 * 6 + 1 + 8 + loops * UNTIL_CLICKS]
 
     def test_viewport_is_pinned(self, workflow_harness):
         """Vision coordinates only match Playwright's if the viewport is fixed."""

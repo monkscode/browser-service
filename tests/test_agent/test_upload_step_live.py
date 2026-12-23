@@ -11,9 +11,11 @@ label in front of it: the test's ``Upload File By Selector`` acts on nothing els
 
 import asyncio
 import logging
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from playwright.async_api import Error, Frame
 
 from browser_service.agent.registration import _do_interaction
 from browser_service.config import config
@@ -162,6 +164,137 @@ async def test_what_leads_to_no_single_file_input_is_refused(shape, caplog):
         assert "(signal: step-target-no-file-input)" in caplog.text
 
 
+# A field far from what the agent pointed at, hidden and tied to nothing: a drop zone's, or somebody else's.
+FAR = (
+    '<div><div><div><div class="zone b">Upload your CV</div></div></div></div>{}'
+    f'<input type="file" id="far" {HIDDEN}>'
+)
+FIELD = "<input type=file id=cv>"
+
+
+async def _far(page, *frames):
+    """One upload call on FAR, served from shop.test, beside a frame per ``frames`` (each its own site)."""
+    sites = {f"https://site{n}.test/": body for n, body in enumerate(frames)}
+    boxes = "".join(f'<iframe src="{site}"></iframe>' for site in sites)
+
+    async def serve(route):
+        body = sites.get(route.request.url, WATCH + FAR.format(boxes) + RESULT)
+        await route.fulfill(body=body, content_type="text/html")
+
+    await page.route("**/*", serve)
+    await page.goto("https://shop.test/")
+    result = await Service(page, _steps()).call(".b", expected_text="Upload your CV")
+    return result, [name for _, name, *_ in await _got(page, 0)]
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [FIELD, f"<iframe srcdoc='{FIELD}'></iframe>"],
+    ids=["in-the-frame", "in-a-frame-of-the-frame"],
+)
+async def test_a_far_field_is_not_taken_when_a_frame_holds_one(frame, caplog):
+    """The real field is in the frame, the page's own hidden one is a chat widget's."""
+    async with open_page() as page:
+        with caplog.at_level(logging.INFO):
+            result, got = await _far(page, "<p>ad</p>", frame)
+        assert not found(result) and got == []
+        assert "(signal: far-file-input-refused)" in caplog.text
+
+
+@pytest.mark.parametrize("frames", [(), ("<p>ad</p>",), ("<p>ad</p>", "<input>")], ids=len)
+async def test_a_drop_zone_keeps_its_far_field_beside_other_frames(frames):
+    async with open_page() as page:
+        result, got = await _far(page, *frames)
+        assert shipped(result) == "id=far", result.extracted_content
+        assert got == ["report.pdf"]
+
+
+@pytest.mark.parametrize("answer", [Error("Frame was detached"), 60], ids=["raises", "silent"])
+async def test_a_frame_that_cannot_be_read_does_not_count(answer, caplog, monkeypatch):
+    """Faked: a frame whose script hangs would hang the whole page here (one process)."""
+
+    def count():
+        if isinstance(answer, Error):
+            raise answer
+        return asyncio.sleep(answer)
+
+    monkeypatch.setattr(Frame, "locator", lambda _self, _selector: SimpleNamespace(count=count))
+    async with open_page() as page:
+        with caplog.at_level(logging.INFO):
+            result, got = await _far(page, FIELD)
+        assert shipped(result) == "id=far" and got == ["report.pdf"]
+        assert "(signal: far-file-input-frame-unreadable)" in caplog.text
+
+
+async def test_a_far_field_inside_a_frame_is_judged_by_that_frames_own_frames():
+    """The frame that holds the drop zone holds its field too: that is no other frame's field."""
+    inner = FAR.format("").replace('"', "'")
+    async with open_page(
+        f'<iframe id="i" width="600" height="300" srcdoc="{inner}"></iframe>'
+    ) as page:
+        frame = 'iframe[id="i"]'
+        service = Service(page, _steps(), index={5: f"{frame} >>> .b", 6: frame})
+        result = await service.call(f"{frame} >>> .b", element_index=5)
+        assert shipped(result) == f"{frame} >>> id=far", result.extracted_content
+
+
+# name -> the page with its file field #f and its button #up
+FORMS = {
+    "submit-input": '<form><input type="file" id="f"><input type="submit" id="up" value="Upload"></form>',
+    "submit-button": '<form><input type="file" id="f"><button type="submit" id="up">Upload</button></form>',
+}
+NO_FORM = {
+    "beside-it": '<div><input type="file" id="f"><button id="up">Upload</button></div>',
+    "own-boxes": '<div><div><input type="file" id="f"></div><div><button id="up">Upload</button></div></div>',
+}
+PRESSES = """<script>let presses = 0; addEventListener('click', e => {
+  if (e.target.closest('#up')) { presses++; e.preventDefault(); } }, true);</script>"""
+
+
+async def _uploaded(page):
+    upload, after = _steps()
+    click = {"id": "elem_2", "action": "click", "description": "Upload button", "group": False}
+    service = Service(page, [upload, click, {**after, "id": "elem_3"}], index={3: "#f", 4: "#up"})
+    assert shipped(await service.call("#f", element_index=3)) == "id=f"
+    return service
+
+
+async def _ships_the_button(page, result):
+    assert found(result), result.extracted_content
+    assert await page.locator(shipped(result)).get_attribute("id") == "up"
+    assert await page.evaluate("presses") == 1
+
+
+@pytest.mark.parametrize("form", FORMS)
+async def test_the_button_that_sends_the_form_is_not_its_file_field(form):
+    async with open_page(WATCH + PRESSES + FORMS[form] + RESULT) as page:
+        service = await _uploaded(page)
+        result = await service.call("#up", "elem_2", element_index=4, expected_text="Upload")
+        await _ships_the_button(page, result)
+
+
+async def test_the_words_inside_that_button_are_not_the_file_field_either():
+    """Pointed at without a number: asked again, and then found."""
+    form = '<form><input type="file" id="f"><button id="up"><span>Upload</span></button></form>'
+    async with open_page(WATCH + PRESSES + form + RESULT) as page:
+        service = await _uploaded(page)
+        first = await service.call("#up span", "elem_2", expected_text="Upload")
+        assert not found(first) and "<input id=f type=file>" in first.error
+        assert await page.evaluate("presses") == 0
+        again = await service.call("#up span", "elem_2", element_index=4, expected_text="Upload")
+        await _ships_the_button(page, again)
+
+
+async def test_limit_an_upload_button_outside_a_form_still_ships_the_file_field():
+    """Stated limit, not wanted: a script's "Upload" and a "Browse" look alike there, and "Browse" stands
+    for its field (test_identity_gate_fixtures.py, form-field-beside-button)."""
+    for html in NO_FORM.values():
+        async with open_page(WATCH + PRESSES + html + RESULT) as page:
+            service = await _uploaded(page)
+            result = await service.call("#up", "elem_2", element_index=4, expected_text="Upload")
+            assert shipped(result) == "id=f"
+
+
 @pytest.mark.parametrize(
     "path, name",
     [
@@ -211,6 +344,33 @@ async def test_a_second_call_uploads_nothing():
             "elem_1 ✅ already performed · validated = id=f · DONE · next: elem_2"
         )
         await asyncio.sleep(0.2)
+        assert len(await _got(page)) == 1
+
+
+async def test_a_file_the_page_works_on_for_long_is_given_once():
+    """The input's own script keeps the page busy, so Playwright gives up although the file is in."""
+    html = """<h1>One</h1><input type="file" id="f" onchange="got.push(this.files[0].name);
+      const end = Date.now() + 6500; if (got.length < 2) while (Date.now() < end);"><script>const got = [];</script>"""
+    async with open_page(html) as page:
+        service = Service(page, _steps(), index={5: "#f"})
+        first = await service.call("#f", element_index=5)
+        why = "upload NOT performed: giving the file raised TimeoutError; the page may have taken it, do not repeat it"
+        assert f"elem_1 ⚠️ {why}" in first.long_term_memory and why in first.extracted_content
+        assert first.long_term_memory.endswith(" · next: elem_2")
+        assert await page.evaluate("got") == ["report.pdf"]  # waits until the page is free again
+        again = await service.call("#f", element_index=5)
+        assert again.long_term_memory == "elem_1 validated = id=f · next: elem_2"
+        assert await page.evaluate("got") == ["report.pdf"]
+
+
+async def test_a_flaw_found_before_the_file_is_given_can_be_tried_again():
+    async with open_page(WATCH + '<input type="file" id="f" disabled>' + RESULT) as page:
+        service = Service(page, _steps(), index={5: "#f"})
+        first = await service.call("#f", element_index=5)
+        assert "upload NOT performed: it is disabled" in first.long_term_memory
+        await page.evaluate("document.getElementById('f').disabled = false")
+        again = await service.call("#f", element_index=5)
+        assert "✅ upload performed" in again.long_term_memory
         assert len(await _got(page)) == 1
 
 
@@ -288,7 +448,7 @@ async def test_a_covered_input_gets_the_file_and_the_cover_no_click():
         (
             '<input type="file" id="f" webkitdirectory>',
             "a.pdf",
-            "the page did not take the file (Error)",
+            "giving the file raised Error; the page may have taken it, do not repeat it",
         ),
     ],
     ids=["disabled", "fieldset", "no-name", "folder", "dots", "button", "gone", "wants-a-folder"],

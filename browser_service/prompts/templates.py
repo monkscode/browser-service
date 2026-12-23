@@ -248,8 +248,15 @@ VALIDATION GUARANTEE:
 THEN_STEPS_NOTE = """
 "→ then YOU:" names what the test does right after that element's own action. find_unique_locator
 does NOT do it. Do it yourself, in the order given, with send_keys (a key), click (the element's
-[number]) or go_back: after find_unique_locator has answered for that element, before you look for
+[number]) or go_back: after find_unique_locator has found that element, before you look for
 the next one. It belongs to the plan: no rule below against extra or repeated actions forbids it.
+"""
+# How often the agent clicks for one "click it again until ...": its own steps in the budget too
+# (prompts/workflow.py, until_steps).
+UNTIL_CLICKS = 12
+UNTIL_NOTE = f"""
+"click it again until ...": look at the page after every click. Stop when it shows that text, and after
+{UNTIL_CLICKS} clicks also when it does not: then go on.
 """
 UPLOAD_NOTE = """
 upload: find_unique_locator gives the page the file itself (a small placeholder with that name).
@@ -422,7 +429,7 @@ Process elements IN THE ORDER THEY ARE LISTED. For each element:
      select_id (getElementById) → JS sibling traversal → click-to-open. All others: native label
      → native value → click-to-open. Handles <select>, ARIA, Tom Select, Select2, Bootstrap.
      "✅" = succeeded.
-   • get_text/get_attribute/other: locator stored only, no interaction performed.
+   • get_text/get_attribute: locator stored only, no interaction performed.
 
    If "⚠️ Automated ... failed" with "FALLBACK REQUIRED: Call ...":
      An element index is available. Execute the specified browser-use native action BEFORE

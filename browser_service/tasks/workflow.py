@@ -199,6 +199,7 @@ from browser_service.browser import capture_session_pid, cleanup_browser_resourc
 # Import local modules
 from browser_service.config import config
 from browser_service.prompts import build_system_prompt, build_workflow_prompt
+from browser_service.prompts.workflow import until_steps
 from browser_service.utils.json_parser import extract_json_for_element
 from browser_service.utils.metrics import record_workflow_metrics
 
@@ -760,7 +761,8 @@ def process_workflow_task(
             # Calculate dynamic max_steps based on workflow complexity
             # Formula: navigate(1) + process_elements(elements * 6: three tries with a look between them) + done(1) + buffer(8)
             # Buffer increased from 5 to 8 for browser-use 0.12.0 agent planning overhead (2-3 steps)
-            dynamic_max_steps = 1 + (len(elements) * 6) + 1 + 8
+            # until_steps: the clicks the agent makes itself for a "click it again until ..."
+            dynamic_max_steps = 1 + (len(elements) * 6) + 1 + 8 + until_steps(elements)
             logger.info(f"📊 Dynamic max_steps: {dynamic_max_steps} (for {len(elements)} elements)")
 
             # NOTE: Element sequencing is handled by the AI agent based on:

@@ -195,8 +195,8 @@ async def test_locate_only_step_with_a_target_proceeds(page, cascade):
 async def test_wordless_call_no_later_check_proves_is_refused_even_on_a_target(
     page, cascade, kwargs, counted
 ):
-    """Value reads keep bs #72's refusal unless the candidate names one empty element (it
-    counts 0 here); so do select steps, locate-only collections (no gate, no verifier) and every
+    """Value reads keep bs #72's refusal unless the candidate names one empty element, or names
+    nothing (it counts 0 here) and an empty display lies under the point (none does); so do select steps, locate-only collections (no gate, no verifier) and every
     step with the flag off. The hit-test is not even run."""
     target = AsyncMock(return_value=object())
     with patch("browser_service.agent.actions.pointed_target", new=target):
@@ -206,7 +206,8 @@ async def test_wordless_call_no_later_check_proves_is_refused_even_on_a_target(
     assert result["evidence"] == "none"
     target.assert_not_awaited()
     if counted:
-        assert page.locator.call_args_list == [call("id=status")]
+        # once as a named target, once more before the point may stand in for it
+        assert page.locator.call_args_list == [call("id=status")] * 2
     else:
         page.locator.assert_not_called()
     cascade.assert_not_called()
@@ -227,8 +228,10 @@ async def test_a_wordless_read_whose_candidate_names_no_empty_element_is_refused
     page, cascade, caplog, frame, text
 ):
     empty = AsyncMock(return_value=False)
+    by_point = AsyncMock(return_value=None)  # nor is an empty display under the point
     with (
         patch("browser_service.agent.actions.empty_named_target", new=empty),
+        patch("browser_service.agent.actions.empty_point_address", new=by_point),
         caplog.at_level(logging.INFO, logger="browser_service.agent.actions"),
     ):
         result = await _call(
@@ -241,6 +244,7 @@ async def test_a_wordless_read_whose_candidate_names_no_empty_element_is_refused
 
     root = page.frame_locator.return_value if frame else page
     empty.assert_awaited_once_with(root, "id=status")
+    by_point.assert_awaited_once_with(page, frame, "id=status", (120, 340))
     assert result["error_type"] == "NoElementEvidence"
     assert result["error"] == ERROR
     assert result["evidence"] == "none"
@@ -299,10 +303,16 @@ async def test_out_of_scope_calls_never_ask_for_an_empty_named_target(
     page, cascade, no_target, kwargs
 ):
     empty = AsyncMock(return_value=True)
-    with patch("browser_service.agent.actions.empty_named_target", new=empty):
+    by_point = AsyncMock(return_value=None)
+    with (
+        patch("browser_service.agent.actions.empty_named_target", new=empty),
+        patch("browser_service.agent.actions.empty_point_address", new=by_point),
+    ):
         result = await _call(page, **{"candidate_locator": "id=status", **kwargs})
 
     empty.assert_not_awaited()
+    # a value read without a candidate is the one of these the point may answer
+    assert by_point.await_count == (kwargs == {"action": "get_text", "candidate_locator": None})
     assert "empty_named_read" not in result
 
 

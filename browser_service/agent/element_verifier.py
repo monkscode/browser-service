@@ -191,11 +191,14 @@ OWN_FACTS_JS = """(el) => {
 
 async def read_element_facts(target, timeout_ms: int = 2000, own: bool = False) -> dict | None:
     """The facts of the element ``target`` (a Playwright Locator) points at; None on any failure.
-    ``own`` adds the element's own class and, when its text is empty, ``own_text`` "(empty)"."""
+    ``own`` (a read of one empty display) adds the element's own class and, when its text is empty,
+    ``own_text`` "(empty)"; it drops the item's text and position, which speak of its neighbours."""
     try:
         facts = await target.evaluate(ELEMENT_FACTS_JS, timeout=timeout_ms)
         if own and isinstance(facts, dict) and facts:
             facts = {**facts, **await target.evaluate(OWN_FACTS_JS, timeout=timeout_ms)}
+            for neighbours in ("item_text", "item_position"):
+                facts.pop(neighbours, None)
     except Exception as exc:
         logger.info("element-facts-unavailable: %s", type(exc).__name__)
         return None

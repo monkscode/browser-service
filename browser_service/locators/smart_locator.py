@@ -11,7 +11,7 @@ import math
 import re
 from typing import Any, Optional
 
-from browser_service.locators.action_fit import check_action_fit
+from browser_service.locators.action_fit import FIT_READ_TIMEOUT_MS, check_action_fit
 from browser_service.locators.css_tokens import css_attr, css_class, css_id, quote_value, robot_safe
 from browser_service.locators.frame_locator import add_frame, apply_frame_to_result, strip_frame
 from browser_service.locators.hidden_value import (
@@ -20,6 +20,7 @@ from browser_service.locators.hidden_value import (
     node_hides_value,
     node_text,
 )
+from browser_service.locators.read_target import OWN_TEXT_JS, own_texts_match
 from browser_service.locators.stability import (
     POSITIONAL,
     STABLE,
@@ -940,10 +941,19 @@ def unanchored_row_datum(
     return anchor
 
 
+def many_matches_error(count: int, performed: bool = False) -> str:
+    """What the agent reads when only an address matching ``count`` elements was found for one element.
+
+    ``performed``: the step clicks, types or selects. It acts on one element, so a list is no way out."""
+    offer = "" if performed else ", or is_collection=true if the step means all of them"
+    return f"it matches {count}. Send the one you mean{offer}"
+
+
 def _should_treat_as_collection(
     is_collection: Optional[bool],
     element_description: Optional[str],
     row_anchor_text: Optional[str],
+    group_mark: Optional[bool] = None,
 ) -> bool:
     """STEP 0.5 gate: does this request want the WHOLE collection, or one
     row's item?
@@ -964,11 +974,15 @@ def _should_treat_as_collection(
     rows", ...), which false-positives on per-row action descriptions like
     "the 'edit' link ... in the first data table" (the table reference there
     scopes WHICH row to click, not "give me every row").
+
+    ``group_mark`` is NLRF's own word for the step: with False the description does not vote.
     """
     if row_anchor_text:
         return False
     if is_collection is True:
         return True
+    if group_mark is False:
+        return False
     return bool(element_description) and _is_collection_element({}, element_description)
 
 
@@ -2543,6 +2557,7 @@ async def _find_element_via_accessibility(
     search_context=None,
     iframe_context: Optional[str] = None,
     is_collection: Optional[bool] = None,  # Agent's flag; False refuses many (bs #93)
+    group_mark: Optional[bool] = None,  # NLRF's word; False: no table detection, one element
 ) -> Optional[dict]:
     """
     STEP 2.5: Accessibility API Fallback Strategy
@@ -2586,7 +2601,11 @@ async def _find_element_via_accessibility(
     table_keywords = ["table", "grid", "row", "rows", "cell", "data", "result", "record", "entry"]
     is_table_request = any(kw in desc_lower for kw in table_keywords)
 
-    if is_table_request:
+    if is_table_request and group_mark is False and is_collection is not True:
+        logger.info(
+            "   📌 TABLE ROWS NOT TRIED: the plan says one element (signal: mark-false-refuses-many)"
+        )
+    elif is_table_request:
         logger.info("   🔍 Description suggests table/grid - trying table detection")
         table_result = await _find_table_via_accessibility(ctx, x, y, expected_text)
 
@@ -2721,7 +2740,7 @@ async def _find_element_via_accessibility(
             "unique": count == 1 and not role_is_collection,
             "role": role,
             "accessible_name": accessible_name,
-            "element_type": role,
+            "element_type": role if count == 1 else "collection",  # NLRF reads a group by it
             "strategy": "accessibility_role",
         }
 
@@ -2980,6 +2999,7 @@ async def _generate_locators_from_element_data(
     is_collection: Optional[
         bool
     ] = None,  # Agent's explicit collection flag; gates the no-text walk (bs #33)
+    group_mark: Optional[bool] = None,  # NLRF's word for the step; None = an older NLRF
 ) -> Optional[dict]:
     """
     Generate and validate locators from element_data extracted from browser-use DOM.
@@ -3369,7 +3389,9 @@ async def _generate_locators_from_element_data(
             and is_collection is False
             # Only where TEXT-FIRST will not run: a keyword collection request (description words). The gate is
             # False on a named row anchor, so that row keeps owning the pick (its rescue skips xpath).
-            and _should_treat_as_collection(is_collection, element_description, row_anchor_text)
+            and _should_treat_as_collection(
+                is_collection, element_description, row_anchor_text, group_mark
+            )
             and expected_norm
             and " ".join(str(element_data.get("textContent") or "").split()) == expected_norm
         ):
@@ -4166,6 +4188,22 @@ async def _validate_strategy_candidates(
     return validated_locators
 
 
+async def _nameless_role_shows(search_context, locator: str, expected_text: str) -> bool:
+    """A role locator without a name says nothing about the text (a unique ``main`` or ``list`` holds
+    every text of the page), so one of the element's OWN texts must equal it. A form field that shows
+    nothing cannot contradict a text (its label may not be tied to it): it stands as before."""
+    try:
+        own = await search_context.locator(locator).evaluate(
+            f"el => [(el.localName || ''), ({OWN_TEXT_JS})(el)]", timeout=FIT_READ_TIMEOUT_MS
+        )
+        tag, texts = own
+    except Exception:
+        return False
+    if tag in ("input", "textarea", "select") and not any(texts):
+        return True
+    return own_texts_match(texts, expected_text)
+
+
 async def _returned_string_matches(
     search_context, result: dict, iframe_context: Optional[str]
 ) -> bool:
@@ -4202,6 +4240,8 @@ async def find_unique_locator_at_coordinates(
     row_anchor_text: Optional[str] = None,  # Row-identifying datum from the QA step (G1/Task B)
     action: Optional[str] = None,  # Step action (E2a); None = no fitness rule
     skip_element_data_step: bool = False,  # actions.py's second pass after a step0_volatile answer
+    group_mark: Optional[bool] = None,  # NLRF's ``group`` for the step; None = an older NLRF
+    performed: bool = False,  # a click / typing / select step; ``action`` is None in the last search
 ) -> dict:
     """
     Find a unique locator for an element using a semantic-first approach.
@@ -4242,6 +4282,9 @@ async def find_unique_locator_at_coordinates(
         iframe_context: Optional iframe locator (e.g., 'iframe[id="main"]') for composite locator generation.
         skip_element_data_step: When True, STEP 0 does not run and the request is never treated as a
                        collection (STEP 0 already proved ONE unique element); the steps after it run as usual.
+        group_mark: What NLRF's plan says of the step. False: the description's words and the table
+                       detection never answer with many matches. True / None: they vote as before.
+        performed: The step acts on one element: the many-matches reply offers no list.
 
     Returns:
         Dict with best_locator, all_locators, validation_summary, validation_method, semantic_match
@@ -4393,6 +4436,7 @@ async def find_unique_locator_at_coordinates(
             row_anchor_text=row_anchor_text,  # Row-scoped rescue for per-row actions (G1)
             action=action,  # E2a fitness rule; None when the flag is off
             is_collection=is_collection,  # Gates the collection handler's no-text walk (bs #33)
+            group_mark=group_mark,
         )
         if result:
             # Add approach metrics for pattern analysis
@@ -4417,7 +4461,7 @@ async def find_unique_locator_at_coordinates(
     explicit_collection = is_collection is True
     # Skip mode: STEP 0 already proved ONE unique element, so a collection word must not skip STEP 1.
     is_collection_request = not skip_element_data_step and _should_treat_as_collection(
-        is_collection, element_description, row_anchor_text
+        is_collection, element_description, row_anchor_text, group_mark
     )
 
     if is_collection_request and expected_text:
@@ -4788,6 +4832,7 @@ async def find_unique_locator_at_coordinates(
         search_context=search_context,
         iframe_context=iframe_context,
         is_collection=is_collection,
+        group_mark=group_mark,
     )
 
     # Validate against expected_text if provided. D1 (dialog-clobber): a
@@ -4795,8 +4840,8 @@ async def find_unique_locator_at_coordinates(
     # — the clobber run accepted role=dialog[...] for 'Sign In' despite
     # logging the mismatch. Task 7 precedent: never return-something-over-
     # fail on a detected contradiction; the coordinate-based approach below
-    # is the next honest step. No expected_text or no accessible_name means
-    # nothing to contradict — accept stands.
+    # is the next honest step. No expected_text means nothing to contradict —
+    # accept stands. A role without a name is compared by its own text.
     semantic_match = True
     if accessibility_result and accessibility_result.get("locator"):
         if expected_text and accessibility_result.get("accessible_name"):
@@ -4812,6 +4857,22 @@ async def find_unique_locator_at_coordinates(
                 f"'{expected_text}' — rejecting the mismatched result "
                 f"(signal: accessibility-mismatch-rejected); falling back "
                 f"to coordinate-based approach"
+            )
+            accessibility_result = None
+        elif (
+            expected_text
+            and not accessibility_result.get("accessible_name")
+            and accessibility_result.get("element_type") != "collection"
+            and not await _nameless_role_shows(
+                search_context,
+                strip_frame(accessibility_result["locator"], iframe_context),
+                expected_text,
+            )
+        ):
+            logger.info(
+                f"   ⛔ Accessibility fallback '{accessibility_result['locator']}' has no name and "
+                f"its own text is not '{expected_text}' — falling back to coordinate-based "
+                f"approach (signal: nameless-role-text-rejected)"
             )
             accessibility_result = None
 
@@ -5411,6 +5472,7 @@ async def find_unique_locator_at_coordinates(
             best_locator = None
     else:
         best_locator = None
+        many_error = ""
 
         # Log failure with detailed breakdown
         logger.error("")
@@ -5434,6 +5496,8 @@ async def find_unique_locator_at_coordinates(
             )
             for loc in non_unique[:3]:  # Show first 3
                 logger.error(f"         • {loc['type']}: count={loc['count']}")
+            if is_collection is not True:
+                many_error = many_matches_error(min(loc["count"] for loc in non_unique), performed)
         if not_found:
             logger.error(f"      - {len(not_found)} locators found no elements")
             for loc in not_found[:3]:  # Show first 3
@@ -5492,6 +5556,9 @@ async def find_unique_locator_at_coordinates(
         "validation_summary": validation_summary,
         "semantic_match": semantic_match,  # NEW: Flag indicating if actual text matches expected
     }
+
+    if best_locator is None and not unique_locators and many_error:
+        result["error"] = many_error
 
     # If semantic mismatch, add warning
     if expected_text and not semantic_match:

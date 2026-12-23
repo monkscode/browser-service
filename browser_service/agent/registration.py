@@ -34,6 +34,7 @@ import asyncio
 import json
 import logging
 import re
+from functools import partial
 from typing import Optional
 
 from browser_service.agent.record_tier import (
@@ -72,6 +73,7 @@ from browser_service.locators.read_change import (
     read_changed_since,
     snapshot_html,
 )
+from browser_service.locators.smart_locator import _should_treat_as_collection
 from browser_service.locators.stability import (
     POSITIONAL,
     STABLE,
@@ -114,6 +116,45 @@ def _select_best_page(browser):
             if pg.url and pg.url not in ("about:blank", ""):
                 return pg
     return None
+
+
+def _collection_flag(
+    flag: Optional[bool],
+    group: Optional[bool],
+    action: str,
+    description: str,
+    row_anchor_text: Optional[str],
+) -> Optional[bool]:
+    """The is_collection the finder gets: many matches are for a group only.
+
+    True: the agent's own flag, or NLRF's ``group`` mark on a step that performs nothing (a click or a
+    typing step acts on one element; there the mark only allows). None: an empty flag from an older NLRF
+    (no mark) whose description words name a collection, today's path. Else False: one element."""
+    if flag is True or (group is True and action not in _PERFORMED_ACTIONS):
+        return True
+    if (
+        flag is None
+        and group is None
+        and _should_treat_as_collection(None, description, row_anchor_text)
+    ):
+        return None
+    return False
+
+
+async def _is_any_of(active_page, target, locators, iframe_context: Optional[str]) -> bool:
+    """True when ``target`` (a Playwright Locator) is the one element that one of ``locators`` finds."""
+    for locator in locators:
+        try:
+            other = _step_locator(active_page, locator, iframe_context)[1]
+            if await other.count() == 1 and await target.evaluate(
+                "(el, other) => el === other",
+                await other.element_handle(timeout=2000),
+                timeout=2000,
+            ):
+                return True
+        except Exception:  # noqa: BLE001 — a locator that finds nothing now is not this element
+            continue
+    return False
 
 
 def _backend_node_id(dom_node) -> Optional[int]:
@@ -789,6 +830,61 @@ async def _event_result_stands(
     return False
 
 
+async def _fill_field(
+    active_page,
+    locator_str: str,
+    iframe_context: str | None,
+    value: str,
+    element_id: str,
+    performed_actions: set,
+    secret: str | None = None,
+) -> tuple[str, str] | None:
+    """Playwright's ``fill``, the call the generated test types with: (note, status), or None when it
+    raised. What the page made of the text stands: a mask, a shortened text, a field that took its
+    value and emptied itself (a second way of typing would give it twice)."""
+    shown = _shown(value, secret)
+    try:
+        _, loc = _step_locator(active_page, locator_str, iframe_context)
+        await loc.fill(value, timeout=5000)
+    except Exception as e:
+        logger.info(f"   ⌨️ {element_id}: fill() raised {type(e).__name__} (signal: fill-raised)")
+        return None
+    performed_actions.add(element_id)
+    try:
+        actual = await loc.input_value(timeout=2000)
+    except Exception:
+        # input_value() unsupported (e.g. contenteditable) — accept fill result
+        return f"\n✅ AUTO-ACTION COMPLETE: Typed '{shown}' (fill, unverified)", "auto_partial"
+    if actual == value:
+        return f"\n✅ AUTO-ACTION COMPLETE: Typed '{shown}' (fill, verified)", "auto_ok"
+    # the page reformatted the value (a mask, maxlength): the test's Fill Text gets the same
+    field_shows = "another value" if secret else f"'{actual}'"
+    return (
+        f"\n✅ AUTO-ACTION COMPLETE: Typed '{shown}' (fill, field shows {field_shows})",
+        "auto_partial",
+    )
+
+
+def _next_step_types(element_specs: dict, element_id: str) -> bool:
+    """True when the plan's element after ``element_id`` is typed or selected too."""
+    ids = list(element_specs)
+    after = ids[ids.index(element_id) + 1 :] if element_id in element_specs else []
+    return bool(after) and element_specs[after[0]].get("action") in ("input", "type", "select")
+
+
+async def _leave_field(active_page, locator_str: str, iframe_context: str | None) -> None:
+    """Take the focus from the filled field, as the test's next typing step does: a suggestion list
+    that is still open covers the next field. A failure changes nothing."""
+    try:
+        _, loc = _step_locator(active_page, locator_str, iframe_context)
+        # fill() types into a label's control, so that is the field to leave
+        await loc.evaluate(
+            "el => ((el.localName === 'label' && el.control) || el).blur()", timeout=2000
+        )
+    except Exception as e:
+        logger.info(f"   the filled field was not left ({type(e).__name__})")
+
+
 # Only a visible container can hold the option the click opened (#40); the list is the record tier's.
 _VISIBLE_CONTAINERS = ", ".join(f"{sel}:visible" for sel in OPTION_SELECTORS)
 
@@ -996,6 +1092,7 @@ async def _do_interaction_playwright(
     iframe_context: str | None = None,
     secret: str | None = None,
     pre_clicked: tuple[int, int] | None = None,
+    fill_raised: bool = False,
 ):
     """Playwright fallback with layered retry chains.
 
@@ -1006,6 +1103,8 @@ async def _do_interaction_playwright(
     pre_clicked is set when the record tier already clicked the opener: the two counts the
     click-to-open tier takes before its own click, taken before that one. The tier then
     skips its click and uses them.
+
+    fill_raised is True when ``fill()`` raised for this field just before: it is not tried again.
 
     Each action type runs through multiple strategies in order, stopping at first success.
     All strategies exhausted → auto_failed. performed_actions.add() only on confirmed success.
@@ -1064,32 +1163,18 @@ async def _do_interaction_playwright(
                 # same contract as the Tom Select JS tiers.
 
             # Tier 1: fill() — fires an input event
-            try:
-                await loc.fill(value, timeout=5000)
-                try:
-                    actual = await loc.input_value(timeout=2000)
-                    if actual == value:
-                        performed_actions.add(element_id)
-                        return (
-                            f"\n✅ AUTO-ACTION COMPLETE: Typed '{shown}' (fill, verified)",
-                            "auto_ok",
-                        )
-                    # the page reformatted the value (a mask, maxlength): the test's Fill Text gets the same
-                    performed_actions.add(element_id)
-                    field_shows = "another value" if secret else f"'{actual}'"
-                    return (
-                        f"\n✅ AUTO-ACTION COMPLETE: Typed '{shown}' (fill, field shows {field_shows})",
-                        "auto_partial",
-                    )
-                except Exception:
-                    # input_value() unsupported (e.g. contenteditable) — accept fill result
-                    performed_actions.add(element_id)
-                    return (
-                        f"\n✅ AUTO-ACTION COMPLETE: Typed '{shown}' (fill, unverified)",
-                        "auto_partial",
-                    )
-            except Exception:
-                pass
+            if not fill_raised:
+                filled = await _fill_field(
+                    active_page,
+                    locator_str,
+                    iframe_context,
+                    value,
+                    element_id,
+                    performed_actions,
+                    secret,
+                )
+                if filled is not None:
+                    return filled
 
             # Tier 3: JS value assignment + dispatch events — last resort
             try:
@@ -1413,7 +1498,7 @@ async def _do_interaction(
     record_out: dict | None = None,
     refused_actions: set | None = None,
 ):
-    """Orchestrate the interaction for one element — record tier, event path, Playwright fallback.
+    """Orchestrate the interaction for one element — record tier, fill, event path, Playwright fallback.
 
     Returns (note, status, action, value). action and value are returned alongside note/status
     so the caller never needs to re-read element_specs independently (single source of truth).
@@ -1425,6 +1510,8 @@ async def _do_interaction(
     ``outcome``, ``option_locator``, ``option_typed``, ``shown_before``, ``field_name``,
     ``own_counts``, ``option_texts``, ``picked_text``, ``before_listed`` and ``value`` (and
     ``widget`` for a hidden select). A step it does not end goes on below, sharing its opener click.
+    A typing step is ``fill()`` first, as the generated test types; browser-use's typing event (its
+    made-up blur closes a suggestion list the test still has open) only when ``fill()`` raised.
     A step the tier refused (option absent or disabled) joins ``refused_actions`` and stays final:
     a later call clicks nothing, so a retry never reaches the event path and picks at discovery."""
     if element_id in performed_actions or element_id in (refused_actions or ()):
@@ -1508,6 +1595,18 @@ async def _do_interaction(
             element_id,
         )
 
+    # flatpickr keeps its own path: its field is read-only, so fill() would only wait.
+    fill_raised = False
+    if action in ("input", "type") and value and datepicker_framework != "flatpickr":
+        filled = await _fill_field(
+            active_page, locator_str, iframe_context, value, element_id, performed_actions, secret
+        )
+        if filled is not None:
+            if _next_step_types(element_specs, element_id):
+                await _leave_field(active_page, locator_str, iframe_context)
+            return (*filled, action, sent)
+        fill_raised = True
+
     # check/uncheck skip the event path entirely — browser-use has no state-aware check event.
     # Tom Select skips it too: SelectDropdownOptionEvent targets native <select> elements;
     # the indexed node is the ts-control <input>, so the event always returns (None, None).
@@ -1532,6 +1631,7 @@ async def _do_interaction(
                     timeout=10,
                 )
                 if node is not None:
+                    fill_raised = False  # the event's click may open the field for a second fill()
                     note, status = await _dispatch_browser_use_event(
                         browser_session,
                         node,
@@ -1574,6 +1674,7 @@ async def _do_interaction(
         iframe_context=iframe_context,
         secret=secret,
         pre_clicked=pre_clicked,
+        fill_raised=fill_raised,
     )
     if action in ("click", "submit", "select") and status == "auto_ok":
         await _wait_for_page_stability(active_page)
@@ -1645,6 +1746,8 @@ def register_custom_actions(
                     "description": _elem.get("description", "") or "",
                     # NLRF #162: every step of this element is a wait / hover / upload / count.
                     "locate_only": _elem.get("locate_only") is True,
+                    # NLRF's word: does the step mean several elements? None = an older NLRF.
+                    "group": _elem["group"] if isinstance(_elem.get("group"), bool) else None,
                 }
         _expected_element_ids: set = set(_element_specs.keys())
         _total_expected: int = len(_expected_element_ids)
@@ -2384,7 +2487,22 @@ def register_custom_actions(
                         )
 
                 _locate_only = _element_specs.get(params.element_id, {}).get("locate_only", False)
-                result = await find_unique_locator_action(
+                _group_mark = _element_specs.get(params.element_id, {}).get("group")
+                _is_collection = _collection_flag(
+                    params.is_collection,
+                    _group_mark,
+                    _element_specs.get(params.element_id, {}).get("action", "get_text"),
+                    params.element_description,
+                    params.row_anchor_text,
+                )
+                if _is_collection is not params.is_collection:
+                    logger.info(
+                        f"   📌 is_collection {params.is_collection} → {_is_collection} for "
+                        f"{params.element_id}: the plan's group mark is {_group_mark} "
+                        f"(signal: collection-flag-settled)"
+                    )
+                _search = partial(
+                    find_unique_locator_action,
                     x=final_x,  # Use confirmed or scaled coordinates
                     y=final_y,  # Use confirmed or scaled coordinates
                     element_id=params.element_id,
@@ -2394,7 +2512,6 @@ def register_custom_actions(
                     element_data=element_data_from_index,  # Pass element attributes from DOM
                     page=active_page,
                     iframe_context=iframe_context,  # Pass iframe context if detected
-                    is_collection=params.is_collection,  # Pass collection flag for multi-element detection
                     browser_session=browser_session,  # For resolved_node lookup (DELTA 1)
                     vision_type_hint=params.element_type,  # LLM's visual type classification (1 of 2 sources)
                     vision_framework_hint=params.framework_hint,  # LLM's framework guess (any specialized type)
@@ -2408,7 +2525,17 @@ def register_custom_actions(
                     pixel_point=_pixel_point(params, scaled_x, scaled_y, viewport_w, viewport_h),
                     locate_only=_locate_only,
                     pointed_by_index=index_found and not frame_box_swapped,
+                    agent_point=(scaled_x, scaled_y),  # as sent, also beside an index
                 )
+                result = await _search(
+                    is_collection=_is_collection,  # many matches for a group only
+                    group_mark=_group_mark,
+                    sent_flag=params.is_collection,
+                )
+                if result.pop("one_of_group", False):
+                    # The group search leaves a poor address for one element: a position, or its own text.
+                    one = await _search(is_collection=False)
+                    result = one if one.get("found") else result
 
                 # Convert result to ActionResult format
                 action_result = None
@@ -2511,7 +2638,7 @@ def register_custom_actions(
                             params.expected_text,
                             _locate_only,
                             _step_action,
-                            params.is_collection,
+                            _is_collection,
                         )
                         or _v_empty_named
                     )
@@ -2543,6 +2670,14 @@ def register_custom_actions(
                                 _v_skip = "no NLRF step for this element"
                             elif _v_accepted:
                                 _v_skip = "re-query returned the accepted locator"
+                            # one mismatch on an empty display is final, whatever locator names it now
+                            elif _v_empty_named and await _is_any_of(
+                                active_page,
+                                _step_locator(active_page, _v_loc, iframe_context)[1],
+                                _v_mismatched,
+                                iframe_context,
+                            ):
+                                _v_skip = "it judged this element a different one before"
                             else:
                                 _v_skip = ""
                             if _v_skip:

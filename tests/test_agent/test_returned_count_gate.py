@@ -18,6 +18,7 @@ from browser_service.agent.actions import (
     ROBOT_UNSAFE_ERROR,
     _through_frame_gate,
 )
+from browser_service.locators.smart_locator import many_matches_error
 
 FRAME = 'iframe[id="editor-frame"]'
 DUP_PAGE = """<!DOCTYPE html><html><body>
@@ -57,10 +58,12 @@ class _FakePage(_Root):
 
 def _gated(result):
     @_through_frame_gate
-    async def action(x, y, page=None, iframe_context=None, is_collection=None):
+    async def finder(
+        x, y, page=None, iframe_context=None, is_collection=None, group_mark=None, action=None
+    ):
         return result
 
-    return action
+    return finder
 
 
 def _found(best="id=cb", **extra):
@@ -73,9 +76,23 @@ async def test_count_two_is_withheld(caplog):
         out = await _gated(_found())(1, 2, page=page)
     assert out["found"] is False
     assert out["best_locator"] is None
-    assert out["error"] == RETURNED_COUNT_ERROR
+    assert out["error"] == many_matches_error(2)
     assert "signal: returned-string-count-withheld" in caplog.text
     assert page.counted == [("id=cb", None)]
+
+
+def test_the_reply_names_the_count_and_both_ways_out():
+    assert many_matches_error(5) == (
+        "it matches 5. Send the one you mean, or is_collection=true if the step means all of them"
+    )
+    assert many_matches_error(5, performed=True) == "it matches 5. Send the one you mean"
+
+
+@pytest.mark.parametrize("action", ["click", "input", "select", "check"])
+async def test_a_performed_step_is_not_offered_a_list(action):
+    """A list on a click ships ``ul > li`` and the generated test fails on it."""
+    out = await _gated(_found())(1, 2, page=_FakePage(3), action=action)
+    assert out["error"] == many_matches_error(3, performed=True)
 
 
 async def test_count_one_returns_the_same_object():
@@ -90,6 +107,19 @@ async def test_collection_count_three_is_kept():
     assert out is result
 
 
+async def test_a_collection_answer_is_withheld_when_the_plan_says_one_element():
+    """The exit every answer passes: whatever step made it, ``group: false`` lets no list through."""
+    out = await _gated(_found(unique=False))(1, 2, page=_FakePage(3), group_mark=False)
+    assert out["found"] is False
+    assert out["error"] == many_matches_error(3)
+
+
+async def test_the_agents_own_flag_allows_many_whatever_the_plan_says():
+    result = _found(unique=False)
+    out = await _gated(result)(1, 2, page=_FakePage(3), is_collection=True, group_mark=False)
+    assert out is result
+
+
 async def test_collection_call_keeps_an_accepted_candidate_whose_list_grew():
     # The candidate path reports unique True; the call said is_collection, so a count of 3 is fine.
     result = _found(unique=True)
@@ -101,13 +131,14 @@ async def test_collection_call_keeps_an_accepted_candidate_whose_list_grew():
 async def test_unique_result_with_count_two_and_no_collection_call_is_withheld():
     out = await _gated(_found(unique=True))(1, 2, page=_FakePage(2))
     assert out["found"] is False
-    assert out["error"] == RETURNED_COUNT_ERROR
+    assert out["error"] == many_matches_error(2)
 
 
 async def test_collection_count_zero_is_withheld():
     out = await _gated(_found(unique=False))(1, 2, page=_FakePage(0))
     assert out["found"] is False
     assert out["best_locator"] is None
+    assert out["error"] == RETURNED_COUNT_ERROR
 
 
 async def test_count_that_raises_is_withheld():

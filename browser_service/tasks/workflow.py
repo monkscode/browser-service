@@ -907,6 +907,8 @@ def process_workflow_task(
                 use_thinking=False,
                 calculate_cost=True,
                 use_judge=False,
+                # The agent opens the page as its first step, whatever addresses the prompt holds.
+                directly_open_url=False,
             )
             if config.llm.model_provider == "openrouter":
                 # browser-use turns vision off for any model name holding "deepseek"

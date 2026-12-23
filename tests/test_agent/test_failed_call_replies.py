@@ -106,6 +106,8 @@ class TestTheReplyToAMiss:
             "the right element's centre on the screenshot and its exact visible text."
         )
         assert reply.error.startswith("FAILED: Could not find unique locator for elem_1.")
+        # the description is copied word for word: it is never the thing to change
+        assert "description" not in reply.error
         assert reply.long_term_memory is None
         assert reply.metadata["include_screenshot"] is True
 
@@ -118,7 +120,7 @@ class TestTheReplyToAMiss:
         stale, zero = [
             (await _run([(A, MISS, index)], nodes={59: _node("Mo")}))[0] for index in (42, 0)
         ]
-        less = "Fallback strategies failed for 'elem_1'. Reason: Could not find unique locator. "
+        less = "No locator for 'elem_1': Could not find unique locator. "
         assert stale.extracted_content.startswith(
             f"Element [42] is not in the DOM list now. {less}"
         )
@@ -158,7 +160,7 @@ class TestTheReplyToAMiss:
 
         assert reply.extracted_content == reply.error
         assert reply.error == (
-            "Fallback strategies failed for 'elem_1'. Reason: Could not find unique locator. "
+            "No locator for 'elem_1': Could not find unique locator. "
             "A screenshot of the current page is attached to your next message (when available) — "
             "re-examine it together with the DOM state and find the element described as 'the "
             "month'. If the element itself shows a [number], send it as element_index. If not, "

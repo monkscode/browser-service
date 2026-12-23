@@ -78,7 +78,7 @@ async def _run(calls, element_index=None):
 async def test_first_refusal_without_an_index_asks_for_the_index_with_a_screenshot():
     (first,) = await _run([("elem_1", _refusal("elem_1"))])
 
-    assert first.error.startswith("Fallback strategies failed for 'elem_1'.")
+    assert first.error.startswith("No locator for 'elem_1': ")
     assert ERROR in first.error  # the refusal's own words reach the agent
     assert first.metadata.get("include_screenshot") is True
     assert first.is_done is not True
@@ -119,7 +119,7 @@ async def test_the_count_is_per_element():
         ]
     )
 
-    assert other.error.startswith("Fallback strategies failed for 'elem_2'.")
+    assert other.error.startswith("No locator for 'elem_2': ")
     assert other.metadata.get("include_screenshot") is True
 
 

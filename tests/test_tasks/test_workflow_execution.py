@@ -1300,6 +1300,13 @@ class TestCustomActionRegistrationFallback:
 
         assert register.call_args.kwargs["secrets"] == {"PW": "x-made-up-1"}
 
+    def test_the_page_is_opened_by_the_agents_own_step(self, workflow_harness):
+        """browser-use opens a lone address of the task text by itself. Only "loc.check()" in the old
+        prompt, read as a second address, kept it from doing so: the wording must not decide that."""
+        arm(workflow_harness, [])
+        run_workflow(workflow_harness)
+        assert workflow_harness.agent.init_kwargs["directly_open_url"] is False
+
     def test_agent_never_gets_the_secrets_map(self, workflow_harness):
         """browser-use's Agent gets no sensitive_data / allowed_domains and never the value."""
         from browser_service.tasks import workflow as wf

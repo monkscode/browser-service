@@ -29,17 +29,10 @@ from typing import Any, Dict, List, Optional
 from browser_service.prompts.templates import (
     COMPLETION_CRITERIA_EXTENDED,
     COMPLETION_CRITERIA_LEGACY,
-    CRITICAL_INSTRUCTIONS_CHECKLIST,
-    CUSTOM_ACTION_HEADER,
-    CUSTOM_ACTION_HOW_IT_WORKS,
-    CUSTOM_ACTION_NO_VALIDATION_NEEDED,
     CUSTOM_ACTION_PARAMETERS_EXTENDED,
-    CUSTOM_ACTION_RETURN_VALUE,
     EDGE_CASE_HANDLING,
     EXAMPLE_WORKFLOW_TEMPLATE,
-    FORBIDDEN_ACTIONS,
     HOVER_NOTE,
-    NUMERIC_IDS_WARNING,
     SEQUENTIAL_PROCESSING_RULES,
     SHOWS_NOTE,
     STRICT_SCOPE_RULES,
@@ -121,8 +114,8 @@ def _render_element_lines(idx: int, elem: Dict[str, Any]) -> List[str]:
     ORPHAN navigation, one the plan states explicitly and no element's action
     triggers. Elements are processed in order and the agent normally changes
     pages as a side effect of the previous element's action (see
-    EXAMPLE_WORKFLOW_TEMPLATE: "elem_1's action caused a page change, so
-    elem_2 is naturally found on the new page"), a model with no way to
+    SEQUENTIAL_PROCESSING_RULES: "An action can open another page: the next
+    element is then looked for on that page"), a model with no way to
     express "now go here". Without this line the destination reaches the agent
     only through the goal prose, which it follows most of the time but not all
     of it.
@@ -303,9 +296,7 @@ def build_workflow_prompt(
     if client_hints:
         hints_text = "\n".join(f"• {hint}" for hint in client_hints)
         client_hints_section = f"""
-═══════════════════════════════════════════════════════════════════
 APPLICATION-SPECIFIC HINTS:
-═══════════════════════════════════════════════════════════════════
 {hints_text}
 """
 
@@ -316,25 +307,16 @@ USER'S GOAL: {user_query}
 
 WORKFLOW STEPS:
 1. Navigate to {url}
-2. Find each element listed below using your vision
-3. For EACH element, call the find_unique_locator action to get a validated unique locator
+2. Call find_unique_locator for EACH element listed below
 
 ELEMENTS TO FIND:
 {elements_str}
-{notes}{CUSTOM_ACTION_HEADER}
-{CUSTOM_ACTION_PARAMETERS_EXTENDED}
-{CUSTOM_ACTION_HOW_IT_WORKS}
-{CUSTOM_ACTION_RETURN_VALUE}
-{CUSTOM_ACTION_NO_VALIDATION_NEEDED}
-{EXAMPLE_WORKFLOW_TEMPLATE.format(url=url)}
-{CRITICAL_INSTRUCTIONS_CHECKLIST}
-{FORBIDDEN_ACTIONS}
+{notes}{CUSTOM_ACTION_PARAMETERS_EXTENDED}
+{EXAMPLE_WORKFLOW_TEMPLATE}
 {STRICT_SCOPE_RULES}
 {SEQUENTIAL_PROCESSING_RULES}
-{NUMERIC_IDS_WARNING}
 {EDGE_CASE_HANDLING}
-{COMPLETION_CRITERIA_EXTENDED}
-"""
+{COMPLETION_CRITERIA_EXTENDED}"""
     else:
         prompt = f"""You are completing a web automation workflow.
 {client_hints_section}

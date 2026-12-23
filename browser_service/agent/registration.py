@@ -2250,10 +2250,12 @@ def register_custom_actions(
             x: float = Field(description=_point_description("X"))
             y: float = Field(description=_point_description("Y"))
             element_id: str = Field(description="Element identifier (elem_1, elem_2, etc.)")
-            element_description: str = Field(description="Human-readable description of element")
+            element_description: str = Field(
+                description="The element's description from ELEMENTS TO FIND, copied word for word"
+            )
             expected_text: Optional[str] = Field(
                 default=None,
-                description="The ACTUAL visible text seen on the element (e.g., 'Submit', 'Nike Air Max 270'). Used for semantic validation to ensure we found the correct element.",
+                description="The exact text seen on the element (e.g., 'Add to Cart'); for a field its placeholder or label. The element found is checked against it.",
             )
             candidate_locator: Optional[str] = Field(
                 default=None,
@@ -2265,20 +2267,14 @@ def register_custom_actions(
             )
             is_collection: Optional[bool] = Field(
                 default=None,
-                description="Set to true if this element represents a COLLECTION (e.g., table rows, list items). When true, returns multi-element locator instead of single-element locator.",
+                description="True when the element means several at once (table rows, list items): the locator then matches all of them.",
             )
             row_anchor_text: Optional[str] = Field(
                 default=None,
                 description=(
-                    "When the target is a PER-ROW action inside a table or "
-                    "repeated list (Edit/Delete/Download icon, row checkbox, "
-                    "row link) and the task identifies WHICH row by its data, "
-                    "pass that row-identifying text EXACTLY as visible in the "
-                    "row. Example: task 'Edit customer 64625' -> "
-                    "row_anchor_text='64625'. The engine anchors the locator "
-                    "to the row containing this text instead of a brittle "
-                    "positional index. Leave blank for elements that appear "
-                    "once on the page (toolbar buttons, form fields)."
+                    "For a control that every row repeats (Edit, Delete, Download, a row checkbox or "
+                    "link): the text that names the row, exactly as the row shows it, e.g. '64625' for "
+                    "'Edit customer 64625'. Leave it out for an element that the page has once."
                 ),
             )
             # Vision-derived classification piggybacked on the per-step LLM
@@ -2304,14 +2300,7 @@ def register_custom_actions(
                 ]
             ] = Field(
                 default=None,
-                description=(
-                    "Based on what you SEE in the screenshot at these "
-                    "coordinates, which UI control type is this? Pick the "
-                    "best match from the listed values. Only set this when "
-                    "you are confident from visual inspection — leave blank "
-                    "if uncertain. The deterministic locator code uses this "
-                    "to route to a specialized handler."
-                ),
+                description="The kind of control, when you are sure. It chooses how the element is searched.",
             )
             framework_hint: Optional[
                 Literal[
@@ -2337,16 +2326,7 @@ def register_custom_actions(
                 ]
             ] = Field(
                 default=None,
-                description=(
-                    "If the visible widget matches a known UI framework's "
-                    "appearance, name it. Applies to any specialized type "
-                    "(dropdown, checkbox, radio, table, etc.) — examples: "
-                    "Tom Select's pill-shaped tag input, Select2's caret, "
-                    "Material-UI's floating-label inputs, DataTables' "
-                    "search/pagination chrome, AG-Grid's cell editors. "
-                    "Pick 'native' for plain HTML controls without a "
-                    "framework wrapper. Leave blank if uncertain."
-                ),
+                description="The UI framework the control is drawn with, when you are sure; 'native' is plain HTML.",
             )
 
             @field_validator(
@@ -2368,9 +2348,7 @@ def register_custom_actions(
 
         # Register the find_unique_locator action
         @tools.registry.action(
-            description="Find and validate unique locator for element at coordinates using 21 systematic strategies. "
-            "This action runs deterministically without LLM calls and validates all locators with Playwright. "
-            "Call this action after finding an element's coordinates to get a validated unique locator.",
+            description="Find the locator of one element, check it in the page and perform the element's action.",
             param_model=FindUniqueLocatorParams,
         )
         async def find_unique_locator(
@@ -3321,11 +3299,10 @@ def register_custom_actions(
                             if _v_n <= 1:  # an uncounted refusal may leave it at 0
                                 retry_msg = (
                                     f"The element picked for '{params.element_id}' is not the "
-                                    f"element the step means: {_v_why}. Re-examine the attached "
-                                    f"screenshot, point at the element the step means and call "
-                                    f"find_unique_locator again with its element_index or the "
-                                    f"coordinates of its centre. A screenshot of the current page "
-                                    f"is attached to your next message (when available)."
+                                    f"element the step means: {_v_why}. Point at the element the step "
+                                    f"means and call find_unique_locator again with its element_index "
+                                    f"or the coordinates of its centre. A screenshot of the current "
+                                    f"page is attached to your next message (when available)."
                                 )
                                 if _v_uncounted and _v_spec.get("action") in _PERFORMED_ACTIONS:
                                     # no error below, so nothing else tells the agent the pick is not to be used
@@ -3851,8 +3828,7 @@ def register_custom_actions(
                                 f"({scaled_x}, {scaled_y}) {_outcome} (signal: coordinate-unit-hint)"
                             )
                         retry_msg = (
-                            f"{_number_note}Fallback strategies failed for '{params.element_id}'. "
-                            f"Reason: {fallback_error}. "
+                            f"{_number_note}No locator for '{params.element_id}': {fallback_error}. "
                             f"A screenshot of the current page is attached to your next "
                             f"message (when available) — re-examine it together with the "
                             f"DOM state and find the element described as "
@@ -3915,7 +3891,7 @@ def register_custom_actions(
                                 f"FAILED: Could not find unique locator for {params.element_id}. "
                                 f"Error: {fallback_error}. A screenshot of the current page is "
                                 f"attached to your next message (when available) — re-examine "
-                                f"the element in it and try different coordinates or description."
+                                f"it and point at the element in it."
                             ),
                             is_done=False,  # Let agent try again with different approach
                             metadata={**result, "include_screenshot": True},

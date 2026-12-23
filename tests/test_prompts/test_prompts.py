@@ -25,6 +25,7 @@ Tests cover:
   - loop_type forwarded for loop steps
 """
 
+import json
 import re
 
 import pytest
@@ -262,7 +263,6 @@ class TestVisionOffContract:
             "the screenshot and expected_text its exact text. With neither, the call is refused."
         ) in prompt
         assert "When you see [49] <td>John</td>, set element_index=49" in prompt
-        assert "When you see [23] <a>Services</a>, set element_index=23" in prompt
 
     def test_no_line_demands_an_element_index_for_every_element(self):
         prompt = self._prompt()
@@ -293,11 +293,34 @@ class TestVisionOffContract:
 
         assert "Process elements IN THE ORDER THEY ARE LISTED" in SEQUENTIAL_PROCESSING_RULES
         assert "FALLBACK REQUIRED" in SEQUENTIAL_PROCESSING_RULES
-        assert (
-            "For a control, send its own element_index when it shows one"
-            in SEQUENTIAL_PROCESSING_RULES
-        )
-        assert "TypeTextEvent provides concatenation-detection" in SEQUENTIAL_PROCESSING_RULES
+        # an element's own number is asked for once, in the parameters
+        assert "If it shows one, send it: most accurate" in " ".join(self._prompt().split())
+
+    @pytest.mark.parametrize(
+        "status, action, done",
+        [
+            ("auto_ok", "click", True),
+            ("not_applicable", "", False),
+            ("auto_failed", "click", False),
+        ],
+        ids=["performed", "found-only", "not-performed"],
+    )
+    def test_the_answers_are_explained_in_the_words_the_agent_reads(self, status, action, done):
+        """bs #109: the fallback waited for a text that browser-use never shows. The memory line is the
+        only one it shows, so the prompt quotes that line."""
+        from browser_service.agent.registration import _memory_line
+        from browser_service.prompts.templates import SEQUENTIAL_PROCESSING_RULES
+
+        line = _memory_line("elem_1", "<locator>", status, action, done)
+        assert f'"{line}"' in SEQUENTIAL_PROCESSING_RULES
+
+    def test_the_fallback_never_types_the_name_of_a_secret(self):
+        assert "Never type a value written as {{NAME}}" in self._prompt()
+
+    def test_the_answer_asked_for_at_the_end_is_valid_json(self):
+        asked = self._prompt().split("COMPLETION:")[1]
+        example = json.loads(asked[asked.index("{") : asked.rindex("}") + 1])
+        assert [e["found"] for e in example["elements_found"]] == [True, False]
 
     def test_expected_text_mandate_untouched(self):
         from browser_service.prompts.templates import CUSTOM_ACTION_PARAMETERS_EXTENDED
@@ -387,6 +410,15 @@ class TestFallbackActionNamesAreReal:
         )
 
         assert prompt_names == emitted == set(self.FALLBACK_ACTIONS)
+
+    def test_the_prompts_name_no_tool_that_is_gone(self):
+        """They forbade ``execute_js`` long after browser-use had renamed it to ``evaluate``."""
+        prompt = build_system_prompt() + build_workflow_prompt(
+            "buy shoes", "https://a.test", [{"id": "elem_1", "description": "d", "action": "click"}]
+        )
+        assert "execute_js" not in prompt
+        assert {"evaluate", "extract", "done"} <= self._registry_actions()
+        assert all(name in prompt for name in ("evaluate", "extract", "done()"))
 
 
 # The rendered line's own prefix. "→" alone is not distinctive — the example
@@ -560,6 +592,11 @@ class TestThenSteps:
     def test_the_step_waits_for_a_found_element(self):
         """NOT FOUND is an answer too, and "go back" would then leave the page."""
         assert "after find_unique_locator has found that element" in THEN_STEPS_NOTE
+
+    def test_a_planned_second_click_is_not_forbidden(self):
+        """ "click it again" stands beside the rule that a performed action is not repeated."""
+        prompt, _ = _step_lines({**SEARCH_BOX, "action": "click", "then": ["click it again"]})
+        assert "Do not repeat it, unless its line in the list says so." in prompt
 
     def test_only_a_plan_with_a_loop_is_told_where_it_ends(self):
         loop = 'click it again until the month shows "May 2026"'

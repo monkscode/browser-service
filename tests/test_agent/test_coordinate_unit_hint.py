@@ -74,7 +74,7 @@ async def test_first_no_evidence_refusal_names_the_unit(caplog):
     with caplog.at_level(logging.INFO, logger="browser_service.agent.registration"):
         (first,) = await _run([("elem_1", _refusal("elem_1"))])
 
-    assert first.error.startswith("Fallback strategies failed for 'elem_1'.")
+    assert first.error.startswith("No locator for 'elem_1': ")
     assert ERROR in first.error
     assert "x and y are read on a 0-1000 grid of the screenshot" in first.error
     # nothing was checked at the point, so the hint must not claim a miss there
@@ -94,7 +94,7 @@ async def test_body_landing_names_the_unit(caplog):
     with caplog.at_level(logging.INFO, logger="browser_service.agent.registration"):
         (first,) = await _run([("elem_1", BODY_LANDING)])
 
-    assert first.error.startswith("Fallback strategies failed for 'elem_1'.")
+    assert first.error.startswith("No locator for 'elem_1': ")
     assert "x and y are read on a 0-1000 grid of the screenshot" in first.error
     assert (
         "Your (815, 294.28) became page pixel (1564, 317) on this 1920x1080 page, "
@@ -117,7 +117,7 @@ async def test_other_index_less_failure_has_no_hint(caplog):
     with caplog.at_level(logging.INFO, logger="browser_service.agent.registration"):
         (first,) = await _run([("elem_1", NO_UNIQUE)])
 
-    assert first.error.startswith("Fallback strategies failed for 'elem_1'.")
+    assert first.error.startswith("No locator for 'elem_1': ")
     assert "0-1000 grid" not in first.error
     assert not any(HINT_LINE in m for m in caplog.messages)
 
@@ -142,5 +142,5 @@ async def test_dom_confirmed_point_has_no_hint():
     node = FakeNode(x=1500, y=300, width=140, height=50)  # holds the scaled point (1564, 317)
     (first,) = await _run([("elem_1", BODY_LANDING)], session=SelectorMapSession({3: node}))
 
-    assert first.error.startswith("Fallback strategies failed for 'elem_1'.")
+    assert first.error.startswith("No locator for 'elem_1': ")
     assert "0-1000 grid" not in first.error

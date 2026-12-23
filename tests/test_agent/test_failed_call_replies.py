@@ -3,9 +3,10 @@
 - An indexed miss says what the number stands for, whole: browser-use cuts an ``error`` to its first and
   last 100 characters, so the text also goes out as ``extracted_content``. No secret or password value is in it.
 - An index-less miss asks for the element's OWN [number], or its centre and exact text when it shows none.
-- The third failed call for one element is NOT FOUND with no ``error``: browser-use ends a run after 5 error
+- The third failed call for one element closes it with no ``error``: browser-use ends a run after 5 error
   results in a row, and the elements after it were never tried (22 Dec 2026, d02: 2 of 6 elements).
-  The identity and no-evidence rules of two come first; every failed call counts, whatever its cause.
+  Every refusal counts, whatever its cause (23 Dec 2026, E1: test_element_closes.py); the identity and
+  no-evidence rules of two still answer their second refusal.
 
 The engine is faked; the last class runs browser-use's real Agent on a fake HTTP transport.
 """
@@ -78,16 +79,16 @@ async def _run(calls, elements=None, nodes=None, secrets=None):
     return results
 
 
-def _given_up(element_id, tries=3):
+def _given_up(element_id, then=B):
     return (
-        f"'{element_id}' was not found after {tries} tries. Do not try it again: continue with "
-        f"the remaining elements."
+        f"'{element_id}' was not found after 3 tries. Do not try it again: continue with "
+        f"the remaining elements." + (f" Next: {then}." if then else "")
     )
 
 
-def _is_given_up(result, element_id=A, tries=3, done=False):
+def _is_given_up(result, element_id=A, then=B, done=False):
     assert result.error is None
-    assert result.extracted_content == _given_up(element_id, tries)
+    assert result.extracted_content == _given_up(element_id, then)
     assert result.long_term_memory is None  # browser-use would drop the text above
     assert bool(result.is_done) is done
     assert result.metadata["found"] is False
@@ -113,10 +114,15 @@ class TestTheReplyToAMiss:
         assert f"showing '{'x' * 40}'." in reply.extracted_content
 
     async def test_a_number_that_is_not_on_the_page_says_so(self):
-        (reply,) = await _run([(A, MISS, 42)], nodes={59: _node("Mo")})
-        assert reply.extracted_content.startswith(
-            "Element [42] is not in the DOM list now. It gave no locator for 'elem_1': "
+        """The rest is the index-less reply: such a number counts as not given (E2, 2026-12-23)."""
+        stale, zero = [
+            (await _run([(A, MISS, index)], nodes={59: _node("Mo")}))[0] for index in (42, 0)
+        ]
+        less = "Fallback strategies failed for 'elem_1'. Reason: Could not find unique locator. "
+        assert stale.extracted_content.startswith(
+            f"Element [42] is not in the DOM list now. {less}"
         )
+        assert zero.extracted_content.startswith(less)  # a filled-in number is not worth a word
 
     @pytest.mark.parametrize(
         "node, said",
@@ -180,9 +186,11 @@ class TestTheThirdFailedCall:
             "⛔ GIVEN UP: elem_1 after 3 failed calls (signal: given-up)"
         ]
 
-    async def test_a_further_failure_is_answered_the_same_way(self):
-        *_, fourth = await _run([(A, MISS, 7)] * 4)
-        assert _is_given_up(fourth, tries=4)
+    async def test_a_further_call_is_answered_with_the_same_line(self):
+        *_, third, fourth = await _run([(A, MISS, 7)] * 4)
+        assert _is_given_up(third)
+        assert fourth.extracted_content == third.extracted_content
+        assert fourth.error is None and fourth.metadata is None  # nothing was searched
 
     async def test_a_find_after_two_failures_ships_and_starts_the_count_again(self):
         _, _, found, again, twice = await _run(
@@ -198,20 +206,20 @@ class TestTheThirdFailedCall:
         assert third.error is None
         assert third.extracted_content == (
             "'elem_1' was not found after 3 tries; its earlier validated locator stands. Do not "
-            "try it again: continue with the remaining elements."
+            "try it again: continue with the remaining elements. Next: elem_2."
         )
 
     async def test_two_elements_failing_in_turn_keep_their_own_counts(self):
         replies = await _run([(eid, MISS, 7) for eid in (A, B, A, B, A, B)])
         assert [bool(r.error) for r in replies] == [True, True, True, True, False, False]
         assert _is_given_up(replies[4], A)
-        assert _is_given_up(replies[5], B)
+        assert _is_given_up(replies[5], B, then=C)
 
 
 class TestTheRunEndsByItself:
     async def test_on_the_last_open_element(self):
         *_, last = await _run([(A, FOUND, 7)] + [(B, MISS, 7)] * 3, _specs(A, B))
-        assert _is_given_up(last, B, done=True)
+        assert _is_given_up(last, B, then="", done=True)
 
     async def test_on_a_find_after_a_given_up_element(self):
         *_, open_, last = await _run(
@@ -230,7 +238,7 @@ class TestTheRunEndsByItself:
 
     async def test_when_every_element_is_given_up(self):
         *_, last = await _run([(A, MISS, 7)] * 3 + [(B, MISS, None)] * 3, _specs(A, B))
-        assert _is_given_up(last, B, done=True)
+        assert _is_given_up(last, B, then="", done=True)
 
     async def test_all_found_says_what_it_said(self):
         *_, last = await _run([(A, FOUND, 7), (B, FOUND, 7)], _specs(A, B))
@@ -246,12 +254,14 @@ class TestBesideTheRulesOfTwo:
         assert _is_given_up(third)
 
     async def test_the_identity_rule_keeps_its_own_two(self):
-        _, _, third, fourth = await _run(
-            [(A, MISS, 7), (A, MISS, 7), (A, IDENTITY, 7), (A, IDENTITY, 7)]
-        )
-        assert "Point at the element itself" in third.error
-        assert fourth.error is None
-        assert "was again not the element you pointed at" in fourth.extracted_content
+        first, second = await _run([(A, IDENTITY, 7), (A, IDENTITY, 7)])
+        assert "Point at the element itself" in first.error
+        assert second.error is None
+        assert "was again not the element you pointed at" in second.extracted_content
+
+    async def test_a_first_identity_refusal_can_be_the_third_failure(self):
+        *_, third = await _run([(A, MISS, 7), (A, MISS, 7), (A, IDENTITY, 7)])
+        assert _is_given_up(third)
 
     async def test_a_miss_after_the_identity_not_found_does_not_open_the_element_again(self):
         _, second, third = await _run([(A, IDENTITY, 7), (A, IDENTITY, 7), (A, MISS, 7)])

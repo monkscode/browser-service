@@ -14,6 +14,9 @@ button or the link beside a checkbox ticks nothing (d19).
 ``sole_content`` is the gate's last word for a click: an entry and the one element that holds all its
 text act as one (d23, d25). It answers after the second search, so a better locator wins.
 
+``index_or_point`` (d02, d21, d05) says which element is meant when the agent's number names one and its
+own point, with the exact text, lies on another.
+
 ``text_belongs`` tells the gate, after a refusal, whether the agent's text is the pointed control's own
 text or the name of the row its checkbox stands in, so that one more search can aim at it (d24, d25).
 
@@ -28,7 +31,7 @@ Referenced by: agent/registration.py, agent/actions.py
 Depends on: locators/smart_locator.py (the open-shadow-aware hit-test helper),
     locators/frame_locator.py, locators/validation.py, locators/action_fit.py,
     locators/css_tokens.py, locators/hidden_value.py, locators/read_target.py
-    (PAINTED_JS, structural_address)
+    (PAINTED_JS, OWN_TEXT_JS, the text comparison, structural_address)
 """
 
 import asyncio
@@ -37,7 +40,13 @@ from browser_service.locators.action_fit import IDENTITY_ACTIONS
 from browser_service.locators.css_tokens import robot_safe
 from browser_service.locators.frame_locator import strip_frame
 from browser_service.locators.hidden_value import HIDES_VALUE_JS
-from browser_service.locators.read_target import PAINTED_JS, structural_address
+from browser_service.locators.read_target import (
+    OWN_TEXT_JS,
+    PAINTED_JS,
+    normalize_text,
+    own_texts_match,
+    structural_address,
+)
 from browser_service.locators.smart_locator import _SHADOW_DOM_HELPER_JS
 from browser_service.locators.validation import convert_to_playwright_locator
 
@@ -189,6 +198,32 @@ _SOLE_CONTENT_JS = f"""
     if (getComputedStyle(outer).backgroundImage !== 'none' || pseudoDrawn(outer)) return false;
     return !inside.some((n) => isSeen(n) && (n.matches(PICTURES) || pseudoDrawn(n)
         || (n !== inner && (fillDrawn(getComputedStyle(n)) || edgeDrawn(getComputedStyle(n))))));
+}}
+"""
+
+# The texts ``i``, the element the agent's number names, and ``hit``, the element under its point, show,
+# each with its nearest control; null when the number stands whatever they say: one holds the other,
+# ``i`` is a field or shows no text (an icon in the row the text names), the point is on plain text beside
+# a control (a caption), or one of them is in a shadow root (the finder cannot address it).
+_INDEX_OR_POINT_JS = f"""
+(i, hit) => {{
+    {_NEAREST_CONTROL_JS}
+    const texts = {OWN_TEXT_JS};
+    if (!i.isConnected || !hit.isConnected) throw new Error('detached');
+    if ([i, hit].some((n) => n.getRootNode() instanceof ShadowRoot)) return null;
+    const control = nearestControl(hit), mine = nearestControl(i);
+    if ((control || hit).contains(i) || i.contains(hit)) return null;
+    const captioned = i.matches('input') && ['button', 'submit', 'reset'].includes(i.type);
+    const FIELDS = ['textbox', 'searchbox', 'combobox', 'spinbutton', 'slider'];
+    const field = (n) => n.matches('input, textarea, select') || n.isContentEditable
+        || FIELDS.includes((n.getAttribute('role') || '').trim().toLowerCase());
+    if (!captioned && field(mine || i)) return null;
+    if (!(captioned ? i.value : i.innerText || '').trim()) return null;
+    if (mine && !control) return null;
+    return {{
+        pointed: [...texts(hit), ...texts(control || hit)],
+        indexed: [...texts(i), ...texts(mine || i)],
+    }};
 }}
 """
 
@@ -409,6 +444,18 @@ async def sole_content(
         return bool(await element.evaluate(_SOLE_CONTENT_JS, args))
     except Exception:
         return False
+
+
+async def index_or_point(indexed, hit, text: str) -> str | None:
+    """Which element a call means whose number and point are two elements. "point": ``hit`` shows exactly
+    ``text`` (letter case and spaces aside) and ``indexed`` does not; "both": both show it, nobody can
+    say; None: the number stands (``_INDEX_OR_POINT_JS``). Both handles must live in one document.
+    Raises when they cannot be read."""
+    texts = await indexed.evaluate(_INDEX_OR_POINT_JS, hit)
+    wanted = normalize_text(text)
+    if not texts or not wanted or wanted not in map(normalize_text, texts["pointed"]):
+        return None
+    return "both" if own_texts_match(texts["indexed"], text) else "point"
 
 
 async def text_belongs(target, text: str, row_anchor: str | None, box_step: bool) -> dict | None:

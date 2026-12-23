@@ -62,6 +62,7 @@ from browser_service.locators.pointed_identity import (
     _hit_at,
     box_is_hit,
     count_inner_controls,
+    index_or_point,
     point_only,
     pointed_target,
 )
@@ -73,7 +74,10 @@ from browser_service.locators.read_change import (
     read_changed_since,
     snapshot_html,
 )
-from browser_service.locators.smart_locator import _should_treat_as_collection
+from browser_service.locators.smart_locator import (
+    _derive_row_anchor_text_from_description,
+    _should_treat_as_collection,
+)
 from browser_service.locators.stability import (
     POSITIONAL,
     STABLE,
@@ -89,6 +93,9 @@ logger = logging.getLogger(__name__)
 # The actions _do_interaction performs. One list: F1 keeps the page right before each of
 # them, so an action added here is snapshotted and performed, never one without the other.
 _PERFORMED_ACTIONS = PERFORMED_ACTIONS
+
+# A failed search that says nothing about the agent's pick: our own time limit, or the browser went away.
+_LOST_CALLS = frozenset({"TimeoutError", "CancelledError", "TargetClosedError"})
 
 # Class tokens usable as a bare `.class` selector — anything with CSS meta
 # characters (Tailwind `w-1/2`, `md:flex`) is skipped rather than escaped.
@@ -481,6 +488,37 @@ def _find_smallest_containing_element(selector_map, coords, viewport_area, skip_
             best_match = (idx, elem)
 
     return best_match
+
+
+async def _index_against_point(
+    active_page, selector_map, indexed_data, centre, point, text, viewport_area
+) -> tuple[Optional[str], Optional[int]]:
+    """``index_or_point`` for one call: its verdict and, for "both", the pointed element's own number
+    when it has one. ``centre``: the middle of the numbered element's box. Two documents (one of them
+    in a frame) or a page that cannot be read: the number stands. Never raises."""
+    try:
+        frame = _detect_iframe_context(selector_map, point)[0]
+        if frame != _detect_iframe_context(selector_map, centre)[0]:
+            return None, None
+        root = active_page.frame_locator(frame) if frame else active_page
+        numbered = root.locator(f"xpath={indexed_data['xpath']}")
+        hit = await _hit_at(active_page, frame, point)
+        if hit is None or await numbered.count() != 1:  # count first: no wait on a dead xpath
+            return None, None
+        verdict = await index_or_point(await numbered.element_handle(timeout=1000), hit, text)
+        if verdict != "both":
+            return verdict, None
+        number, node = _find_smallest_containing_element(selector_map, point, viewport_area)
+        box = await pointed_target(
+            active_page, frame, {"xpath": getattr(node, "xpath", "")}, True, None
+        )
+        return verdict, number if box is not None and await box_is_hit(box, hit) else None
+    except Exception as e:  # noqa: BLE001 — an unread page changes nothing
+        logger.warning(
+            f"   ⚠️ The number and the point were not compared ({type(e).__name__}): the number "
+            f"stands (signal: index-point-unread)"
+        )
+        return None, None
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1721,7 +1759,7 @@ def register_custom_actions(
 
         from browser_use.agent.views import ActionResult
         from browser_use.tools.service import Tools
-        from pydantic import BaseModel, Field
+        from pydantic import BaseModel, Field, field_validator
 
         # Import the action implementation
         from browser_service.agent import element_verifier
@@ -1761,15 +1799,79 @@ def register_custom_actions(
         _identity_attempts: dict = {}
         # bs #72: element_id → refusals for naming no element; the second is NOT FOUND.
         _no_evidence_attempts: dict = {}
-        # element_id → calls that found nothing since it was last found, whatever the cause. The
-        # third gives the element up, unless a rule of two above answers that call.
+        # element_id → [the agent's calls that shipped nothing since it was last found, refusals
+        # included; the calls we lost ourselves (_LOST_CALLS)]. The third of either closes the element.
         _failed_calls: dict = {}
-        _given_up: set = set()
+        # element_id → the line that answers every later call on a closed element, without a search.
+        _given_up: dict = {}
 
         def _all_done() -> bool:
             """Every requested element is found or given up (never True without a request)."""
-            done = set(_completed_elements) | _given_up
+            done = set(_completed_elements) | set(_given_up)
             return _total_expected > 0 and done >= _expected_element_ids
+
+        def _next_open() -> str:
+            """The first element of the plan that is neither found nor given up, "" when none is. One
+            already reported NOT FOUND comes after the others: its reply said to go on."""
+            left = [
+                e for e in _element_specs if e not in _completed_elements and e not in _given_up
+            ]
+            if not left:
+                return ""
+            rules_of_two = (
+                _read_address_attempts,
+                _identity_attempts,
+                _no_evidence_attempts,
+                _verifier_rejections,
+            )
+            told = {e: any(rule.get(e, 0) > 1 for rule in rules_of_two) for e in left}
+            first = min(left, key=lambda e: told[e])
+            return f"{first}, one last try" if told[first] else first
+
+        def _progress(element_id: str) -> str:
+            """The end of a found element's memory line: done, what is closed, which one is next (a
+            model that saw only the locator asked for a finished element 33 times). "" while its
+            action is not performed, so that step is never called done, and when nothing is open."""
+            acts = _element_specs.get(element_id, {}).get("action") in _PERFORMED_ACTIONS
+            following = _next_open()
+            if not following or (acts and element_id not in _performed_actions):
+                return ""
+            closed = ", ".join(e for e in _given_up if e not in _completed_elements)
+            return f" · DONE{f' · closed: {closed}' if closed else ''} · next: {following}"
+
+        def _closed_reply(element_id: str, metadata=None):
+            """The one answer of a closed element. No error: browser-use ends a run after 5 error
+            results in a row, and the elements after this one would never be tried."""
+            following = _next_open()
+            return ActionResult(
+                extracted_content=_given_up[element_id]
+                + (f" Next: {following}." if following else ""),
+                is_done=_all_done(),
+                metadata=metadata,
+            )
+
+        def _failed_call(element_id: str, metadata: dict, wrong_pick: bool = False):
+            """Count a call that shipped nothing; the reply that closes the element, or None before the
+            third. ``wrong_pick``: what it found was refused as another element."""
+            counts = _failed_calls.setdefault(element_id, [0, 0])
+            ours = metadata.get("error_type") in _LOST_CALLS
+            counts[ours] += 1
+            if counts[ours] < 3:
+                return None
+            logger.info(
+                f"⛔ GIVEN UP: {element_id} after {sum(counts)} failed calls (signal: given-up)"
+            )
+            stands = (
+                "; its earlier validated locator stands"
+                if element_id in _completed_elements
+                else ""
+            )
+            acts = _element_specs.get(element_id, {}).get("action") in _PERFORMED_ACTIONS
+            _given_up[element_id] = (
+                f"'{element_id}' was not found after {sum(counts)} tries{stands}. Do not try it "
+                f"again: continue with the remaining elements."
+            ) + (" Do not perform this step's action yourself." if wrong_pick and acts else "")
+            return _closed_reply(element_id, metadata)
 
         # bs #62: element_id → picks the verifier judged a different element; the second is NOT FOUND.
         _verifier_rejections: dict = {}
@@ -2025,6 +2127,14 @@ def register_custom_actions(
                 ),
             )
 
+            @field_validator(
+                "element_index", "is_collection", "element_type", "framework_hint", mode="before"
+            )
+            @classmethod
+            def _blank_is_not_given(cls, value):
+                """A model that fills in "" left the field out; a type error would cost the whole call."""
+                return None if isinstance(value, str) and not value.strip() else value
+
         # Get or create Tools instance from agent
         if not hasattr(agent, "tools") or agent.tools is None:
             logger.info("   Creating new Tools instance for agent")
@@ -2072,6 +2182,12 @@ def register_custom_actions(
                         f"   Step (NLRF): {_step['description'] or '(no description)'} "
                         f"(action: {_step['action']})"
                     )
+                if params.element_id in _given_up:
+                    logger.info(
+                        f"   ⛔ {params.element_id} is closed: answered without a search "
+                        f"(signal: closed-element-not-searched)"
+                    )
+                    return _closed_reply(params.element_id)
                 logger.info(f"   Coordinates: ({params.x}, {params.y})")
                 if _point_unit() == "pixel":
                     params = _pixels_to_grid(params, browser_session)
@@ -2196,12 +2312,22 @@ def register_custom_actions(
                         logger.warning(f"   ⚠️ Could not get element by index: {e}")
                         logger.debug("   Full error:", exc_info=True)
 
-                # bs #75 E2: the index's OWN box centre, taken before STEP A can replace
-                # confirmed_coords with the box of whatever sits at the scaled point.
-                indexed_centre = confirmed_coords
-                # Point-then-prove: "by index" = the index FOUND a node; a stale index is no index.
-                indexed = element_data_from_index
-                index_found = indexed is not None
+                # A number that is not on the page is no number: 0 and -1, which some models fill in,
+                # or a stale one. An empty map proves nothing about a real one.
+                _number = params.element_index
+                _number_note = ""  # opens the reply of a failed call whose number was dropped
+                if (
+                    _number is not None
+                    and _number not in (selector_map or {})
+                    and (selector_map or _number <= 0)
+                ):
+                    if _number > 0:
+                        _number_note = f"Element [{_number}] is not in the DOM list now. "
+                    logger.info(
+                        f"   [{_number}] is not on the page: the call goes on without a number "
+                        f"(signal: index-not-on-page)"
+                    )
+                    params = params.model_copy(update={"element_index": None})
 
                 # ========================================
                 # COORDINATE SCALING: Vision AI → Viewport Pixels
@@ -2236,6 +2362,100 @@ def register_custom_actions(
                 logger.info(
                     f"Coordinate scaling: ({params.x}, {params.y}) → ({scaled_x}, {scaled_y}) [0-1000 to {viewport_w}x{viewport_h}]"
                 )
+
+                # Lazy connect: one Playwright connection per agent.run(), reused across all calls.
+                active_page = await _ensure_playwright(browser_session)
+
+                from browser_service.config import config as _bs_config
+
+                # E2: the step's action reaches the cascade only when the flag
+                # is on; None keeps today's path (no fitness reads).
+                _step_action = (
+                    _element_specs.get(params.element_id, {}).get("action")
+                    if _bs_config.locator.enable_action_fit
+                    else None
+                )
+
+                _group_mark = _element_specs.get(params.element_id, {}).get("group")
+                _is_collection = _collection_flag(
+                    params.is_collection,
+                    _group_mark,
+                    _element_specs.get(params.element_id, {}).get("action", "get_text"),
+                    params.element_description,
+                    params.row_anchor_text,
+                )
+                if _is_collection is not params.is_collection:
+                    logger.info(
+                        f"   📌 is_collection {params.is_collection} → {_is_collection} for "
+                        f"{params.element_id}: the plan's group mark is {_group_mark} "
+                        f"(signal: collection-flag-settled)"
+                    )
+
+                # The number names one element and the point, with the agent's exact text, lies on another
+                # (d02, d21): index_or_point decides. Never for a group (its text is one member's), nor
+                # for a step that names a row (its text may be the row's).
+                _equal_text = None  # the finding when nobody can say which of the two is meant
+                if (
+                    element_data_from_index is not None
+                    and confirmed_coords
+                    and params.expected_text
+                    and _step_action is not None
+                    and _is_collection is False
+                    and not (params.row_anchor_text or "").strip()
+                    and not any(
+                        _derive_row_anchor_text_from_description(words)
+                        for words in (params.element_description, _step["description"])
+                    )
+                ):
+                    _means, _other = await _index_against_point(
+                        active_page,
+                        selector_map,
+                        element_data_from_index,
+                        confirmed_coords,
+                        (scaled_x, scaled_y),
+                        params.expected_text,
+                        viewport_w * viewport_h,
+                    )
+                    if _means == "point":
+                        logger.info(
+                            f"   🎯 NUMBER DROPPED: [{params.element_index}] does not show the text the "
+                            f"agent sent, the element under its point ({scaled_x}, {scaled_y}) does — "
+                            f"the call goes on from the point (signal: index-dropped-for-point)"
+                        )
+                        _number_note = (
+                            f"[{params.element_index}] does not show the text you sent: your point was "
+                            f"used instead. "
+                        )
+                        params = params.model_copy(update={"element_index": None})
+                        element_data_from_index = confirmed_coords = None
+                    elif _means == "both":
+                        _named = (
+                            f", [{_other}] <{selector_map[_other].node_name.lower()}>"
+                            if _other is not None
+                            else ""
+                        )
+                        logger.info(
+                            f"   ⛔ TWO ELEMENTS, ONE TEXT: [{params.element_index}] and the element under "
+                            f"the point ({scaled_x}, {scaled_y}){_named} both show the text the agent "
+                            f"sent — refused (signal: index-and-point-equal-text)"
+                        )
+                        _equal_text = {
+                            "element_id": params.element_id,
+                            "description": params.element_description,
+                            "found": False,
+                            "error": (
+                                f"your point is on another element with the same text{_named}. If you "
+                                f"mean [{params.element_index}], point at its own centre"
+                            ),
+                            "error_type": "IndexAndPointDiffer",
+                        }
+
+                # bs #75 E2: the index's OWN box centre, taken before STEP A can replace
+                # confirmed_coords with the box of whatever sits at the scaled point.
+                indexed_centre = confirmed_coords
+                # Point-then-prove: "by index" = the index FOUND a node; a stale index is no index.
+                indexed = element_data_from_index
+                index_found = indexed is not None
 
                 # ========================================
                 # FALLBACK: Find element from selector_map using coordinates
@@ -2334,9 +2554,6 @@ def register_custom_actions(
                     except Exception as e:
                         logger.debug(f"   Could not get selector_map: {e}")
 
-                # Lazy connect: one Playwright connection per agent.run(), reused across all calls.
-                active_page = await _ensure_playwright(browser_session)
-
                 final_x, final_y = scaled_x, scaled_y
                 if confirmed_coords:
                     final_x, final_y = confirmed_coords
@@ -2423,16 +2640,6 @@ def register_custom_actions(
                             logger.warning(f"   ⚠️ Element lookup failed: {e}")
                             logger.debug("   Full error:", exc_info=True)
 
-                from browser_service.config import config as _bs_config
-
-                # E2: the step's action reaches the cascade only when the flag
-                # is on; None keeps today's path (no fitness reads).
-                _step_action = (
-                    _element_specs.get(params.element_id, {}).get("action")
-                    if _bs_config.locator.enable_action_fit
-                    else None
-                )
-
                 # Point-then-prove D1: for a performed or read step an index-less smallest box
                 # (STEP A or the frame lookup) stands only when it IS the element under the
                 # agent's point, or that element's control; else the call goes on from the point
@@ -2487,20 +2694,6 @@ def register_custom_actions(
                         )
 
                 _locate_only = _element_specs.get(params.element_id, {}).get("locate_only", False)
-                _group_mark = _element_specs.get(params.element_id, {}).get("group")
-                _is_collection = _collection_flag(
-                    params.is_collection,
-                    _group_mark,
-                    _element_specs.get(params.element_id, {}).get("action", "get_text"),
-                    params.element_description,
-                    params.row_anchor_text,
-                )
-                if _is_collection is not params.is_collection:
-                    logger.info(
-                        f"   📌 is_collection {params.is_collection} → {_is_collection} for "
-                        f"{params.element_id}: the plan's group mark is {_group_mark} "
-                        f"(signal: collection-flag-settled)"
-                    )
                 _search = partial(
                     find_unique_locator_action,
                     x=final_x,  # Use confirmed or scaled coordinates
@@ -2527,7 +2720,7 @@ def register_custom_actions(
                     pointed_by_index=index_found and not frame_box_swapped,
                     agent_point=(scaled_x, scaled_y),  # as sent, also beside an index
                 )
-                result = await _search(
+                result = _equal_text or await _search(
                     is_collection=_is_collection,  # many matches for a group only
                     group_mark=_group_mark,
                     sent_flag=params.is_collection,
@@ -2611,7 +2804,8 @@ def register_custom_actions(
                                 "not_applicable",
                                 "",
                                 _already_performed,
-                            ),
+                            )
+                            + _progress(params.element_id),
                         )
 
                     # ========================================
@@ -2866,18 +3060,22 @@ def register_custom_actions(
                                         "not_applicable",
                                         "",
                                         _already_performed,
-                                    ),
+                                    )
+                                    + _progress(params.element_id),
                                 )
                             _v_n = _verifier_rejections.get(params.element_id, 0)
-                            if not _v_uncounted:
-                                _v_n += 1
-                                _verifier_rejections[params.element_id] = _v_n
                             _v_meta = {
                                 **result,
                                 "found": False,
                                 "best_locator": None,
                                 "error": _v_why,
                             }
+                            if not _v_uncounted:
+                                _v_n += 1
+                                _verifier_rejections[params.element_id] = _v_n
+                                closed = _failed_call(params.element_id, _v_meta, wrong_pick=True)
+                                if closed is not None:
+                                    return closed
                             # No long_term_memory: browser-use 0.13.7 drops extracted_content when it is set.
                             if _v_n <= 1:  # an uncounted refusal may leave it at 0
                                 retry_msg = (
@@ -3093,18 +3291,16 @@ def register_custom_actions(
                     if result.get("record_tier"):
                         # The list proves the option is absent / disabled: NOT FOUND, final. Like the
                         # verifier's NOT FOUND: no error (browser-use counts one as an agent failure) and
-                        # no long_term_memory (it would drop this message).
+                        # no long_term_memory (it would drop this message). It closes the element at once:
+                        # workflow.py drops whatever a later call finds (_refusal_stands).
                         _completed_elements.pop(params.element_id, None)
                         _completed_quality.pop(params.element_id, None)
-                        return ActionResult(
-                            extracted_content=(
-                                f"'{params.element_id}': {result['error']}; it is recorded as NOT "
-                                f"FOUND. Do not retry it or select it yourself — move to the next "
-                                f"element."
-                            ),
-                            is_done=False,
-                            metadata=result,
+                        _given_up[params.element_id] = (
+                            f"'{params.element_id}': {result['error']}; it is recorded as NOT "
+                            f"FOUND. Do not retry it or select it yourself — move to the next "
+                            f"element."
                         )
+                        return _closed_reply(params.element_id, result)
                     if _f1_acts and interaction_status != "not_applicable":
                         _kept_pages.append(_f1_html)  # None = a gap: performed, no page kept
                     if _f1_pending is not None and interaction_status != "not_applicable":
@@ -3236,7 +3432,7 @@ def register_custom_actions(
                         interaction_status,
                         _action,
                         params.element_id in _performed_actions,
-                    )
+                    ) + _progress(params.element_id)
 
                     logger.info(f"✅ Custom action succeeded: {best_locator}")
                     if _shipped:
@@ -3276,8 +3472,11 @@ def register_custom_actions(
                         or "Could not find unique locator"
                     )
                     logger.error(f"❌ Custom action failed: {fallback_error}")
-                    _failed_n = _failed_calls.get(params.element_id, 0) + 1
-                    _failed_calls[params.element_id] = _failed_n
+                    closed = _failed_call(
+                        params.element_id, result, wrong_pick=bool(result.get("identity_unproven"))
+                    )
+                    if closed is not None:
+                        return closed
 
                     # bs #72: a refusal for naming no element is counted per element_id;
                     # from the second one on the element is reported NOT FOUND (no retry).
@@ -3386,28 +3585,6 @@ def register_custom_actions(
                                 is_done=False,
                                 metadata=result,
                             )
-                    elif _failed_n >= 3:
-                        _given_up.add(params.element_id)
-                        logger.info(
-                            f"⛔ GIVEN UP: {params.element_id} after {_failed_n} failed calls "
-                            f"(signal: given-up)"
-                        )
-                        _stands = (
-                            "; its earlier validated locator stands"
-                            if params.element_id in _completed_elements
-                            else ""
-                        )
-                        # No error: browser-use ends a run after 5 error results in a row, and the
-                        # elements after this one would never be tried.
-                        action_result = ActionResult(
-                            extracted_content=(
-                                f"'{params.element_id}' was not found after {_failed_n} tries"
-                                f"{_stands}. Do not try it again: continue with the remaining "
-                                f"elements."
-                            ),
-                            is_done=_all_done(),
-                            metadata=result,
-                        )
                     elif element_index_was_none:
                         # bs #91: the scaled point failed; the agent may have sent page pixels.
                         unit_hint = ""
@@ -3427,7 +3604,7 @@ def register_custom_actions(
                                 f"({scaled_x}, {scaled_y}) {_outcome} (signal: coordinate-unit-hint)"
                             )
                         retry_msg = (
-                            f"Fallback strategies failed for '{params.element_id}'. "
+                            f"{_number_note}Fallback strategies failed for '{params.element_id}'. "
                             f"Reason: {fallback_error}. "
                             f"A screenshot of the current page is attached to your next "
                             f"message (when available) — re-examine it together with the "

@@ -64,19 +64,24 @@ async def _run(
     read_facts=None,
     extra=None,
     last=None,
+    interaction=None,
 ):
     """Register once, then call find_unique_locator once per element id in ``calls``.
 
     ``verdicts`` (a verdict, or (verdict, reason)) feed verify_pick in order; ``engines`` feed the engine
-    (FOUND for every call by default). ``last(agent, params)``, when given, makes the last call itself,
-    inside the patches, and returns its ActionResult. Returns the ActionResults and the mocks.
+    (FOUND for every call by default; an exception is raised). ``last(agent, params)``, when given, makes
+    the last call itself, inside the patches, and returns its ActionResult. ``interaction`` stands in for
+    ``_do_interaction``. Returns the ActionResults and the mocks.
 
     After every call the queue flag (browser-use's ``terminates_sequence``) is False exactly when the
     pick shipped: bs #114, every other result stops the actions queued after the call."""
     agent = agent or FakeAgent()
     engines = engines or [FOUND] * len(calls)
     engine = AsyncMock(
-        side_effect=[{**e, "element_id": eid} for e, eid in zip(engines, calls, strict=True)]
+        side_effect=[
+            {**e, "element_id": eid} if isinstance(e, dict) else e
+            for e, eid in zip(engines, calls, strict=True)
+        ]
     )
     pw = _fake_playwright()
     page = pw.return_value.start.return_value.chromium.connect_over_cdp.return_value.contexts[
@@ -84,11 +89,12 @@ async def _run(
     ].pages[0]
     page.locator = MagicMock(side_effect=lambda sel: f"locator({sel})")
     mocks = SimpleNamespace(
+        engine=engine,
         verify=AsyncMock(
             side_effect=[_outcome(*v) if isinstance(v, tuple) else _outcome(v) for v in verdicts]
         ),
         read=read_facts or AsyncMock(return_value=FACTS),
-        interaction=AsyncMock(return_value=("", "not_applicable", "click", "")),
+        interaction=interaction or AsyncMock(return_value=("", "not_applicable", "click", "")),
     )
     with (
         patch("browser_service.agent.actions.find_unique_locator_action", new=engine),

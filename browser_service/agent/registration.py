@@ -35,7 +35,7 @@ import json
 import logging
 import re
 from functools import partial
-from typing import Optional
+from typing import Any, Optional
 
 from browser_service.agent.record_tier import (
     OPTION_SELECTORS,
@@ -1831,13 +1831,17 @@ def register_custom_actions(
         def _progress(element_id: str) -> str:
             """The end of a found element's memory line: done, what is closed, which one is next (a
             model that saw only the locator asked for a finished element 33 times). "" while its
-            action is not performed, so that step is never called done, and when nothing is open."""
-            acts = _element_specs.get(element_id, {}).get("action") in _PERFORMED_ACTIONS
+            action is not performed, so that step is never called done, and when nothing is open.
+            A locate-only step may be a hover or an upload, which nobody performed, or a wait or a
+            count, complete once found: its words, the prompt's own, are true for all of them."""
+            spec = _element_specs.get(element_id, {})
+            acts = spec.get("action") in _PERFORMED_ACTIONS
             following = _next_open()
             if not following or (acts and element_id not in _performed_actions):
                 return ""
+            state = "locator stored, no action performed" if spec.get("locate_only") else "DONE"
             closed = ", ".join(e for e in _given_up if e not in _completed_elements)
-            return f" · DONE{f' · closed: {closed}' if closed else ''} · next: {following}"
+            return f" · {state}{f' · closed: {closed}' if closed else ''} · next: {following}"
 
         def _closed_reply(element_id: str, metadata=None):
             """The one answer of a closed element. No error: browser-use ends a run after 5 error
@@ -2397,10 +2401,16 @@ def register_custom_actions(
                 _equal_text = None  # the finding when nobody can say which of the two is meant
                 if (
                     element_data_from_index is not None
+                    and selector_map is not None
+                    and _step is not None
                     and confirmed_coords
                     and params.expected_text
                     and _step_action is not None
                     and _is_collection is False
+                    # no picture ("auto" until a call fails) or the element off it: the point is a guess
+                    and getattr(getattr(agent, "settings", None), "use_vision", None) != "auto"
+                    and 0 <= confirmed_coords[0] < viewport_w
+                    and 0 <= confirmed_coords[1] < viewport_h
                     and not (params.row_anchor_text or "").strip()
                     and not any(
                         _derive_row_anchor_text_from_description(words)
@@ -2720,7 +2730,7 @@ def register_custom_actions(
                     pointed_by_index=index_found and not frame_box_swapped,
                     agent_point=(scaled_x, scaled_y),  # as sent, also beside an index
                 )
-                result = _equal_text or await _search(
+                result: Any = _equal_text or await _search(
                     is_collection=_is_collection,  # many matches for a group only
                     group_mark=_group_mark,
                     sent_flag=params.is_collection,

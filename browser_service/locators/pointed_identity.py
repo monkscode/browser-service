@@ -203,8 +203,9 @@ _SOLE_CONTENT_JS = f"""
 
 # The texts ``i``, the element the agent's number names, and ``hit``, the element under its point, show,
 # each with its nearest control; null when the number stands whatever they say: one holds the other,
-# ``i`` is a field or shows no text (an icon in the row the text names), the point is on plain text beside
-# a control (a caption), or one of them is in a shadow root (the finder cannot address it).
+# ``i`` is a field or shows no text (an icon in the row the text names), the point is on plain text or on a
+# <label> beside a control of another kind (a caption), or one of them is in a shadow root (the finder
+# cannot address it).
 _INDEX_OR_POINT_JS = f"""
 (i, hit) => {{
     {_NEAREST_CONTROL_JS}
@@ -219,7 +220,7 @@ _INDEX_OR_POINT_JS = f"""
         || FIELDS.includes((n.getAttribute('role') || '').trim().toLowerCase());
     if (!captioned && field(mine || i)) return null;
     if (!(captioned ? i.value : i.innerText || '').trim()) return null;
-    if (mine && !control) return null;
+    if (mine && (!control || (control.localName === 'label' && mine.localName !== 'label'))) return null;
     return {{
         pointed: [...texts(hit), ...texts(control || hit)],
         indexed: [...texts(i), ...texts(mine || i)],

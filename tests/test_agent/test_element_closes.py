@@ -194,6 +194,22 @@ async def test_the_last_element_names_nothing():
     assert only.is_done is True
 
 
+async def test_a_located_only_step_is_never_called_done():
+    """One flag stands for a hover or an upload (nobody performed it) and for a wait or a count (complete
+    once found): the line is true for each of them and still names what comes next."""
+    located = [{**step, "locate_only": True} for step in _reads(A, B)]
+    replies = await _calls(
+        [(A, "found"), (A, "found"), (B, "miss"), (B, "miss"), (B, "miss"), (A, "found")],
+        [*located, *_reads(C)],
+    )
+    line = "elem_1 validated = css=#pick · locator stored, no action performed"
+    assert replies[0].long_term_memory == f"{line} · next: elem_2"
+    assert replies[1].long_term_memory == f"{line} · next: elem_2"  # asked again
+    assert replies[5].long_term_memory == f"{line} · closed: elem_2 · next: elem_3"
+    (only,) = await _calls([(A, "found")], located[:1])
+    assert only.long_term_memory == "elem_1 validated = css=#pick" and only.is_done is True
+
+
 async def test_an_action_that_failed_is_not_called_done():
     """The step is still open work: nothing else is named beside it, on a weak re-query too."""
 

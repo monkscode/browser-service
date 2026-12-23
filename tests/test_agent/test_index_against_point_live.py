@@ -5,7 +5,8 @@ number always won, so every try failed. The point wins only when the element und
 text, the numbered one does not, neither holds the other, the numbered one has text of its own and is no
 field, no row is named, and the pointed one is a control or the numbered one is none. When both show the
 text (two "Buy now" buttons, d05) nobody can say which one is meant: the call is refused and names both.
-Everything else stays with the number, as before.
+Everything else stays with the number, as before: also a call whose model had no picture (vision "auto",
+before the first failed call) or whose numbered element lies outside it, because that point is a guess.
 
 ``verdict`` tests ask the rule itself, one per condition: each fails when its condition is taken out. The
 others go through the registered action and the full cascade.
@@ -14,6 +15,8 @@ others go through the registered action and the full cascade.
 """
 
 import functools
+from copy import copy
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -33,6 +36,21 @@ KEYS = "".join(f"<span class=b id=k{n}>{n}</span>" for n in (5, 8))
 SHOP = (
     "<div class=card id=c1><h3>Blue shirt</h3><button class='b buy'>Buy now</button></div>"
     "<div class=card id=c2><h3>Red shirt</h3><button class='b buy'>Buy now</button></div>"
+)
+LABELLED_LIST = (
+    "<label class=b id=p>Country</label><button class=b id=a aria-haspopup=listbox>Select…</button>"
+)
+# d13: the button says more than the text the agent sends, a menu link says exactly that
+CONVERT = (
+    "<nav><a class=b id=menu href='#convert'>Convert</a></nav>"
+    "<input id=n value=10><button class=b id=go>Convert (Enter)</button>"
+)
+CARDS = "".join(
+    f"<div class=card><h3>Shirt {n}</h3><button class=b id=add-{n}>Add to cart</button></div>"
+    for n in range(1, 7)
+)
+CELLS = "<table>%s</table>" % "".join(
+    f"<tr><td>Order {n}</td><td id=q{n}>10</td></tr>" for n in range(1, 5)
 )
 
 
@@ -97,6 +115,19 @@ async def _verdict(html, indexed, pointed, text):
             "Export",
         ),
         ("<p id=a hidden>Pay</p><button class=b id=p>Save</button>", "#a", "#p", "Save"),
+        (
+            "<label class=b id=a><input type=radio name=s hidden>Small</label>"
+            "<label class=b id=p><input type=radio name=s hidden>Medium</label>",
+            "#a",
+            "#p",
+            "Medium",
+        ),
+        (
+            "<p id=a>Sizes</p><label class=b id=p><input type=radio>Medium</label>",
+            "#a",
+            "#p",
+            "Medium",
+        ),
     ],
     ids=[
         "calendar-day",
@@ -110,6 +141,8 @@ async def _verdict(html, indexed, pointed, text):
         "disabled",
         "open-menu-over-the-number",
         "hidden-number",
+        "two-label-choices",
+        "text-and-label-choice",
     ],
 )
 async def test_the_point_wins(html, indexed, pointed, text):
@@ -227,6 +260,14 @@ async def test_the_point_wins(html, indexed, pointed, text):
             "#p",
             "Password",
         ),
+        # a <label> beside another kind of control is a caption too
+        (LABELLED_LIST, "#a", "#p", "Country"),
+        (
+            "<label class=b id=p>Dark mode</label><button class=b id=a aria-pressed=false>Off</button>",
+            "#a",
+            "#p",
+            "Dark mode",
+        ),
     ],
     ids=[
         "holds-more-than-the-text",
@@ -248,6 +289,8 @@ async def test_the_point_wins(html, indexed, pointed, text):
         "heading-with-the-same-text",
         "covered-point",
         "password-field",
+        "label-beside-a-list-button",
+        "label-beside-a-toggle-button",
     ],
 )
 async def test_the_number_stands(html, indexed, pointed, text):
@@ -309,7 +352,10 @@ def _step(action="click", description="the element", **more):
     return [{"id": "elem_1", "action": action, "description": description, **more}]
 
 
-async def _call(page, elements, index, at, **params):
+PICTURE, NO_PICTURE = SimpleNamespace(use_vision=True), SimpleNamespace(use_vision="auto")
+
+
+async def _call(page, elements, index, at, settings=PICTURE, **params):
     """One call. (its result, what the finder was asked or None, the ids that were clicked)"""
     asked, real = [], actions.find_unique_locator_action
 
@@ -323,7 +369,9 @@ async def _call(page, elements, index, at, **params):
         window.hits = [];
     }""")
     with patch.object(actions, "find_unique_locator_action", new=spy):
-        result = await Service(page, elements, index=index).call(at, **params)
+        service = Service(page, elements, index=index)
+        service.agent.settings = settings and copy(settings)  # a failed call switches it to on
+        result = await service.call(at, **params)
     return result, asked[0] if asked else None, await page.evaluate("() => window.hits")
 
 
@@ -499,6 +547,108 @@ async def test_a_page_that_cannot_be_read_stays_with_the_number():
                 page, _step(), {17: "#d17 a"}, "#d18 a", element_index=17, expected_text="18"
             )
         assert asked["pointed_by_index"] is True
+
+
+async def test_a_label_beside_a_button_is_never_clicked_for_it():
+    async with open_page(STYLE + LABELLED_LIST) as page:
+        result, asked, clicked = await _call(
+            page, _step(), {7: "#a"}, "#p", element_index=7, expected_text="Country"
+        )
+        assert asked["pointed_by_index"] is True
+        assert "p" not in clicked and shipped(result) != "id=p"
+
+
+# --- a point without a picture is a guess ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "html, action, right, neighbour, text",
+    [
+        (CONVERT, "click", "go", "menu", "Convert"),
+        (CARDS, "click", "add-1", "add-4", "Add to cart"),
+        (CELLS, "get_text", "q1", "q3", "10"),
+    ],
+    ids=["a-link-with-the-short-text", "six-equal-cards", "equal-cells"],
+)
+async def test_the_number_stands_until_the_model_has_a_picture(
+    html, action, right, neighbour, text
+):
+    index = {5: f"#{right}", 6: f"#{neighbour}"}
+    async with open_page(STYLE + html) as page:
+        call = functools.partial(
+            _call, page, _step(action), index, f"#{neighbour}", element_index=5, expected_text=text
+        )
+        result, asked, clicked = await call(settings=NO_PICTURE)
+        assert asked["pointed_by_index"] is True
+        assert await page.locator(shipped(result)).get_attribute("id") == right
+        assert clicked == ([right] if action == "click" else [])  # never the neighbour
+
+        result, asked, clicked = await call(settings=PICTURE)  # now the point is evidence
+        assert right not in clicked
+        if html is CONVERT:
+            assert asked["pointed_by_index"] is False and clicked == [neighbour]
+        else:
+            assert asked is None and result.metadata["error_type"] == "IndexAndPointDiffer"
+
+
+@pytest.mark.parametrize(
+    "settings", [PICTURE, None, SimpleNamespace()], ids=["on", "no-settings", "not-said"]
+)
+async def test_the_point_counts_unless_the_run_is_known_to_be_without_a_picture(settings):
+    async with open_page(STYLE + SHOP) as page:
+        _, asked, _ = await _call(
+            page,
+            _step(),
+            {10: "#c1 button"},
+            "#c2 button",
+            settings=settings,
+            element_index=10,
+            expected_text="Buy now",
+        )
+        assert asked is None  # refused: both show the text
+
+
+async def test_the_first_call_after_the_picture_was_switched_on_counts_the_point():
+    async with open_page(STYLE + SHOP) as page:
+        service = Service(page, _step(), index={10: "#c1 button"})
+        service.agent.settings = copy(NO_PICTURE)
+        assert not found(await service.call((900, 900), expected_text="Nowhere at all"))
+        assert service.agent.settings.use_vision is True
+        second = await service.call("#c2 button", element_index=10, expected_text="Buy now")
+        assert second.metadata["error_type"] == "IndexAndPointDiffer"
+
+
+@pytest.mark.parametrize(
+    "place, ships",
+    [
+        ("top:1500px;left:0", True),
+        ("top:0;left:2400px", True),
+        ("top:0;left:-400px", False),
+        ("top:-400px;left:0", False),
+    ],
+    ids=["below", "right", "left", "above"],
+)
+async def test_a_numbered_element_outside_the_picture_keeps_its_number(place, ships):
+    """browser-use lists elements up to 1,000 px beyond the picture; nobody can point at one. Left of the
+    page or above it the finder asks for a scroll, as before: a reply the agent can follow."""
+    html = (
+        "<a class=b id=near href='#n'>3</a><div style='position:absolute;%s'>"
+        "<a class=b id=far href='#f'>3</a></div>" % place
+    )
+    async with open_page(STYLE + html) as page:
+        result, asked, _ = await _call(
+            page,
+            _step("get_text"),
+            {5: "#far", 6: "#near"},
+            "#near",
+            element_index=5,
+            expected_text="3",
+        )
+        assert asked["pointed_by_index"] is True
+        if ships:
+            assert await page.locator(shipped(result)).get_attribute("id") == "far"
+        else:
+            assert "outside the visible page: scroll to it" in result.error
 
 
 # --- a number that is not on the page is no number -------------------------------------------------

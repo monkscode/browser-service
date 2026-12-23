@@ -261,14 +261,12 @@ PARAMETERS:
     ⚠️ For buttons/links: Use the exact button/link text you see
     ⚠️ For inputs: Use the placeholder or label text if visible
     ⚠️ For product names: Use the actual product name text you see
-  • element_index (int, required): The element INDEX from the DOM state — the DOM
-    element list is your PRIMARY grounding for every element.
-    ⚠️ ALWAYS PROVIDE THIS for EVERY element - it is the MOST ACCURATE METHOD!
+  • element_index (int, optional): the [number] the element ITSELF shows. If it shows one,
+    send it: most accurate. Text without its own [number] has none: leave this out, never
+    send the line above, a neighbour or a parent. Then x, y must be its centre on the
+    screenshot and expected_text its exact text. With neither, the call is refused.
     ⚠️ When you see [49] <td>John</td>, set element_index=49
     ⚠️ When you see [23] <a>Services</a>, set element_index=23
-    ⚠️ This works for ALL elements including table cells, buttons, inputs, links, etc.
-    ⚠️ We extract all element attributes (id, class, xpath) from this index automatically
-    ⚠️ Without element_index, we fall back to less accurate coordinate-based approaches; with neither element_index nor expected_text the call is refused
   • candidate_locator (str, optional): Your suggested locator if you can identify one
     Examples: "id=search-input", "data-testid=login-btn", "name=username"
   • is_collection (bool, ★ REQUIRED FOR COLLECTIONS ★): Set to true if element has (loop: FOR)
@@ -425,7 +423,7 @@ Process elements IN THE ORDER THEY ARE LISTED. For each element:
 ⚠️ IMPORTANT:
   • Process elements sequentially in the order given
   • DO NOT re-perform actions that already show "✅". Call find_unique_locator ONE ELEMENT AT A TIME.
-  • Always provide element_index — without it the browser-use event path is skipped
+  • For a control, send its own element_index when it shows one — without it the browser-use event path is skipped
     (TypeTextEvent provides concatenation-detection for reactive inputs; ClickElementEvent
     uses CDP coordinates for reliable click targeting).
   • Subsequent elements will be found on whatever page is currently displayed
@@ -438,7 +436,7 @@ EDGE_CASE_HANDLING = """
   • NEVER record an element as found: false without having called find_unique_locator
     for it at least once. When find_unique_locator fails, a screenshot of the current
     page is attached to your NEXT message (when available) — re-examine the failed
-    element in it, correct element_index/coordinates, and retry before giving up.
+    element in it, correct the coordinates, drop a wrong element_index, and retry before giving up.
   • If an element cannot be found, record it as {{"element_id": "...", "found": false, "error": "Element not visible/not found"}}
   • Continue processing remaining elements (don't stop the entire workflow)
   • If an interactive element fails, still try to process result elements on the current page

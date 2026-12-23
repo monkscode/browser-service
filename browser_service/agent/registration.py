@@ -51,7 +51,12 @@ from browser_service.agent.record_tier import (
 from browser_service.locators.action_fit import IDENTITY_ACTIONS, PERFORMED_ACTIONS, READ_ACTIONS
 from browser_service.locators.css_tokens import css_attr
 from browser_service.locators.frame_locator import add_frame, strip_frame
-from browser_service.locators.hidden_value import SECRET_MARK, node_hides_value, node_text
+from browser_service.locators.hidden_value import (
+    HIDES_VALUE_JS,
+    SECRET_MARK,
+    node_hides_value,
+    node_text,
+)
 from browser_service.locators.pointed_identity import (
     _hit_at,
     box_is_hit,
@@ -558,6 +563,17 @@ def _shown(value: str, secret: str | None) -> str:
     return f"<{secret}>" if secret else value
 
 
+def _without_secret(text, secrets: dict[str, str]) -> str:
+    """``text``, or "" when it shows an org secret (its first 8 characters: the text may be cut).
+
+    The secret mark hides a field and what is inside it, never a container around it or a page
+    that repeats the value."""
+    text = str(text or "")
+    flat = " ".join(text.split())
+    heads = (" ".join(value.split())[:8] for value in secrets.values())
+    return "" if any(head and head in flat for head in heads) else text
+
+
 def _error_text(error: Exception, secret: str | None) -> str | Exception:
     """An exception as a note or log line shows it: its type only when a secret is in play."""
     return type(error).__name__ if secret else error
@@ -692,6 +708,28 @@ def _step_locator(active_page, locator_str: str, iframe_context: str | None):
     step's frame — the form Browser Library turns ``<frame> >>> <locator>`` into."""
     root = active_page.frame_locator(iframe_context) if iframe_context else active_page
     return root, root.locator(strip_frame(locator_str, iframe_context))
+
+
+async def _shipped_element(
+    active_page, locator_str: str, iframe_context: str | None, secrets: dict[str, str]
+) -> str:
+    """The element a shipped locator resolves to, for its log line; "" for a field that hides its value."""
+    from browser_service.agent.element_verifier import ELEMENT_FACTS_JS
+
+    try:
+        loc = _step_locator(active_page, locator_str, iframe_context)[1].first
+        facts = await loc.evaluate(
+            f"el => {HIDES_VALUE_JS}(el) ? null : ({ELEMENT_FACTS_JS})(el)", timeout=2000
+        )
+        if not facts:
+            return ""
+        box = await loc.bounding_box(timeout=2000)
+        at = "({x:.0f}, {y:.0f}, {width:.0f}, {height:.0f})".format(**box) if box else "none"
+        text = _without_secret(facts.get("text"), secrets)[:40]
+        el_id = _without_secret(facts.get("id"), secrets)
+        return f"<{facts['tag']}> id={el_id!r} text={text!r} box={at}"
+    except Exception as e:  # noqa: BLE001 — a log line must never drop a pick
+        return f"not read ({type(e).__name__})"
 
 
 async def _mark_secret_field(active_page, locator_str: str, iframe_context: str | None) -> None:
@@ -1557,8 +1595,8 @@ def register_custom_actions(
               lazily via CDP inside the handler (_ensure_playwright). Do not rely on
               this parameter.
         elements: Optional list of element specs [{"id": "elem_1", "action": "get_text", ...}].
-                  When provided, completion is tracked via a closure dict. Once all expected
-                  element IDs have been successfully processed, is_done=True is returned so the
+                  When provided, completion is tracked via a closure dict. Once every expected
+                  element ID is found or given up (three failed calls), is_done=True is returned so the
                   browser-use agent loop terminates automatically — no LLM call to done() needed.
         secrets: Optional NAME -> value (NLRF #131). A step whose value is exactly {{NAME}}
                  is typed with the value by _do_interaction; the step specs keep the name.
@@ -1620,6 +1658,16 @@ def register_custom_actions(
         _identity_attempts: dict = {}
         # bs #72: element_id → refusals for naming no element; the second is NOT FOUND.
         _no_evidence_attempts: dict = {}
+        # element_id → calls that found nothing since it was last found, whatever the cause. The
+        # third gives the element up, unless a rule of two above answers that call.
+        _failed_calls: dict = {}
+        _given_up: set = set()
+
+        def _all_done() -> bool:
+            """Every requested element is found or given up (never True without a request)."""
+            done = set(_completed_elements) | _given_up
+            return _total_expected > 0 and done >= _expected_element_ids
+
         # bs #62: element_id → picks the verifier judged a different element; the second is NOT FOUND.
         _verifier_rejections: dict = {}
         # bs #114: element_id → the locators the verifier answered "mismatch" for.
@@ -1786,7 +1834,7 @@ def register_custom_actions(
             )
             element_index: Optional[int] = Field(
                 default=None,
-                description="REQUIRED — always provide it. Element index from the DOM state (e.g., 23 from '[23] Services'); we extract the exact element and its attributes from browser-use's DOM. Omitting it forces less accurate coordinate-based fallbacks.",
+                description="The [number] the element itself shows in the DOM list. Send it whenever there is one. Leave it out for text that shows none.",
             )
             is_collection: Optional[bool] = Field(
                 default=None,
@@ -2049,7 +2097,8 @@ def register_custom_actions(
                 # confirmed_coords with the box of whatever sits at the scaled point.
                 indexed_centre = confirmed_coords
                 # Point-then-prove: "by index" = the index FOUND a node; a stale index is no index.
-                index_found = element_data_from_index is not None
+                indexed = element_data_from_index
+                index_found = indexed is not None
 
                 # ========================================
                 # COORDINATE SCALING: Vision AI → Viewport Pixels
@@ -2169,7 +2218,7 @@ def register_custom_actions(
                     logger.info(
                         "   Will try TEXT-FIRST/SEMANTIC/COORDINATE strategies in smart_locator.py"
                     )
-                    logger.info("   If all fail, will request LLM retry with element_index")
+                    logger.info("   If all fail, will request LLM retry")
 
                     # Fetch selector_map for iframe detection
                     try:
@@ -2747,14 +2796,12 @@ def register_custom_actions(
                     # (downgrades excepted — blocked above).
                     _completed_elements[params.element_id] = best_locator
                     _completed_quality[params.element_id] = _new_strong
+                    _failed_calls.pop(params.element_id, None)
 
                     # Determine whether every expected element has been processed.
                     # Guard: _total_expected == 0 means elements=None/[] was passed, so we
                     # never auto-terminate (original behaviour preserved).
-                    all_elements_done = (
-                        _total_expected > 0
-                        and set(_completed_elements.keys()) >= _expected_element_ids
-                    )
+                    all_elements_done = _all_done()
 
                     # F1: snapshot before an action / mark a read that the last action changed.
                     _f1_pending = None  # (element_id, html) to keep once the action is performed
@@ -2848,6 +2895,13 @@ def register_custom_actions(
                                     f"against the earlier pages — treated as came back "
                                     f"(signal: read-came-back-unchecked)"
                                 )
+
+                    # Read before the step acts: a click may leave the page the locator is on.
+                    _shipped = ""
+                    if not secret_name(_v_spec.get("value", ""), _secrets):
+                        _shipped = await _shipped_element(
+                            active_page, best_locator, iframe_context, _secrets
+                        )
 
                     # Reached only on locator-find success — best_locator is non-None by construction here.
                     # Unpack 4-tuple — action and value come from _do_interaction directly so this block
@@ -3015,12 +3069,18 @@ def register_custom_actions(
                                 for eid, loc in _completed_elements.items()
                             ]
                         )
+                        _lost = sorted(_expected_element_ids.difference(_completed_elements))
+                        _all_line = (
+                            f"All {_total_expected} elements done, not found: {', '.join(_lost)}."
+                            if _lost
+                            else f"All {_total_expected} locators found."
+                        )
                         success_msg = (
                             f"✅ LOCATOR VALIDATED BY PLAYWRIGHT\n"
                             f"Element: {params.element_id}\n"
                             f"Locator: {best_locator}"
                             f"{display_note}\n"
-                            f"All {_total_expected} locators found. "
+                            f"{_all_line} "
                             f'Call done() with: {{"elements_found": {elements_found_json}}}'
                         )
                     else:
@@ -3044,6 +3104,11 @@ def register_custom_actions(
                     )
 
                     logger.info(f"✅ Custom action succeeded: {best_locator}")
+                    if _shipped:
+                        logger.info(
+                            f"   📦 SHIPPED ELEMENT {params.element_id}: {_shipped} "
+                            f"(signal: shipped-element)"
+                        )
                     logger.info(
                         f"   Completion: {len(_completed_elements)}/{_total_expected} all_done={all_elements_done}"
                     )
@@ -3071,8 +3136,13 @@ def register_custom_actions(
 
                 else:
                     # Error message for agent - CLEAR about failure
-                    fallback_error = result.get("error", "Could not find unique locator")
+                    fallback_error = (
+                        _without_secret(result.get("error"), _secrets)
+                        or "Could not find unique locator"
+                    )
                     logger.error(f"❌ Custom action failed: {fallback_error}")
+                    _failed_n = _failed_calls.get(params.element_id, 0) + 1
+                    _failed_calls[params.element_id] = _failed_n
 
                     # bs #72: a refusal for naming no element is counted per element_id;
                     # from the second one on the element is reported NOT FOUND (no retry).
@@ -3084,11 +3154,10 @@ def register_custom_actions(
                         _no_evidence_again = _no_evidence_n > 1
 
                     # ========================================
-                    # RETRY WITH element_index (only if it was originally None)
+                    # RETRY (what the reply asks for depends on why the call failed)
                     # ========================================
-                    # If element_index was not provided AND fallback failed,
-                    # request LLM to retry with the correct element_index.
-                    # This handles interactable elements with stale DOM.
+                    # Without an element_index the reply asks for the element's OWN number,
+                    # or its centre and exact text: text that shows no number has none.
                     _read_unconfirmed = result.get("read_address_unconfirmed")
                     if _no_evidence_again:
                         final_msg = (
@@ -3102,7 +3171,6 @@ def register_custom_actions(
                         )
                         action_result = ActionResult(
                             extracted_content=final_msg,
-                            error=final_msg,
                             is_done=False,
                             metadata=result,
                         )
@@ -3140,7 +3208,6 @@ def register_custom_actions(
                             )
                             action_result = ActionResult(
                                 extracted_content=final_msg,
-                                error=final_msg,
                                 is_done=False,
                                 metadata=result,
                             )
@@ -3184,6 +3251,28 @@ def register_custom_actions(
                                 is_done=False,
                                 metadata=result,
                             )
+                    elif _failed_n >= 3:
+                        _given_up.add(params.element_id)
+                        logger.info(
+                            f"⛔ GIVEN UP: {params.element_id} after {_failed_n} failed calls "
+                            f"(signal: given-up)"
+                        )
+                        _stands = (
+                            "; its earlier validated locator stands"
+                            if params.element_id in _completed_elements
+                            else ""
+                        )
+                        # No error: browser-use ends a run after 5 error results in a row, and the
+                        # elements after this one would never be tried.
+                        action_result = ActionResult(
+                            extracted_content=(
+                                f"'{params.element_id}' was not found after {_failed_n} tries"
+                                f"{_stands}. Do not try it again: continue with the remaining "
+                                f"elements."
+                            ),
+                            is_done=_all_done(),
+                            metadata=result,
+                        )
                     elif element_index_was_none:
                         # bs #91: the scaled point failed; the agent may have sent page pixels.
                         unit_hint = ""
@@ -3205,15 +3294,13 @@ def register_custom_actions(
                         retry_msg = (
                             f"Fallback strategies failed for '{params.element_id}'. "
                             f"Reason: {fallback_error}. "
-                            f"This may be an interactable element that requires element_index. "
                             f"A screenshot of the current page is attached to your next "
                             f"message (when available) — re-examine it together with the "
-                            f"DOM state, find the element described as "
-                            f"'{params.element_description}', identify its index number "
-                            f"(e.g., [42] for index 42), and call find_unique_locator again "
-                            f"with element_index set to that number. "
-                            f"Example: if you see '[2181] <input role=\"combobox\">',"
-                            f" use element_index=2181"
+                            f"DOM state and find the element described as "
+                            f"'{params.element_description}'. "
+                            f"If the element itself shows a [number], send it as element_index. "
+                            f"If not, send its centre on the screenshot as x, y and its exact "
+                            f"visible text as expected_text. Never use another element's number."
                             f"{unit_hint}"
                         )
                         logger.info("")
@@ -3225,7 +3312,7 @@ def register_custom_actions(
                         logger.info(f"   Element: {params.element_id}")
                         logger.info(f"   Description: {params.element_description}")
                         logger.info(f"   Fallback failure reason: {fallback_error}")
-                        logger.info("   Action: Requesting LLM to retry with element_index")
+                        logger.info("   Action: Requesting LLM to retry")
                         logger.info(f"{'=' * 80}")
                         logger.info("")
                         # A1-INLINE escalation: metadata={'include_screenshot': True}
@@ -3249,7 +3336,22 @@ def register_custom_actions(
                     else:
                         # element_index WAS provided but still failed
                         _keep_vision_on(agent)
+                        _what = f"Element [{params.element_index}] is not in the DOM list now."
+                        if indexed is not None:
+                            _text = _without_secret(indexed.get("textContent"), _secrets)
+                            _text = " ".join(_text.split())[:40]
+                            _what = (
+                                f"Element [{params.element_index}] is <{indexed['tagName']}>"
+                                + (f" showing '{_text}'." if _text else ".")
+                            )
                         action_result = ActionResult(
+                            # browser-use cuts an error to its first and last 100 characters
+                            extracted_content=(
+                                f"{_what} It gave no locator for '{params.element_id}': "
+                                f"{fallback_error}. If it is not the element you mean, leave "
+                                f"element_index out: send the right element's centre on the "
+                                f"screenshot and its exact visible text."
+                            ),
                             error=(
                                 f"FAILED: Could not find unique locator for {params.element_id}. "
                                 f"Error: {fallback_error}. A screenshot of the current page is "

@@ -526,6 +526,7 @@ MUSE = (
 OPENED = [{"navigate": {"url": "https://portal.example/account", "new_tab": False}}]
 CUT = "text around the JSON cut"
 LISTED = "the action object made a list of one"
+WRAPPED = "done put into the action list"
 
 
 class TestAnAnswerWrappedWrong:
@@ -544,8 +545,20 @@ class TestAnAnswerWrappedWrong:
                 [{"scroll": {"down": True, "pages": 2.0}}],
                 [LISTED],
             ),
+            # Claude Haiku 5.5, 22 Dec 2026
+            (json.dumps(DONE["action"][0]), DONE["action"], [WRAPPED]),
+            (json.dumps({"memory": "m", **DONE["action"][0]}), DONE["action"], [WRAPPED]),
         ],
-        ids=["valid", "sentence", "fence", "text-after", "two-answers", "action-object"],
+        ids=[
+            "valid",
+            "sentence",
+            "fence",
+            "text-after",
+            "two-answers",
+            "action-object",
+            "bare-done",
+            "done-beside-the-memory",
+        ],
     )
     def test_the_agent_reads_it(self, workflow_harness, caplog, arm, content, actions, repairs):
         with caplog.at_level(logging.INFO):
@@ -562,7 +575,18 @@ class TestAnAnswerWrappedWrong:
         assert _repairs(caplog) == [CUT]
 
     @pytest.mark.parametrize(
-        "content", [f" {json.dumps(DONE)}\n", '{"memory": "[1]"}', "[]", "7", "none", "{", ""]
+        "content",
+        [
+            f" {json.dumps(DONE)}\n",
+            '{"memory": "[1]"}',
+            '{"done": true}',
+            '{"action": [], "done": {"text": "ok"}}',
+            "[]",
+            "7",
+            "none",
+            "{",
+            "",
+        ],
     )
     def test_the_rest_is_kept_byte_for_byte(self, content):
         fields = {"memory": {"anyOf": [{"type": "string"}, {"type": "null"}]}}

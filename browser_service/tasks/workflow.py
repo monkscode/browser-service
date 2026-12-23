@@ -169,13 +169,20 @@ def _prune_unused_actions(agent) -> None:
     call — the entire source of the +2.3% token regression measured on the
     2026-07-31 bench. Excluding this one action more than reverses it.
 
+    search is a WEB search: it leaves the page the locators are read from.
+    find_elements and search_page reach the model only as "Found 13 elements
+    matching ...": browser-use sets long_term_memory on both and then drops their
+    extracted_content, so a model asks again and again (163 calls in one 2026-12
+    model test). evaluate and find_text do answer, and stay.
+
     Deliberately NOT excluded: read_file/write_file/replace_file/upload_file.
     They are worth a further ~560 tokens per call, but browser-use's own
     extract/done flows can write files and the <file_system>/<todo_contents>
     prompt blocks advertise them to the model, so removing them is a
     behavioural change that needs its own evidence.
     """
-    agent.tools.exclude_action("save_as_pdf")
+    for name in ("save_as_pdf", "search", "find_elements", "search_page"):
+        agent.tools.exclude_action(name)
 
 
 # Import browser-use components
@@ -746,9 +753,9 @@ def process_workflow_task(
                 logger.warning("⚠️ Could not capture browser PID — orphan cleanup will be skipped")
 
             # Calculate dynamic max_steps based on workflow complexity
-            # Formula: navigate(1) + process_elements(elements * 3 for find+action+wait) + done(1) + buffer(8)
+            # Formula: navigate(1) + process_elements(elements * 6: three tries with a look between them) + done(1) + buffer(8)
             # Buffer increased from 5 to 8 for browser-use 0.12.0 agent planning overhead (2-3 steps)
-            dynamic_max_steps = 1 + (len(elements) * 3) + 1 + 8
+            dynamic_max_steps = 1 + (len(elements) * 6) + 1 + 8
             logger.info(f"📊 Dynamic max_steps: {dynamic_max_steps} (for {len(elements)} elements)")
 
             # NOTE: Element sequencing is handled by the AI agent based on:

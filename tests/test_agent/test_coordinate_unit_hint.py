@@ -126,7 +126,8 @@ async def test_other_index_less_failure_has_no_hint(caplog):
 async def test_second_refusal_is_the_existing_not_found():
     _, second = await _run([("elem_1", _refusal("elem_1")), ("elem_1", _refusal("elem_1"))])
 
-    assert second.error == _final("elem_1")
+    assert second.error is None
+    assert second.extracted_content == _final("elem_1")
 
 
 @pytest.mark.asyncio

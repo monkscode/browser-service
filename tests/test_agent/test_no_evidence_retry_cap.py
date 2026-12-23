@@ -98,7 +98,7 @@ async def test_second_refusal_for_the_same_element_is_not_found(caplog):
     with caplog.at_level(logging.INFO, logger="browser_service.agent.registration"):
         _, second = await _run([("elem_1", _refusal("elem_1")), ("elem_1", _refusal("elem_1"))])
 
-    assert second.error == _final("elem_1")
+    assert second.error is None  # an error would add to browser-use's five-in-a-row stop
     assert second.extracted_content == _final("elem_1")
     assert second.is_done is False
     assert not second.metadata.get("include_screenshot")

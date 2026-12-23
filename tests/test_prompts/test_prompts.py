@@ -227,13 +227,14 @@ class TestVisionOffContract:
     """A1-INLINE (Task 28): the workflow prompt contract for vision-off runs.
 
     With use_vision='auto' the model has NO screenshot on normal steps — the
-    DOM element list is its only grounding, so element_index must be a hard
-    requirement, and the escalation rule must forbid found:false before a
-    find_unique_locator attempt (whose failure attaches a screenshot to the
-    next message).
+    DOM element list is its only grounding, so an element's own [number] is asked
+    for first. Text that shows none has none: a demand for one made the agent send
+    another element's number (22 Dec 2026, d02). The escalation rule must forbid
+    found:false before a find_unique_locator attempt (whose failure attaches a
+    screenshot to the next message).
 
-    Owner commitments pinned here as regression guards:
-    SEQUENTIAL_PROCESSING_RULES and the mandatory expected_text stay untouched.
+    Owner commitments pinned here as regression guards: the order and the fallback
+    in SEQUENTIAL_PROCESSING_RULES and the mandatory expected_text stay untouched.
     """
 
     def _prompt(self):
@@ -244,9 +245,26 @@ class TestVisionOffContract:
             include_custom_action=True,
         )
 
-    def test_element_index_documented_as_required(self):
-        """element_index is a required parameter in the action contract."""
-        assert "element_index (int, required)" in self._prompt()
+    def test_element_index_is_the_elements_own_number_or_left_out(self):
+        prompt = " ".join(self._prompt().split())
+        assert (
+            "element_index (int, optional): the [number] the element ITSELF shows. If it shows "
+            "one, send it: most accurate. Text without its own [number] has none: leave this out, "
+            "never send the line above, a neighbour or a parent. Then x, y must be its centre on "
+            "the screenshot and expected_text its exact text. With neither, the call is refused."
+        ) in prompt
+        assert "When you see [49] <td>John</td>, set element_index=49" in prompt
+        assert "When you see [23] <a>Services</a>, set element_index=23" in prompt
+
+    def test_no_line_demands_an_element_index_for_every_element(self):
+        prompt = self._prompt()
+        for demand in (
+            "int, required): The element INDEX",
+            "ALWAYS PROVIDE THIS",
+            "Always provide",
+        ):
+            assert demand not in prompt
+        assert "correct the coordinates, drop a wrong element_index" in " ".join(prompt.split())
 
     def test_element_index_old_accuracy_wording_gone(self):
         """The old 'REQUIRED FOR ACCURACY' soft wording is replaced."""
@@ -267,7 +285,11 @@ class TestVisionOffContract:
 
         assert "Process elements IN THE ORDER THEY ARE LISTED" in SEQUENTIAL_PROCESSING_RULES
         assert "FALLBACK REQUIRED" in SEQUENTIAL_PROCESSING_RULES
-        assert "Always provide element_index" in SEQUENTIAL_PROCESSING_RULES
+        assert (
+            "For a control, send its own element_index when it shows one"
+            in SEQUENTIAL_PROCESSING_RULES
+        )
+        assert "TypeTextEvent provides concatenation-detection" in SEQUENTIAL_PROCESSING_RULES
 
     def test_expected_text_mandate_untouched(self):
         from browser_service.prompts.templates import CUSTOM_ACTION_PARAMETERS_EXTENDED

@@ -1226,9 +1226,11 @@ async def find_unique_locator_action(
             return create_error_result("InvalidCoordinatesError", error_msg)
 
         if x < 0 or y < 0:
-            error_msg = f"Negative coordinates not allowed: x={x}, y={y}"
+            # A page scrolled past the element puts its centre above or left of the view.
+            error_msg = "The element is outside the visible page: scroll to it, then call again"
             logger.error(f"❌ {error_msg}")
             logger.error(f"   Element ID: {element_id}")
+            logger.error(f"   Coordinates: ({x}, {y})")
             return create_error_result("InvalidCoordinatesError", error_msg)
 
         # Validate element_id

@@ -9,7 +9,7 @@ Tests functions that have no browser/agent dependencies:
 
 import json
 from concurrent.futures import ThreadPoolExecutor
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
@@ -741,34 +741,55 @@ class TestAgentVisionModeWiring:
 
         agent = MagicMock()
         _prune_unused_actions(agent)
-        agent.tools.exclude_action.assert_called_once_with("save_as_pdf")
+        assert call("save_as_pdf") in agent.tools.exclude_action.call_args_list
 
-    def test_prune_unused_actions_removes_save_as_pdf_from_real_registry(self):
+    def test_prune_unused_actions_on_the_real_registry(self):
         """Execution-level check against a real browser-use registry.
 
         The mock test above proves we ask; this proves the ask lands. It also
         covers the one way this optimisation can rot silently: exclude_action()
         is a guarded no-op upstream ('if action_name in registry.actions'), so
-        if browser-use ever renames or drops save_as_pdf we would quietly start
+        if browser-use ever renames or drops one of these we would quietly start
         paying the per-call schema cost again with no error anywhere. Asserting
         the action is PRESENT before pruning turns that silent regression into a
         loud test failure.
+
+        The agent keeps every action the locator work needs, and no line it reads
+        (both prompts, the kept actions' own texts) names a dropped one.
         """
         from types import SimpleNamespace
 
         from browser_use.tools.service import Tools
 
+        from browser_service.agent.registration import register_custom_actions
+        from browser_service.prompts import build_system_prompt, build_workflow_prompt
         from browser_service.tasks.workflow import _prune_unused_actions
 
         agent = SimpleNamespace(tools=Tools())
-        actions = agent.tools.registry.registry.actions
+        registry = agent.tools.registry
+        actions = registry.registry.actions
+        dropped = {"save_as_pdf", "search", "find_elements", "search_page"}
 
-        # Fails loudly if upstream renames the action out from under us.
-        assert "save_as_pdf" in actions
+        # Fails loudly if upstream renames an action out from under us.
+        assert dropped <= set(actions)
+        before = set(actions)
 
         _prune_unused_actions(agent)
+        elements = [{"id": "elem_1", "description": "search box", "action": "input"}]
+        assert register_custom_actions(agent, elements=elements) is True
 
-        assert "save_as_pdf" not in actions
+        assert set(actions) == before - dropped | {"find_unique_locator"}
+        assert {"evaluate", "find_text", "click", "input", "scroll"} <= set(actions)
+        read_by_the_agent = "\n".join(
+            [
+                build_system_prompt(),
+                build_workflow_prompt("find the box", "https://example.test", elements),
+                registry.get_prompt_description(),
+                json.dumps(registry.create_action_model().model_json_schema()),
+            ]
+        )
+        for name in ("save_as_pdf", "find_elements", "search_page", "search(", '"search"'):
+            assert name not in read_by_the_agent
 
     def test_workflow_prunes_unused_actions(self):
         """The pruning call is wired into the unified workflow, not just defined."""

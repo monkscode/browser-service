@@ -1187,7 +1187,7 @@ class TestAgentConfiguration:
     """Tests for how the Agent and session are constructed."""
 
     def test_max_steps_scales_with_elements(self, workflow_harness):
-        """Budget is navigate + 3/element + done + buffer; too low and the agent truncates."""
+        """Budget is navigate + 6/element + done + buffer; too low and the agent truncates."""
         arm(workflow_harness, [])
 
         run_workflow(
@@ -1195,7 +1195,7 @@ class TestAgentConfiguration:
             elements=[{"id": f"elem_{i}", "description": "x"} for i in range(3)],
         )
 
-        assert workflow_harness.agent.run_calls == [1 + 3 * 3 + 1 + 8]
+        assert workflow_harness.agent.run_calls == [1 + 3 * 6 + 1 + 8]
 
     def test_viewport_is_pinned(self, workflow_harness):
         """Vision coordinates only match Playwright's if the viewport is fixed."""

@@ -1,7 +1,8 @@
 """The OpenRouter model client: ChatOpenRouter that also reads a right answer wrapped wrong.
 
-Not every host enforces the answer schema: a model may put a sentence before its JSON, or give one action as an
-object instead of a list. Such an answer is unwrapped before ChatOpenRouter parses it; no value is guessed.
+Not every host enforces the answer schema: a model may put a sentence before its JSON, give one action as an
+object instead of a list, or answer ``{"done": ...}`` without the action list. Such an answer is put right before
+ChatOpenRouter parses it; no value is guessed.
 
 Claude gets the schema as one tool without ``strict``, as browser-use's own Anthropic client sends it: Anthropic
 compiles a strict schema and refuses the agent's (HTTP 400, "The compiled grammar is too large").
@@ -52,6 +53,9 @@ def repair_answer(content: str, fields: dict[str, Any]) -> str:
         if isinstance(value, (list, dict)):
             answer[name], repaired = value, True
             logger.info("answer-repaired: %s was JSON inside a string", name)
+    if "action" not in answer and isinstance(answer.get("done"), dict):
+        answer["action"], repaired = [{"done": answer.pop("done")}], True
+        logger.info("answer-repaired: done put into the action list")
     if isinstance(answer.get("action"), dict):
         answer["action"], repaired = [answer["action"]], True
         logger.info("answer-repaired: the action object made a list of one")

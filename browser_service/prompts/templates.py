@@ -244,6 +244,29 @@ VALIDATION GUARANTEE:
 # EXTENDED WORKFLOW TEMPLATES (Extracted from workflow.py for maintainability)
 # ═══════════════════════════════════════════════════════════════════════════════
 
+# Only in a plan that names such a step: every other prompt stays as it is.
+THEN_STEPS_NOTE = """
+"→ then YOU:" names what the test does right after that element's own action. find_unique_locator
+does NOT do it. Do it yourself, in the order given, with send_keys (a key), click (the element's
+[number]) or go_back: after find_unique_locator has answered for that element, before you look for
+the next one. It belongs to the plan: no rule below against extra or repeated actions forbids it.
+"""
+UPLOAD_NOTE = """
+upload: find_unique_locator gives the page the file itself (a small placeholder with that name).
+Point at the file field, or at the button, label or drop area in front of it. NEVER click it: a
+click opens a file dialog that nobody can close.
+"""
+HOVER_NOTE = """
+hover: find_unique_locator moves the pointer onto the element and leaves it there. What opens (a
+submenu, a tooltip) stays open only while the pointer rests: look for the next element at once, and
+do not click or scroll in between.
+"""
+SHOWS_NOTE = """
+shows "...": the text the test expects this element to show. Use it to tell which element is meant:
+one description with two texts is two elements. If the page shows another text there, point at the
+element all the same. expected_text stays the text you really see.
+"""
+
 # Extended Parameters - includes element_index, expected_text, is_collection
 CUSTOM_ACTION_PARAMETERS_EXTENDED = """
 PARAMETERS:

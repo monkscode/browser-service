@@ -163,7 +163,9 @@ The action dispatcher in `browser_service/agent/registration.py` handles:
 | `input` | `type` | Type text into a field |
 | `click` | `submit` | Click an element |
 | `select` | — | Choose a dropdown option |
-| `check` | `uncheck` | Toggle a checkbox |
+| `check` | `uncheck` | Tick or untick a checkbox, radio or switch: clicked only when its state differs |
+| `upload` | — | Give the page's file input a small placeholder under the name in `value`; no file on disk is opened |
+| `hover` | — | Rest the pointer on an element |
 
 ## Example
 
@@ -188,6 +190,13 @@ curl http://localhost:4999/query/<task_id>
 `elements` is required and must be a non-empty list; `url`, `user_query`,
 `session_config` and `enable_custom_actions` are optional. Submission returns
 `429` when `MAX_CONCURRENT_TASKS` tasks are already active.
+
+An element may carry `then`, a list of what the test does right after the
+element's own action: `press <Key>`, `click it again`,
+`click it again until <element> shows "<text>"`, `go back`. The agent does these,
+browser-service does not; any other text is dropped. A `get_text` element may
+carry `shows`, the text the test expects there: it is named to the agent to tell
+elements apart, and no locator is built from it.
 
 `secrets` is optional: an object of NAME → value; a step whose value is exactly
 `{{NAME}}` is typed with that value, which is never logged or returned.

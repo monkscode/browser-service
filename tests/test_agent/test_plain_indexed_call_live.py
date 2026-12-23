@@ -71,7 +71,9 @@ CALLS = {
 }
 
 
-async def test_what_is_asked_shipped_and_answered():
+@pytest.mark.parametrize("empty", [{}, {"then": [], "shows": ""}], ids=["older-caller", "empty"])
+async def test_what_is_asked_shipped_and_answered(empty):
+    """A plan without Task C's fields, or with nothing in them, is answered word for word as before."""
     asked, real = [], actions.find_unique_locator_action
 
     @functools.wraps(real)
@@ -81,8 +83,9 @@ async def test_what_is_asked_shipped_and_answered():
 
     async with open_page(PAGE) as page:
         with patch.object(actions, "find_unique_locator_action", new=spy):
-            service = Service(page, ELEMENTS, index=INDEX)  # the registration binds the finder
-            for spec in ELEMENTS[:3]:
+            elements = [{**spec, **empty} for spec in ELEMENTS]
+            service = Service(page, elements, index=INDEX)  # the registration binds the finder
+            for number, spec in enumerate(ELEMENTS[:3], start=2):
                 sent, (centre, xpath, locator, keys), acted, memory = CALLS[spec["id"]]
                 result = await service.call(
                     INDEX[sent[0]],
@@ -111,5 +114,5 @@ async def test_what_is_asked_shipped_and_answered():
                     f"✅ LOCATOR VALIDATED BY PLAYWRIGHT\nElement: {spec['id']}\nLocator: {locator}\n"
                     f"{acted}Proceed to the next element."
                 )
-                assert result.long_term_memory.startswith(memory)
+                assert result.long_term_memory == f"{memory} · DONE · next: elem_{number}"
                 assert result.error is None and not result.is_done

@@ -21,6 +21,8 @@ Prompt Structure:
 - Critical rules and completion criteria
 """
 
+import logging
+import re
 from typing import Any, Dict, List, Optional
 
 # Import reusable prompt templates
@@ -36,11 +38,22 @@ from browser_service.prompts.templates import (
     EDGE_CASE_HANDLING,
     EXAMPLE_WORKFLOW_TEMPLATE,
     FORBIDDEN_ACTIONS,
+    HOVER_NOTE,
     NUMERIC_IDS_WARNING,
     SEQUENTIAL_PROCESSING_RULES,
+    SHOWS_NOTE,
     STRICT_SCOPE_RULES,
+    THEN_STEPS_NOTE,
     UNIQUENESS_REQUIREMENT,
+    UPLOAD_NOTE,
     WORKFLOW_STEPS_LEGACY,
+)
+
+logger = logging.getLogger(__name__)
+
+# What a plan may name to do after an element's own action. An allowlist: anything else is dropped.
+_THEN_STEP_RE = re.compile(
+    r'press \S.{0,40}|click it again(?: until .{1,300} shows ".{1,300}")?|go back'
 )
 
 
@@ -51,6 +64,38 @@ def _sanitize_prompt_field(value: Any) -> str:
     input, so a newline in one would otherwise inject prompt structure.
     """
     return str(value or "").replace("\n", " ").replace("\r", " ").strip()
+
+
+def file_name(path: Any) -> str:
+    """The file's name in ``path``, without its folder (both slashes); "" when it names none."""
+    name = _sanitize_prompt_field(re.split(r"[\\/]", str(path or ""))[-1])
+    return name if name.strip(".") else ""
+
+
+def step_action(elem: Dict[str, Any]) -> str:
+    """The step's action. An upload that names no file (the plan's path was a folder or a variable) only
+    locates its field, as an older caller asks for it."""
+    action = elem.get("action", "get_text")  # Default to get_text if missing
+    return "get_text" if action == "upload" and not file_name(elem.get("value")) else action
+
+
+def then_steps(elem: Dict[str, Any]) -> List[str]:
+    """The element's ``then``: what the test does right after its own action, in plan order. The
+    agent does it (bs performs none of it), so only the known steps are named to it."""
+    given = elem.get("then")
+    steps = [_sanitize_prompt_field(step) for step in given] if isinstance(given, list) else []
+    # Playwright's name for "Control here, Meta on a Mac"; the agent's send_keys knows Control only
+    known = [
+        step.replace("press ControlOrMeta+", "press Control+")
+        for step in steps
+        if _THEN_STEP_RE.fullmatch(step)
+    ]
+    for _ in range(len(steps) - len(known)):
+        logger.info(
+            f"   ⛔ {elem.get('id')}: a step to do after it is not one we know, it is not named to "
+            f"the agent (signal: then-step-not-known)"
+        )
+    return known
 
 
 def _render_element_lines(idx: int, elem: Dict[str, Any]) -> List[str]:
@@ -115,7 +160,7 @@ def _render_element_lines(idx: int, elem: Dict[str, Any]) -> List[str]:
     predates the key simply ignores it.
     """
     elem_id = elem.get("id", f"elem_unknown_{idx}")  # Default with index if missing
-    elem_action = elem.get("action", "get_text")  # Default to get_text if missing
+    elem_action = step_action(elem)
     elem_value = elem.get("value", "")  # Get value for input actions
     elem_loop_type = elem.get("loop_type", None)  # Get loop type for collection detection
 
@@ -131,8 +176,11 @@ def _render_element_lines(idx: int, elem: Dict[str, Any]) -> List[str]:
     if elem_navigate:
         lines.append(f"   → Then navigate to {elem_navigate}")
 
+    if elem_action == "upload":  # a path of the user's machine: only the file's name is named
+        elem_value = file_name(elem_value)
+
     # Format element based on action type and loop_type
-    if elem_value and elem_action in ["input", "type"]:
+    if elem_value and elem_action in ["input", "type", "upload"]:
         # Input actions with value (CRITICAL for credentials/search terms)
         lines.append(f'   - {elem_id}: {elem_desc} (action: {elem_action}, value: "{elem_value}")')
     elif elem_loop_type:
@@ -140,6 +188,17 @@ def _render_element_lines(idx: int, elem: Dict[str, Any]) -> List[str]:
         lines.append(f"   - {elem_id}: {elem_desc} (action: {elem_action}, loop: {elem_loop_type})")
     else:
         lines.append(f"   - {elem_id}: {elem_desc} (action: {elem_action})")
+
+    # The text a check expects: for finding the element only. No locator is built from it (bs #31).
+    shows = elem.get("shows")
+    shows = _sanitize_prompt_field(shows) if isinstance(shows, str) else ""
+    if shows and elem_action == "get_text":
+        shows = shows[:200] + "..." if len(shows) > 200 else shows
+        lines[-1] = f'{lines[-1][:-1]}, shows "{shows}")'
+
+    then = then_steps(elem)
+    if then:
+        lines[-1] += f" → then YOU: {', then '.join(then)}"
 
     return lines
 
@@ -218,6 +277,12 @@ def build_workflow_prompt(
         element_list.extend(_render_element_lines(idx, elem))
 
     elements_str = "\n".join(element_list)
+    # Explained only in a plan that holds one: any other prompt stays byte for byte as it was.
+    asked = [step_action(elem) for elem in elements]
+    notes = THEN_STEPS_NOTE if "→ then YOU: " in elements_str else ""
+    notes += UPLOAD_NOTE if "upload" in asked else ""
+    notes += HOVER_NOTE if "hover" in asked else ""
+    notes += SHOWS_NOTE if '(action: get_text, shows "' in elements_str else ""
 
     # Build client hints section if provided
     client_hints_section = ""
@@ -242,7 +307,7 @@ WORKFLOW STEPS:
 
 ELEMENTS TO FIND:
 {elements_str}
-{CUSTOM_ACTION_HEADER}
+{notes}{CUSTOM_ACTION_HEADER}
 {CUSTOM_ACTION_PARAMETERS_EXTENDED}
 {CUSTOM_ACTION_HOW_IT_WORKS}
 {CUSTOM_ACTION_RETURN_VALUE}

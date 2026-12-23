@@ -201,6 +201,17 @@ _SOLE_CONTENT_JS = f"""
 }}
 """
 
+# The page's own hit test in the middle of ``el``: ``t``, or an element inside it.
+_POINTER_LANDS_ON_JS = f"""
+(el, t) => {{
+    {_SHADOW_DOM_HELPER_JS}
+    const box = el.getBoundingClientRect();
+    const hit = getElementFromPointWithShadow(
+        document, box.left + box.width / 2, box.top + box.height / 2);
+    return !!hit && t.contains(hit);
+}}
+"""
+
 # The texts ``i``, the element the agent's number names, and ``hit``, the element under its point, show,
 # each with its nearest control; null when the number stands whatever they say: one holds the other,
 # ``i`` is a field or shows no text (an icon in the row the text names), the point is on plain text or on a
@@ -443,6 +454,19 @@ async def sole_content(
         element = await matches.element_handle(timeout=XPATH_TIMEOUT_MS)
         args = {"t": target, "hit": hit, "anchor": row_anchor}
         return bool(await element.evaluate(_SOLE_CONTENT_JS, args))
+    except Exception:
+        return False
+
+
+async def pointer_lands_on(page, iframe_context: str | None, locator: str, target) -> bool:
+    """True when the pointer over the middle of ``locator``'s one match is over ``target`` too: a hover
+    there is a hover on ``target``, whichever of the two holds the other. Any read error is False.
+    Never raises."""
+    try:
+        root = page.frame_locator(iframe_context) if iframe_context else page
+        selector = convert_to_playwright_locator(strip_frame(locator, iframe_context))[0]
+        element = await root.locator(selector).element_handle(timeout=XPATH_TIMEOUT_MS)
+        return bool(await element.evaluate(_POINTER_LANDS_ON_JS, target))
     except Exception:
         return False
 

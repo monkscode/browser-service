@@ -107,11 +107,12 @@ async def _gated(result=FOUND, *, target=TARGET, verdict=(True, "same"), **call)
 
 
 def test_decorator_order():
-    """inner-control re-aim → identity gate → frame gate → the body."""
+    """inner-control re-aim → what the step acts on → identity gate → frame gate → the body."""
     first = find_unique_locator_action
     assert first.__code__.co_name == "aimed"
-    assert first.__wrapped__.__code__.co_name == "identity_gated"
-    assert first.__wrapped__.__wrapped__.__code__.co_name == "gated"
+    assert first.__wrapped__.__code__.co_name == "targeted"
+    assert first.__wrapped__.__wrapped__.__code__.co_name == "identity_gated"
+    assert first.__wrapped__.__wrapped__.__wrapped__.__code__.co_name == "gated"
 
 
 async def test_gate_sees_the_framed_string():

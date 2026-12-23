@@ -1,0 +1,116 @@
+"""
+What a ``check`` / ``uncheck`` / ``upload`` step acts on (plan 2026-12-23, C2 and C3).
+
+These steps act on one kind of element only, and a locator that is unique and holds the step's words is
+often another one: the <label> beside a box that belongs to nothing (d19), the button in front of a hidden
+file input. So a pick must lead to the thing the step acts on, by the page's own ties, and is refused
+otherwise.
+
+A box is an <input type=checkbox|radio>, an element whose role is one, or the <label> of either; an
+element inside a box or its label counts as that box. A button with aria-pressed is a toggle: it takes a
+plain click, as before.
+
+A file input is the pointed element, its label's control, or the only one in the nearest container around
+it that holds any (3 levels, never the body). Failing that, the page's only file input when it is hidden
+and has no label: a drop zone's script puts it at the end of the body, tied to nothing.
+
+Referenced by: agent/actions.py (the gate), agent/registration.py (the action)
+Depends on: locators/pointed_identity.py (the one Control definition)
+"""
+
+from browser_service.locators.action_fit import FIT_READ_TIMEOUT_MS
+from browser_service.locators.pointed_identity import _NEAREST_CONTROL_JS
+
+BOX_ACTIONS = frozenset({"check", "uncheck"})
+
+# The box ``el`` leads to and its state, null when it leads to none. ``press`` clicks the box itself, in
+# the page: no point is hit, so nothing that covers it is. A missing aria-checked reads as not ticked,
+# as Playwright reads it.
+_BOX_JS = f"""
+(el, press) => {{
+    {_NEAREST_CONTROL_JS}
+    const role = (n) => (n.getAttribute('role') || '').trim().toLowerCase();
+    const ROLES = ['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio'];
+    let c = nearestControl(el);
+    if (c && c.localName === 'label') c = c.control;
+    if (!c) return null;
+    const native = c.localName === 'input' && ['checkbox', 'radio'].includes(c.type);
+    const box = native || ROLES.includes(role(c));
+    if (!box && !c.hasAttribute('aria-pressed')) return null;
+    if (press) c.click();
+    return {{
+        toggle: !box,
+        ticked: native ? c.checked : c.getAttribute('aria-checked') === 'true',
+        radio: native ? c.type === 'radio' : role(c).endsWith('radio'),
+        disabled: c.matches(':disabled') || !!c.closest('[aria-disabled="true"]'),
+    }};
+}}
+"""
+
+
+# The one file input ``t`` leads to, or null.
+_FILE_INPUT_JS = """
+(t) => {
+    const isFile = (n) => !!n && n.localName === 'input' && n.type === 'file';
+    const filesIn = (root) => {
+        const out = [];
+        const walk = (r) => {
+            for (const n of r.querySelectorAll('*')) {
+                if (isFile(n)) out.push(n);
+                if (n.shadowRoot) walk(n.shadowRoot);
+            }
+        };
+        walk(root);
+        if (root.shadowRoot) walk(root.shadowRoot);
+        return out;
+    };
+    if (isFile(t)) return t;
+    const label = t.closest('label');
+    if (label && label.control) return isFile(label.control) ? label.control : null;
+    const above = (n) => n.parentElement || (n.parentNode instanceof ShadowRoot ? n.parentNode.host : null);
+    for (let n = t, d = 0; n && d <= 3 && !['body', 'html'].includes(n.localName); n = above(n), d++) {
+        const near = filesIn(n);
+        if (near.length) return near.length === 1 ? near[0] : null;
+    }
+    const all = filesIn(t.ownerDocument);
+    const shown = (n) => n.checkVisibility({opacityProperty: true, visibilityProperty: true});
+    return all.length === 1 && !all[0].labels.length && !shown(all[0]) ? all[0] : null;
+}
+"""
+
+# Why ``el`` cannot be given a file, "" when it can. A label stands for its control, as in Playwright.
+_FILE_FLAW_JS = """
+(el) => {
+    const c = el.localName === 'label' ? el.control : el;
+    if (!c || c.localName !== 'input' || c.type !== 'file') return 'it is no file field';
+    return c.matches(':disabled') ? 'it is disabled' : '';
+}
+"""
+
+
+async def file_input_of(target):
+    """The one file input the ElementHandle ``target`` leads to, as an ElementHandle, or None. Raises when
+    the page cannot be read."""
+    return (await target.evaluate_handle(_FILE_INPUT_JS)).as_element()
+
+
+async def file_flaw(target) -> str:
+    """Why the Locator ``target`` cannot be given a file, "" when it can. Raises when it is not there."""
+    return await target.evaluate(_FILE_FLAW_JS, timeout=FIT_READ_TIMEOUT_MS)
+
+
+def hidden_input_of(result: dict) -> str | None:
+    """The locator of the hidden input whose drawn stand-in ``result`` ships (handlers/checkbox.py)."""
+    info = result.get("element_info") or {}
+    return info.get("input_locator") if info.get("hidden_input") else None
+
+
+async def box_state(target, hidden_input=None, press: bool = False) -> dict | None:
+    """The box the Locator ``target`` leads to: ``toggle``, ``ticked``, ``radio``, ``disabled``; None when
+    it leads to none. ``hidden_input``: the Locator of the box the finder drew ``target`` for (a slider
+    beside a hidden input, tied by nothing else). ``press`` clicks the box in the page first. Raises when
+    the page cannot be read."""
+    state = await target.evaluate(_BOX_JS, press, timeout=FIT_READ_TIMEOUT_MS)
+    if state is None and hidden_input is not None:
+        state = await hidden_input.evaluate(_BOX_JS, press, timeout=FIT_READ_TIMEOUT_MS)
+    return state

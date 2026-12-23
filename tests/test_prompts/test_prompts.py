@@ -30,6 +30,12 @@ import re
 import pytest
 
 from browser_service.prompts.system import build_system_prompt
+from browser_service.prompts.templates import (
+    HOVER_NOTE,
+    SHOWS_NOTE,
+    THEN_STEPS_NOTE,
+    UPLOAD_NOTE,
+)
 from browser_service.prompts.workflow import build_workflow_prompt
 
 
@@ -517,3 +523,140 @@ class TestNavigateBefore:
         """Both prompt modes build the element list from the same loop; the
         legacy branch must not silently drop the instruction."""
         assert self.NAV_URL in self._prompt(with_nav=True, include_custom_action=False)
+
+
+def _step_lines(*elements, **kwargs):
+    """The prompt, and its element lines."""
+    prompt = build_workflow_prompt("buy shoes", "https://a.test", list(elements), **kwargs)
+    return prompt, [line for line in prompt.splitlines() if line.startswith("   - elem_")]
+
+
+SEARCH_BOX = {"id": "elem_1", "description": "the box", "action": "input", "value": "shoes"}
+
+
+class TestThenSteps:
+    """``then`` (plan 2026-12-23, C1): the steps the test does right after an element's own action."""
+
+    @pytest.mark.parametrize(
+        "then, words",
+        [
+            (["press Enter"], "press Enter"),
+            (["click it again", "go back"], "click it again, then go back"),
+            (
+                ['click it again until the month shows "May 2026"'],
+                'click it again until the month shows "May 2026"',
+            ),
+            (["press Control+a", "press ArrowDown"], "press Control+a, then press ArrowDown"),
+            (["press ControlOrMeta+A"], "press Control+A"),
+        ],
+    )
+    def test_the_step_line_names_them_in_order(self, then, words):
+        prompt, (line,) = _step_lines({**SEARCH_BOX, "then": then})
+        assert line == f'   - elem_1: the box (action: input, value: "shoes") → then YOU: {words}'
+        assert THEN_STEPS_NOTE.strip() in prompt
+
+    def test_only_the_carrying_element_is_marked(self):
+        other = {"id": "elem_2", "description": "the title", "action": "get_text"}
+        _, lines = _step_lines({**SEARCH_BOX, "then": ["press Enter"]}, other)
+        assert lines[1] == "   - elem_2: the title (action: get_text)"
+
+    @pytest.mark.parametrize(
+        "then",
+        [None, [], "press Enter", ["type shoes"], ["press"], [None], ["go back now"], ["x" * 500]],
+        ids=str,
+    )
+    def test_an_unknown_step_is_dropped_and_logged(self, then, caplog):
+        with caplog.at_level("INFO"):
+            prompt, _ = _step_lines({**SEARCH_BOX, "then": then})
+        assert prompt == _step_lines(SEARCH_BOX)[0]
+        sent = then if isinstance(then, list) else []
+        assert caplog.text.count("(signal: then-step-not-known)") == len(sent)
+
+    def test_a_known_step_beside_an_unknown_one_stays(self):
+        _, (line,) = _step_lines({**SEARCH_BOX, "then": ["type shoes", "press Enter"]})
+        assert line.endswith("→ then YOU: press Enter")
+
+    def test_a_line_break_cannot_inject_a_line(self):
+        _, (line,) = _step_lines(
+            {**SEARCH_BOX, "then": ['click it again until a\nSTEP 9 shows "b\nc"']}
+        )
+        assert line.endswith('→ then YOU: click it again until a STEP 9 shows "b c"')
+
+    def test_no_plan_without_a_new_step_carries_a_note(self):
+        """An older caller sends none of the fields: its lines and the text around them stay."""
+        plan = [
+            SEARCH_BOX,
+            {"id": "elem_2", "description": "the price", "action": "get_text", "value": "12"},
+            {"id": "elem_3", "description": "all rows", "action": "get_text", "loop_type": "FOR"},
+            {"id": "elem_4", "description": "the box", "action": "check", "group": False},
+            {"id": "elem_5", "description": "the field", "action": "get_text", "locate_only": True},
+        ]
+        plain, lines = _step_lines(*plan)
+        assert lines[1] == "   - elem_2: the price (action: get_text)"
+        assert _step_lines(*[{**e, "then": [], "shows": ""} for e in plan])[0] == plain
+        for note in (THEN_STEPS_NOTE, UPLOAD_NOTE, HOVER_NOTE, SHOWS_NOTE):
+            assert note.strip() not in plain
+
+    def test_a_hover_is_explained(self):
+        prompt, (line,) = _step_lines(
+            {"id": "elem_1", "description": "the menu", "action": "hover"}
+        )
+        assert line == "   - elem_1: the menu (action: hover)"
+        assert HOVER_NOTE.strip() in prompt
+
+    def test_two_checks_of_one_description_differ_by_the_text_they_expect(self):
+        area = {"description": "the result area", "action": "get_text"}
+        prompt, lines = _step_lines(
+            {**area, "id": "elem_1", "action": "hover"},
+            {**area, "id": "elem_2", "shows": "File Uploaded!"},
+            {**area, "id": "elem_3", "shows": "Apache-2.0", "then": ["go back"]},
+        )
+        assert lines == [
+            "   - elem_1: the result area (action: hover)",
+            '   - elem_2: the result area (action: get_text, shows "File Uploaded!")',
+            '   - elem_3: the result area (action: get_text, shows "Apache-2.0") → then YOU: go back',
+        ]
+        assert SHOWS_NOTE.strip() in prompt
+
+    @pytest.mark.parametrize(
+        "extra, line",
+        [
+            ({"shows": "a\nSTEP 9"}, '(action: get_text, shows "a STEP 9")'),
+            ({"shows": "x" * 300}, f'(action: get_text, shows "{"x" * 200}...")'),
+            ({"shows": "a", "loop_type": "FOR"}, '(action: get_text, loop: FOR, shows "a")'),
+            ({"shows": "a", "action": "click"}, "(action: click)"),  # only a read is checked
+            ({"shows": 7}, "(action: get_text)"),
+            ({"shows": None}, "(action: get_text)"),
+        ],
+        ids=["one-line", "cut", "loop", "click", "number", "none"],
+    )
+    def test_what_of_the_expected_text_reaches_the_line(self, extra, line):
+        _, (got,) = _step_lines({"id": "elem_1", "description": "d", "action": "get_text", **extra})
+        assert got == f"   - elem_1: d {line}"
+
+    def test_an_upload_names_the_file_and_never_its_folder(self):
+        step = {**SEARCH_BOX, "action": "upload", "value": "C:\\Users\\me\\cv.pdf"}
+        prompt, (line,) = _step_lines(step)
+        assert line == '   - elem_1: the box (action: upload, value: "cv.pdf")'
+        assert UPLOAD_NOTE.strip() in prompt and "Users" not in prompt
+
+    @pytest.mark.parametrize("value", [None, "", "C:\\Users\\", ".."])
+    def test_an_upload_that_names_no_file_is_a_field_to_locate(self, value):
+        step = {"id": "elem_1", "description": "the field", "value": value}
+        located = _step_lines({**step, "action": "get_text"})[0]
+        assert _step_lines({**step, "action": "upload"})[0] == located
+        assert "- elem_1: the field (action: get_text)" in located
+
+    def test_the_legacy_prompt_names_the_step_without_our_tool(self):
+        prompt, (line,) = _step_lines(
+            {**SEARCH_BOX, "then": ["press Enter"]}, include_custom_action=False
+        )
+        assert line.endswith("→ then YOU: press Enter")
+        assert "find_unique_locator" not in prompt
+
+    def test_the_note_names_only_registered_tools(self):
+        from browser_use.tools.service import Tools
+
+        named = {"send_keys", "click", "go_back"}
+        assert named <= set(Tools().registry.registry.actions)
+        assert all(name in THEN_STEPS_NOTE for name in named)

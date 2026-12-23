@@ -768,7 +768,7 @@ class TestAgentVisionModeWiring:
         agent = SimpleNamespace(tools=Tools())
         registry = agent.tools.registry
         actions = registry.registry.actions
-        dropped = {"save_as_pdf", "search", "find_elements", "search_page"}
+        dropped = {"save_as_pdf", "search", "find_elements", "search_page", "upload_file"}
 
         # Fails loudly if upstream renames an action out from under us.
         assert dropped <= set(actions)
@@ -788,7 +788,7 @@ class TestAgentVisionModeWiring:
                 json.dumps(registry.create_action_model().model_json_schema()),
             ]
         )
-        for name in ("save_as_pdf", "find_elements", "search_page", "search(", '"search"'):
+        for name in (*sorted(dropped - {"search"}), "search(", '"search"'):
             assert name not in read_by_the_agent
 
     def test_workflow_prunes_unused_actions(self):

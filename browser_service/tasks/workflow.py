@@ -175,13 +175,18 @@ def _prune_unused_actions(agent) -> None:
     extracted_content, so a model asks again and again (163 calls in one 2026-12
     model test). evaluate and find_text do answer, and stay.
 
-    Deliberately NOT excluded: read_file/write_file/replace_file/upload_file.
+    upload_file is the one tool that can give a page a file of this machine (a file the
+    model wrote first, or a download). An upload step is done by find_unique_locator with
+    a placeholder, so no file of ours may leave this way.
+
+    Deliberately NOT excluded: read_file/write_file/replace_file.
     They are worth a further ~560 tokens per call, but browser-use's own
     extract/done flows can write files and the <file_system>/<todo_contents>
     prompt blocks advertise them to the model, so removing them is a
-    behavioural change that needs its own evidence.
+    behavioural change that needs its own evidence. Without upload_file none of
+    them reaches a page.
     """
-    for name in ("save_as_pdf", "search", "find_elements", "search_page"):
+    for name in ("save_as_pdf", "search", "find_elements", "search_page", "upload_file"):
         agent.tools.exclude_action(name)
 
 

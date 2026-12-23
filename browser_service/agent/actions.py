@@ -41,10 +41,11 @@ from browser_service.locators.action_fit import (
     READ_ACTIONS,
     check_action_fit,
 )
-from browser_service.locators.classifier import classify_element_type
-from browser_service.locators.click_target import find_inner_control
+from browser_service.locators.classifier import ElementTypeInfo, classify_element_type
+from browser_service.locators.click_target import ELEMENT_DATA_JS, find_inner_control
 from browser_service.locators.css_tokens import quote_value, robot_safe
 from browser_service.locators.frame_locator import ensure_frame_on_result, strip_frame
+from browser_service.locators.handlers import file_upload
 from browser_service.locators.hidden_value import HIDES_VALUE_JS
 from browser_service.locators.pointed_identity import (
     empty_named_target,
@@ -52,6 +53,7 @@ from browser_service.locators.pointed_identity import (
     point_only,
     pointed_target,
     pointed_target_or_raise,
+    pointer_lands_on,
     proven,
     sole_content,
     text_belongs,
@@ -74,6 +76,12 @@ from browser_service.locators.stability import (
     classify_locator,
     is_positional_locator,
     stability_rank,
+)
+from browser_service.locators.step_target import (
+    BOX_ACTIONS,
+    box_state,
+    file_input_of,
+    hidden_input_of,
 )
 from browser_service.locators.validation import convert_to_playwright_locator
 
@@ -816,10 +824,26 @@ def _through_frame_gate(action):
 # The point is on nothing the gate can judge: the reason, and the sentence the agent reads.
 _NO_TARGET = "no element at the point"
 _UNREADABLE = "unreadable"
+_NO_BOX = "it is no checkbox, radio button or switch, and no label of one"
+_NO_FILE_INPUT = "the element leads to no file field of the page, or to more than one"
 _REFUSAL_ERRORS = {
     _NO_TARGET: "Your point is on no element.",
     _UNREADABLE: "The element you pointed at could not be read; the page may have changed.",
+    _NO_BOX: f"This element cannot be ticked: {_NO_BOX}.",
+    _NO_FILE_INPUT: f"No file can be given here: {_NO_FILE_INPUT}.",
 }
+
+
+def _refused_pick(result: Dict[str, Any], why: str) -> Dict[str, Any]:
+    """``result`` not found, with what registration's one retry tells the agent."""
+    return {
+        **result,
+        "found": False,
+        "best_locator": None,
+        "error": _REFUSAL_ERRORS.get(why, f"Your locator {why}."),
+        "error_type": "NotPointedElement",
+        "identity_unproven": why,
+    }
 
 
 async def _gate_target(page, frame: Optional[str], bound: Dict[str, Any]) -> Tuple[Any, str]:
@@ -905,7 +929,8 @@ def _through_identity_gate(action):
     re-aimed call keeps on the dead container. The result stands only when ``proven``; else it
     comes back not found with ``identity_unproven`` (registration's one retry, then NOT FOUND),
     unless one second search finds the pointed control (``_search_pointed_again``), or, for a click,
-    the pick and the pointed element are each other's sole content (``sole_content``).
+    the pick and the pointed element are each other's sole content (``sole_content``), or, for a
+    hover, the pointer over the pick is over the pointed element too (``pointer_lands_on``).
     Everything else passes as the same object. Stacked inside the inner-control re-aim and
     outside the frame gate, so it sees the framed string every exit ships.
     """
@@ -947,16 +972,102 @@ def _through_identity_gate(action):
                     f"the same text and nothing else (signal: sole-content-proven)"
                 )
                 return result
-        return {
-            **result,
-            "found": False,
-            "best_locator": None,
-            "error": _REFUSAL_ERRORS.get(why, f"Your locator {why}."),
-            "error_type": "NotPointedElement",
-            "identity_unproven": why,
-        }
+            if bound.get("action") == "hover" and await pointer_lands_on(page, frame, best, target):
+                logger.info(
+                    f"   ✅ POINTER LANDS: a hover on '{best}' is a hover on the pointed element "
+                    f"(signal: pointer-lands-proven)"
+                )
+                return result
+        return _refused_pick(result, why)
 
     return identity_gated
+
+
+async def _is_box(result: Dict[str, Any], page, iframe_context: Optional[str]) -> str:
+    """Why the shipped locator of a check / uncheck step leads to no box (``box_state``); "" when it does."""
+    root = page.frame_locator(iframe_context) if iframe_context else page
+
+    def at(locator):
+        selector = convert_to_playwright_locator(strip_frame(locator, iframe_context))[0]
+        return root.locator(selector)
+
+    drawn_for = hidden_input_of(result)
+    try:
+        state = await box_state(at(result["best_locator"]), at(drawn_for) if drawn_for else None)
+    except Exception:
+        return _UNREADABLE
+    return "" if state else _NO_BOX
+
+
+async def _find_file_input(bound: Dict[str, Any]) -> Dict[str, Any]:
+    """The answer of an upload step: the address of the file input the pointed element leads to
+    (``file_input_of``), else a refusal. The search by words is not run: it ends on the button in front
+    of the input, which takes no file."""
+    page, frame = bound["page"], bound.get("iframe_context")
+    root = page.frame_locator(frame) if frame else page
+    target, why = await _gate_target(page, frame, bound)
+    result = None
+    if target is not None:
+        why = _NO_FILE_INPUT
+        try:
+            found = await file_input_of(target)
+            if found is not None:
+                data = await found.evaluate(ELEMENT_DATA_JS)
+                result = await file_upload.find_locator(
+                    page=page,
+                    element_data=data,
+                    type_info=ElementTypeInfo("file-upload", "native", "high", ["upload-step"]),
+                    element_id=bound["element_id"],
+                    element_description=bound["element_description"],
+                    expected_text=None,
+                    search_context=root,
+                    iframe_context=frame,
+                    confirmed_coords=None,
+                    probe_result={"anchor_xpath": f"/{data['xpath']}"},
+                )
+        except Exception as e:
+            logger.warning(f"   ⚠️ The file input could not be read: {type(e).__name__}")
+            why = _UNREADABLE
+    if result is not None:
+        return ensure_frame_on_result(result, frame)
+    logger.warning(f"   ⛔ NO FILE INPUT: {why} (signal: step-target-no-file-input)")
+    return _refused_pick(
+        {"element_id": bound["element_id"], "description": bound["element_description"]}, why
+    )
+
+
+def _through_step_target(action):
+    """A check / uncheck step ships only a locator that leads to a box, an upload step only the address
+    of a file input (plan 2026-12-23, C2 and C3).
+
+    The identity gate proves that the pick is the element the agent pointed at; the agent may point at a
+    <label> that belongs to nothing (d19), and a click on it ticks nothing. Refused like a pick that
+    missed the pointed element: one retry, then NOT FOUND. Stacked outside the identity gate, so its
+    second search passes here too. Every other step passes untouched."""
+    signature = inspect.signature(action)
+
+    @functools.wraps(action)
+    async def targeted(*args, **kwargs):
+        bound = signature.bind(*args, **kwargs).arguments
+        page = bound.get("page")
+        if bound.get("action") == "upload" and page is not None:
+            return await _find_file_input(bound)
+        result = await action(*args, **kwargs)
+        if bound.get("action") not in BOX_ACTIONS or page is None:
+            return result
+        if not (isinstance(result, dict) and result.get("found") and result.get("best_locator")):
+            return result
+        if bound.get("is_collection") is True or result.get("unique") is False:
+            return result  # a group of boxes: nothing here to read one state from
+        why = await _is_box(result, page, bound.get("iframe_context"))
+        if not why:
+            return result
+        logger.warning(
+            f"   ⛔ NO BOX: '{result['best_locator']}' — {why} (signal: step-target-no-box)"
+        )
+        return _refused_pick(result, why)
+
+    return targeted
 
 
 _SPECIALISED_TYPES = frozenset({"dropdown", "checkbox", "radio", "file-upload", "date-picker"})
@@ -1174,6 +1285,7 @@ def _through_inner_control(action):
 
 
 @_through_inner_control
+@_through_step_target
 @_through_identity_gate
 @_through_frame_gate
 async def find_unique_locator_action(

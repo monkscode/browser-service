@@ -19,10 +19,13 @@ actionability checks, because the generated test runs on Playwright:
   fills its associated control.
 - click/submit/select/check/uncheck: enabled — not :disabled and not inside
   [aria-disabled="true"] (Playwright's "enabled" definition).
+- upload/hover: no rule here. An upload asks the page for its file input
+  (step_target.py); a hover needs no enabled element.
 - get_text/get_attribute: deliberately narrow. nlrf maps every locate-only
-  keyword to get_text (Wait For Elements State, Get Element Count, Upload
-  File By Selector, Hover, Get Attribute — element_identification.py
-  _ACTION_EXACT), so "must show text" would reject legitimate targets. The
+  keyword to get_text (Wait For Elements State, Get Element Count, Get
+  Attribute, and in an older nlrf Upload File By Selector and Hover —
+  element_identification.py _ACTION_EXACT), so "must show text" would reject
+  legitimate targets. The
   only misfit is a form control with an EMPTY live value that the agent
   claims shows expected_text, when that text is not its placeholder,
   aria-label, title or label.
@@ -44,7 +47,9 @@ FIT_READ_TIMEOUT_MS = 1000
 
 READ_ACTIONS = frozenset({"get_text", "get_attribute"})
 # The actions bs performs during discovery (registration's _do_interaction).
-PERFORMED_ACTIONS = frozenset({"input", "type", "click", "submit", "select", "check", "uncheck"})
+PERFORMED_ACTIONS = frozenset(
+    {"input", "type", "click", "submit", "select", "check", "uncheck", "upload", "hover"}
+)
 # Point-then-prove: the performed steps whose locator must land on the pointed element. Select
 # keeps today's rules until its own "dropdown recipes" item.
 IDENTITY_ACTIONS = PERFORMED_ACTIONS - {"select"}

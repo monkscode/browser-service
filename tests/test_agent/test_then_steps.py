@@ -14,6 +14,7 @@ from browser_service.agent.registration import register_custom_actions
 from tests.test_agent.page_service import Service, found, open_page, shipped
 from tests.test_agent.test_element_closes import REASONS
 from tests.test_agent.test_element_verifier_wiring import FOUND, _run
+from tests.test_agent.test_failed_call_replies import MISS
 
 A, B, C = "elem_1", "elem_2", "elem_3"
 TYPE = {"id": A, "action": "input", "value": "shoes", "description": "the search box"}
@@ -152,9 +153,93 @@ def test_the_tools_the_line_names_exist():
 
     agent = SimpleNamespace(tools=None, settings=None)
     assert register_custom_actions(agent, elements=[TYPE])
-    assert {"send_keys", "click", "go_back", "find_unique_locator"} <= set(
+    assert {"send_keys", "click", "input", "go_back", "find_unique_locator"} <= set(
         agent.tools.registry.registry.actions
     )
+
+
+# --- a step back to an element that is done (plan 2026-12-24) ----------------------------------------
+
+BACK_HOW = (
+    "by you (input, click, send_keys or go_back, with the [number] that element shows now, "
+    "not find_unique_locator)"
+)
+BUTTON = {"id": B, "action": "click", "description": "the add button"}
+LAST = {"id": C, "action": "get_text", "description": "the counter"}
+
+
+async def _with_back(then, calls, engines=None, first=TYPE):
+    """The plan's second element carries ``then``; one result per call."""
+    results, _ = await _run(
+        list(calls),
+        ["match"] * sum(e is not MISS for e in engines or calls),
+        engines=engines,
+        elements=[first, {**BUTTON, "then": then}, LAST],
+        interaction=_acting(),
+    )
+    return results
+
+
+@pytest.mark.parametrize(
+    "then",
+    [
+        ['type "bread" into elem_1 again', "press Enter"],
+        ["click elem_1 again"],
+        ["click elem_1 again", "click elem_2 again"],
+    ],
+    ids=["text", "click", "back-and-forth"],
+)
+async def test_a_step_back_names_the_tool_and_the_number(then):
+    _, result = await _with_back(then, (A, B))
+    todo = ", then ".join(then)
+    assert f"Now {todo}: the test does it next." in result.extracted_content
+    assert result.long_term_memory == (
+        f"elem_2 ✅ click performed · validated = css=#pick · still to do, {BACK_HOW}: {todo}"
+        " · next: elem_3"
+    )
+
+
+async def test_a_second_text_for_the_same_field():
+    (result,) = await _calls({**TYPE, "then": ["press Enter", 'type "hats" into it']})
+    assert result.long_term_memory.endswith(
+        f'still to do, {BACK_HOW}: press Enter, then type "hats" into it · next: elem_2'
+    )
+
+
+@pytest.mark.parametrize("calls", [(A, A, A, B), (B,)], ids=["given-up", "never-asked"])
+async def test_a_step_back_to_an_element_that_was_not_found_ends_the_line(calls):
+    """Enter without the text would press the button a second time."""
+    then = ["press Tab", 'type "bread" into elem_1 again', "press Enter"]
+    result = (await _with_back(then, calls, [MISS] * (len(calls) - 1) + [FOUND]))[-1]
+    assert f" · still to do, {HOW}: press Tab · " in result.long_term_memory
+    assert "bread" not in str(result)
+    result = (await _with_back(then[1:], calls, [MISS] * (len(calls) - 1) + [FOUND]))[-1]
+    assert result.extracted_content.endswith("\nProceed to the next element.")
+    assert "still to do" not in result.long_term_memory and "bread" not in str(result)
+
+
+async def test_our_tool_asked_for_the_step_back_answers_with_the_words():
+    """It never acts twice, so "DONE, next" would lose the step for good. The element's own line is over."""
+    first = {**TYPE, "then": ["press Enter"]}
+    then = ['type "bread" into elem_1 again', "press Enter"]
+    *_, asked = await _with_back(then, (A, B, A), first=first)
+    assert asked.long_term_memory == (
+        f"elem_1 ✅ already performed · validated = css=#pick · if you did not do it yet, {BACK_HOW}: "
+        'type "bread" into elem_1 again, then press Enter · next: elem_3'
+    )
+
+
+async def test_an_element_that_no_line_goes_back_to_answers_as_before():
+    *_, asked = await _with_back(["press Enter"], (A, B, A))
+    assert asked.long_term_memory == (
+        "elem_1 ✅ already performed · validated = css=#pick · DONE · next: elem_3"
+    )
+
+
+async def test_our_log_never_holds_the_text(caplog):
+    with caplog.at_level("DEBUG", logger="browser_service"):
+        await _with_back(['type "hunter2" into elem_1 again', 'type "hunter2" in vain'], (A, B, A))
+    assert "then-step-not-known" in caplog.text and "hunter2" not in caplog.text
 
 
 # --- on a real page --------------------------------------------------------------------------------
@@ -216,3 +301,74 @@ async def test_our_own_tool_never_clicks_twice(then):
         assert ("if you did not do it yet" in result.long_term_memory) is bool(then)
         await page.locator("#next").click()  # the agent's own click, as the line says
         assert await page.locator("#months").inner_text() == "2"
+
+
+TODOS = """<style>*{margin:0} input,li,p{display:block;margin:12px;height:30px;width:300px}
+ li input{display:inline-block;width:20px;height:20px;margin:0}</style>
+<input id="new" placeholder="What needs to be done?"><ul class="todos"></ul><p class="count"></p>
+<script>
+  const field = document.getElementById('new'), list = document.querySelector('.todos');
+  const count = () => { const n = list.querySelectorAll('input:not(:checked)').length;
+    document.querySelector('.count').textContent = n + (n === 1 ? ' item' : ' items') + ' left'; };
+  list.addEventListener('change', count);
+  field.addEventListener('keydown', e => {
+    if (e.key !== 'Enter' || !field.value) return;
+    list.insertAdjacentHTML('beforeend',
+      '<li><input type="checkbox" class="toggle"><span>' + field.value + '</span></li>');
+    field.value = ''; count();
+  });
+</script>"""
+
+
+@pytest.mark.integration
+@pytest.mark.fixture
+async def test_the_next_element_is_searched_on_a_page_with_both_entries():
+    """Run e2c7bf28: with one entry on the page ``.toggle`` was unique, and the test has two."""
+    elements = [
+        {
+            **TYPE,
+            "value": "Buy milk",
+            "then": ["press Enter", 'type "Walk the dog" into it', "press Enter"],
+        },
+        {"id": B, "action": "click", "description": "the checkbox of Buy milk"},
+        {"id": C, "action": "get_text", "description": "the counter", "shows": "1 item left"},
+    ]
+    async with open_page(TODOS) as page:
+        service = Service(page, elements, index={3: "#new"})
+        first = await service.call("#new", element_index=3, expected_text="What needs to be done?")
+        assert found(first) and 'type "Walk the dog" into it' in first.long_term_memory
+        await page.keyboard.press("Enter")  # from here the agent's own tools
+        await page.locator("#new").fill("Walk the dog")
+        await page.keyboard.press("Enter")
+        service.index = {3: "#new", 4: "li:nth-child(1) input", 5: "li:nth-child(2) input"}
+        second = await service.call(
+            "li:nth-child(1) input", element_id=B, element_index=4, row_anchor_text="Buy milk"
+        )
+        assert found(second), second
+        box = page.locator(shipped(second))
+        assert await box.count() == 1 and await box.is_checked()
+        third = await service.call(".count", element_id=C, expected_text="1 item left")
+        assert found(third) and third.is_done
+        assert await page.locator(shipped(third)).inner_text() == "1 item left"
+
+
+@pytest.mark.integration
+@pytest.mark.fixture
+async def test_our_tool_leaves_the_planned_second_click_to_the_agent():
+    first = {**CLICK, "description": "the Next button"}
+    year = {
+        "id": B,
+        "action": "get_text",
+        "description": "the year",
+        "then": ["click elem_1 again"],
+    }
+    async with open_page(COUNTER) as page:
+        service = Service(page, [first, year, LAST], index={3: "#next"})
+        assert found(await service.call("#next", element_index=3, expected_text="Next"))
+        assert found(await service.call(".year", element_id=B, expected_text="2026"))
+        asked = await service.call("#next", element_index=3, expected_text="Next")
+        assert await page.locator("#months").inner_text() == "1"
+        assert f"{BACK_HOW}: click elem_1 again · next: elem_3" in asked.long_term_memory
+        await page.locator("#next").click()  # the agent's own click, as the line says
+        last = await service.call("#months", element_id=C, expected_text="2")
+        assert found(last) and await page.locator(shipped(last)).inner_text() == "2"

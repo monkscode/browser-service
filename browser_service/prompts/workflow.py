@@ -33,6 +33,7 @@ from browser_service.prompts.templates import (
     EDGE_CASE_HANDLING,
     EXAMPLE_WORKFLOW_TEMPLATE,
     HOVER_NOTE,
+    RETURN_NOTE,
     SEQUENTIAL_PROCESSING_RULES,
     SHOWS_NOTE,
     STRICT_SCOPE_RULES,
@@ -49,6 +50,10 @@ logger = logging.getLogger(__name__)
 # What a plan may name to do after an element's own action. An allowlist: anything else is dropped.
 _THEN_STEP_RE = re.compile(
     r'press \S.{0,40}|click it again(?: until .{1,300} shows ".{1,300}")?|go back'
+)
+# ... and a step back to an element whose action is done: a click, or a text that replaces the one it holds.
+_RETURN_STEP_RE = re.compile(
+    r'click (elem_\d+) again|type "[^"]{1,300}" into (?:it|(elem_\d+) again)'
 )
 
 
@@ -99,16 +104,24 @@ def step_action(elem: Dict[str, Any]) -> str:
     return "get_text" if action == "upload" and not file_name(elem.get("value")) else action
 
 
-def then_steps(elem: Dict[str, Any]) -> List[str]:
+def goes_back_to(step: str) -> Optional[str]:
+    """The id of the element a ``then`` step goes back to, "it" for the line's own; None for any other step."""
+    match = _RETURN_STEP_RE.fullmatch(step)
+    return (match[1] or match[2] or "it") if match else None
+
+
+def then_steps(elem: Dict[str, Any], elements: List[Dict[str, Any]]) -> List[str]:
     """The element's ``then``: what the test does right after its own action, in plan order. The
-    agent does it (bs performs none of it), so only the known steps are named to it."""
+    agent does it (bs performs none of it), so only the known steps are named to it, and only the
+    ids of the plan (``elements``)."""
     given = elem.get("then")
     steps = [_sanitize_prompt_field(step) for step in given] if isinstance(given, list) else []
+    named = ["it", *(str(other.get("id")) for other in elements)]
     # Playwright's name for "Control here, Meta on a Mac"; the agent's send_keys knows Control only
     known = [
-        step.replace("press ControlOrMeta+", "press Control+")
+        re.sub(r"^press ControlOrMeta\+", "press Control+", step)
         for step in steps
-        if _THEN_STEP_RE.fullmatch(step)
+        if _THEN_STEP_RE.fullmatch(step) or goes_back_to(step) in named
     ]
     for _ in range(len(steps) - len(known)):
         logger.info(
@@ -123,13 +136,13 @@ def until_steps(elements: List[Dict[str, Any]]) -> int:
     loops = [
         elem
         for elem in elements
-        if any(step.startswith("click it again until ") for step in then_steps(elem))
+        if any(step.startswith("click it again until ") for step in then_steps(elem, elements))
     ]
     return UNTIL_CLICKS * len(loops)
 
 
-def _render_element_lines(idx: int, elem: Dict[str, Any]) -> List[str]:
-    """The prompt lines for ONE element, in order.
+def _render_element_lines(idx: int, elem: Dict[str, Any], then: List[str]) -> List[str]:
+    """The prompt lines for ONE element, in order. ``then``: its known steps (``then_steps``).
 
     Extracted from build_workflow_prompt's loop when the orphan-navigation
     line was added: that function was already at the configured cognitive
@@ -228,7 +241,6 @@ def _render_element_lines(idx: int, elem: Dict[str, Any]) -> List[str]:
         shows = shows[:200] + "..." if len(shows) > 200 else shows
         lines[-1] = f'{lines[-1][:-1]}, shows "{shows}")'
 
-    then = then_steps(elem)
     if then:
         lines[-1] += f" → then YOU: {', then '.join(then)}"
 
@@ -305,13 +317,17 @@ def build_workflow_prompt(
 
     # Build element list with validation
     element_list = []
+    goes_back = False
     for idx, elem in enumerate(elements):
-        element_list.extend(_render_element_lines(idx, elem))
+        then = then_steps(elem, elements)
+        goes_back = goes_back or any(map(goes_back_to, then))
+        element_list.extend(_render_element_lines(idx, elem, then))
 
     elements_str = "\n".join(element_list)
     # Explained only in a plan that holds one: any other prompt stays byte for byte as it was.
     asked = [step_action(elem) for elem in elements]
     notes = THEN_STEPS_NOTE if "→ then YOU: " in elements_str else ""
+    notes += RETURN_NOTE if goes_back else ""
     loops = re.search(r"→ then YOU: .*click it again until ", elements_str)
     notes += UNTIL_NOTE if loops else ""
     notes += UPLOAD_NOTE if "upload" in asked else ""

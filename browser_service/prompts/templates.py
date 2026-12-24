@@ -187,6 +187,12 @@ THEN_STEPS_NOTE = """
 do it. Do it yourself, in that order, after find_unique_locator has found that element and before the
 next one, with send_keys (a key), click (the element's [number]) or go_back.
 """
+RETURN_NOTE = """
+type "..." into it, type "..." into elem_1 again, click elem_1 again: the test goes back to an element whose
+action is done, so this repeat is planned. Do it yourself with input (it replaces what the field holds) or
+click, with the [number] that element shows now. If that element was not found, leave out this step and
+every step after it on the line.
+"""
 # How often the agent clicks for one "click it again until ...": its own steps in the budget too
 # (prompts/workflow.py, until_steps).
 UNTIL_CLICKS = 12

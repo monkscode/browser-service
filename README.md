@@ -193,7 +193,9 @@ curl http://localhost:4999/query/<task_id>
 
 An element may carry `then`, a list of what the test does right after the
 element's own action: `press <Key>`, `click it again`,
-`click it again until <element> shows "<text>"`, `go back`. The agent does these,
+`click it again until <element> shows "<text>"`, `go back`, and a step back to an
+element whose action is done: `type "<text>" into it`, `type "<text>" into elem_1 again`,
+`click elem_1 again` (an id of the request; no `"` in the text). The agent does these,
 browser-service does not; any other text is dropped. A `get_text` element may
 carry `shows`, the text the test expects there: it is named to the agent to tell
 elements apart, and no locator is built from it.

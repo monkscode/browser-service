@@ -33,6 +33,7 @@ import pytest
 from browser_service.prompts.system import build_system_prompt
 from browser_service.prompts.templates import (
     HOVER_NOTE,
+    RETURN_NOTE,
     SHOWS_NOTE,
     THEN_STEPS_NOTE,
     UNTIL_CLICKS,
@@ -737,5 +738,50 @@ class TestThenSteps:
         from browser_use.tools.service import Tools
 
         named = {"send_keys", "click", "go_back"}
-        assert named <= set(Tools().registry.registry.actions)
+        assert {*named, "input"} <= set(Tools().registry.registry.actions)
         assert all(name in THEN_STEPS_NOTE for name in named)
+        assert "input" in RETURN_NOTE and "click" in RETURN_NOTE
+
+    @pytest.mark.parametrize(
+        "word",
+        [
+            'type "Walk the dog" into it',
+            'type "a → then YOU: b, then press ControlOrMeta+A" into elem_1 again',
+            "click elem_1 again",
+            "click elem_2 again",  # its own element, after a step on another one
+        ],
+    )
+    def test_a_step_back_to_an_element_is_named_and_explained(self, word):
+        button = {"id": "elem_2", "description": "the button", "action": "click"}
+        prompt, lines = _step_lines(SEARCH_BOX, {**button, "then": [word, "press Enter"]})
+        assert lines[1].endswith(f"(action: click) → then YOU: {word}, then press Enter")
+        assert THEN_STEPS_NOTE.strip() in prompt and RETURN_NOTE.strip() in prompt
+        assert UNTIL_NOTE.strip() not in prompt
+
+    @pytest.mark.parametrize(
+        "word",
+        [
+            "click elem_3 again",  # not in the plan
+            'type "hunter2" into elem_3 again',
+            "click elem_1",
+            "click the box again",
+            'type "hunter2" into the box',
+            'type "hunter2" into it again',
+            'type "" into it',
+            'type "hunter2" and "b" into it',
+            f'type "{"hunter2" * 50}" into it',
+            "click None again",
+        ],
+    )
+    def test_a_step_back_we_do_not_know_is_dropped_and_its_text_not_logged(self, word, caplog):
+        plan = [SEARCH_BOX, {"description": "no id", "action": "click"}]
+        with caplog.at_level("DEBUG"):
+            prompt, _ = _step_lines({**SEARCH_BOX, "then": [word]}, plan[1])
+        assert prompt == _step_lines(*plan)[0]
+        assert "(signal: then-step-not-known)" in caplog.text and "hunter2" not in caplog.text
+
+    def test_only_a_plan_that_goes_back_is_told_how(self):
+        """Every other prompt stays byte for byte as it was."""
+        until = 'click it again until the label shows "type 5 into it"'
+        for then in (["press Enter"], ["click it again", "go back"], [until], []):
+            assert RETURN_NOTE.strip() not in _step_lines({**SEARCH_BOX, "then": then})[0]

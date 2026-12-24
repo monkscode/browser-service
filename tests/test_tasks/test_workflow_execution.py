@@ -1206,8 +1206,17 @@ class TestAgentConfiguration:
             ([['click it again until the month shows "May"', "go back"], [], []], 1),
             ([['click it again until a shows "1"'], ['click it again until b shows "2"'], None], 2),
             ([["click it again until it works"], "click it again until a", [7]], 0),
+            # a step back has no steps of its own: the buffer holds eight when every element uses all six
+            (
+                [
+                    ['type "click it again until" into it', "press Enter"],
+                    ["click elem_0 again"],
+                    [],
+                ],
+                0,
+            ),
         ],
-        ids=["no-loop", "one", "two", "no-known-step"],
+        ids=["no-loop", "one", "two", "no-known-step", "back"],
     )
     def test_a_loop_of_clicks_has_its_own_steps(self, workflow_harness, thens, loops):
         arm(workflow_harness, [])

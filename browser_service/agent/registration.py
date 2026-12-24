@@ -99,6 +99,7 @@ from browser_service.locators.step_target import (
 from browser_service.prompts.workflow import (
     _strip_rf_select_prefix,
     file_name,
+    goes_back_to,
     step_action,
     then_steps,
 )
@@ -1959,7 +1960,7 @@ def register_custom_actions(
                     # NLRF's word: does the step mean several elements? None = an older NLRF.
                     "group": _elem["group"] if isinstance(_elem.get("group"), bool) else None,
                     # What the test does right after this action. The agent does it, never bs.
-                    "then": ", then ".join(then_steps(_elem)),
+                    "then": then_steps(_elem, elements),
                 }
         _expected_element_ids: set = set(_element_specs.keys())
         _total_expected: int = len(_expected_element_ids)
@@ -2002,6 +2003,16 @@ def register_custom_actions(
             first = min(left, key=lambda e: told[e])
             return f"{first}, one last try" if told[first] else first
 
+        def _todo(element_id: str) -> list:
+            """What the test does right after this element's action (``then``), up to the first step back to an
+            element that is not found: what follows would act on something the plan does not mean."""
+            steps: list = []
+            for step in _element_specs.get(element_id, {}).get("then") or []:
+                if (goes_back_to(step) or "it") not in ("it", *_completed_elements):
+                    break
+                steps.append(step)
+            return steps
+
         def _progress(element_id: str, again: bool = False) -> str:
             """The end of a found element's memory line: done, what is closed, which one is next (a
             model that saw only the locator asked for a finished element 33 times). "" while its
@@ -2010,19 +2021,28 @@ def register_custom_actions(
             performed, or a wait or a count, complete once found: its words, the prompt's own, are true
             for all of them. A hover or an upload sent as such is performed here, flag or no flag.
             A step with something left to do (``then``) is not DONE: that comes before the next
-            element. ``again``: it was found before, so the agent may have done it already."""
+            element. ``again``: it was found before, so the agent may have done it already. A step of the
+            element found last may go back to this one: then those steps are the ones still to do."""
             spec = _element_specs.get(element_id, {})
             following = _next_open()
             if not following:
                 return ""
             acts = spec.get("action") in _PERFORMED_ACTIONS
             undone = acts and element_id not in _performed_actions
-            todo = spec.get("then")
-            if todo:
+            steps = _todo(next(reversed(_completed_elements), "")) if again else []
+            if element_id not in map(goes_back_to, steps):
+                steps = _todo(element_id)
+            todo = ""
+            if steps:
                 when = "if you did not do it yet" if again else "still to do"
+                tools = (
+                    "input, click, send_keys or go_back, with the [number] that element shows now"
+                    if any(map(goes_back_to, steps))
+                    else "send_keys, click or go_back"
+                )
                 todo = (
-                    f"{'once it is done' if undone else when}, by you (send_keys, click or go_back, "
-                    f"not find_unique_locator): {todo}"
+                    f"{'once it is done' if undone else when}, by you ({tools}, "
+                    f"not find_unique_locator): {', then '.join(steps)}"
                 )
             if undone and element_id not in _refused_actions:
                 return f" · {todo}" if todo else ""
@@ -3612,9 +3632,9 @@ def register_custom_actions(
                             f"Locator: {best_locator}"
                             f"{display_note}\n"
                             + (
-                                f"Now {_v_spec['then']}: the test does it next. Then proceed to "
-                                f"the next element."
-                                if _v_spec.get("then")
+                                f"Now {', then '.join(_steps)}: the test does it next. Then proceed "
+                                f"to the next element."
+                                if (_steps := _todo(params.element_id))
                                 else "Proceed to the next element."
                             )
                         )

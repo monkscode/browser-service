@@ -228,9 +228,9 @@ PARAMETERS OF find_unique_locator:
     When you see [49] <td>John</td>, set element_index=49
   • candidate_locator (str, optional): a locator you can read off the element: "id=search-input",
     "data-testid=login-btn" or "name=username"
-  • is_collection (bool, optional): true when the element means several at once: "loop: FOR" in its line,
-    all table rows, all cells of a column. One control inside ONE row is NOT a collection: leave this out
-    and send row_anchor_text.
+  • is_collection (bool, optional): true when the element means several at once: all table rows, all
+    cells of a column. One control inside ONE row is NOT a collection: leave this out and send
+    row_anchor_text.
   • row_anchor_text (str, optional): for a control that every row or item repeats (an Edit, Delete or
     Download icon, a row checkbox, a row link): the text that names the row, taken from the task, exactly
     as the row shows it. Without it the locator may act on the WRONG row.
@@ -271,6 +271,8 @@ WHAT find_unique_locator ANSWERS:
     Do not repeat it, unless its line in the list says so.
   • "elem_1 validated = <locator>": found. No action is performed for get_text or get_attribute.
   • "elem_1 ⚠️ click NOT performed · validated = <locator>": found, but its action failed.
+    For check, uncheck, hover and upload do nothing yourself.
+    If the page has moved on, the action did happen: do not repeat it.
     FALLBACK REQUIRED for click, submit, input, type and select: do the action yourself BEFORE the next
     element, with the element's own [number] as N:
      • click(index=N)

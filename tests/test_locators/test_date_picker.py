@@ -450,14 +450,20 @@ class TestPlumbing:
         )
         assert '"flatpickr"' in src
 
-    def test_system_prompt_lists_in_sync_with_schema(self):
-        """The vision LLM reads the system prompt's element_type list —
-        it must offer date-picker AND file-upload (the latter was missed
-        when Task E extended the schema enum)."""
-        src = (REPO_ROOT / "browser_service" / "prompts" / "system.py").read_text(encoding="utf-8")
-        assert "date-picker" in src
-        assert "file-upload" in src
-        assert "flatpickr" in src
+    def test_the_type_lists_stand_only_in_the_schema(self):
+        """The model reads the element types and frameworks from the action's own fields. A second list
+        in the prompts once missed file-upload when the schema got it, so the prompts keep none."""
+        schema = (REPO_ROOT / "browser_service" / "agent" / "registration.py").read_text(
+            encoding="utf-8"
+        )
+        fields = schema[schema.index("element_type: Optional[") : schema.index("@field_validator(")]
+        prompts = "".join(
+            path.read_text(encoding="utf-8")
+            for path in (REPO_ROOT / "browser_service" / "prompts").glob("*.py")
+        )
+        for name in ("date-picker", "file-upload", "flatpickr"):
+            assert f'"{name}"' in fields
+            assert name not in prompts
 
 
 class _FakeContext:

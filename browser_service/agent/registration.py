@@ -42,6 +42,7 @@ from typing import Any, Optional
 from browser_service.agent.record_tier import (
     OPTION_SELECTORS,
     REFUSAL_ERRORS,
+    _click_once,
     _dispose,
     _escape,
     apply_record_result,
@@ -95,7 +96,12 @@ from browser_service.locators.step_target import (
     hidden_input_of,
     under_own_part,
 )
-from browser_service.prompts.workflow import file_name, step_action, then_steps
+from browser_service.prompts.workflow import (
+    _strip_rf_select_prefix,
+    file_name,
+    step_action,
+    then_steps,
+)
 
 # Get logger
 logger = logging.getLogger(__name__)
@@ -631,8 +637,6 @@ def _get_cdp_url_from_session(browser_session) -> Optional[str]:
 # closure-piercing tricks.
 # ═══════════════════════════════════════════════════════════════════════════════
 
-_RF_SELECT_PREFIXES = frozenset({"label", "value", "text", "index"})
-
 
 # Must match NLRF's _SECRET_VALUE_RE (element_identification.py): the WHOLE value is
 # {{ NAME }}, any case, spaces allowed inside the braces; NLRF upper-cases the name.
@@ -668,28 +672,6 @@ def _error_text(error: Exception, secret: str | None) -> str | Exception:
     return type(error).__name__ if secret else error
 
 
-def _strip_rf_select_prefix(value: str) -> str:
-    """Strip the Robot Framework Select Options By strategy prefix from a value string.
-
-    RF encodes the selection strategy as the first whitespace-separated token:
-        "label    default"       → "default"
-        "value    some_val"      → "some_val"
-        "text     My Option"     → "My Option"
-        "index    0"             → "0"
-        "United States"          → "United States"  (not an RF prefix — unchanged)
-        "default"                → "default"         (single token — unchanged)
-
-    Only strips when the first token is a known RF strategy keyword (label/value/text/index).
-    This prevents multi-word option text like "United States" from being incorrectly truncated.
-    Applied only to 'select' actions — never touches input/click values."""
-    if not value:
-        return value
-    parts = value.split(None, 1)
-    if len(parts) == 2 and parts[0].lower() in _RF_SELECT_PREFIXES:
-        return parts[1].strip()
-    return value
-
-
 async def _wait_for_page_stability(active_page) -> None:
     """Wait for page to stabilize after a click/submit/select that may trigger navigation.
 
@@ -719,7 +701,8 @@ async def _dispatch_browser_use_event(
 
     Returns (note, status) on success or not_applicable.
     Returns (None, None) as the universal fall-through signal — Playwright path retries.
-    performed_actions.add() is called ONLY on confirmed success, never on fall-through.
+    performed_actions.add() is called on confirmed success and on a click or select event that ran out of
+    time (it may have landed), never on fall-through.
 
     secret is the NAME when value is an org secret: the event is marked sensitive (browser-use
     then logs ``<NAME>``) and the note and log show ``<NAME>``, never the value."""
@@ -785,10 +768,20 @@ async def _dispatch_browser_use_event(
             return None, None
 
     except Exception as e:
-        # Unexpected error in event path — log and fall through to Playwright.
         logger.warning(
             f"   AUTO-ACTION event path error for {element_id} ({action}): {_error_text(e, secret)}"
         )
+        if isinstance(e, TimeoutError) and action in ("click", "submit", "select"):
+            # The event's own time ran out (15 s, a select 8 s): a script that keeps the page busy means
+            # that it landed, and a second one can order twice.
+            # shortcut: a page that froze before the click reads the same, so its click is skipped;
+            # upgrade when browser-use tells how far it came.
+            performed_actions.add(element_id)
+            return (
+                f"\n✅ AUTO-ACTION COMPLETE: {action} sent, the page was slow after it",
+                "auto_ok",
+            )
+        # Any other error: nothing landed — fall through to Playwright.
         return None, None
 
 
@@ -1157,20 +1150,6 @@ def _not_performed(action: str, why: str) -> tuple[str, str]:
 # How long a clicked box may take to change (a switch that asks its server first).
 _BOX_WAIT_S = 3.0
 
-# Playwright's call log, a part of its error text, holds this line once a click was sent to the page.
-_CLICK_SENT = "performing click action"
-
-
-async def _click_once(loc, **how) -> None:
-    """One click; raises only when none was sent. A script that keeps the page busy makes Playwright give
-    up on a click that landed. What the click opens is not waited for: a slow page would raise too."""
-    try:
-        await loc.click(no_wait_after=True, **how)
-    except Exception as e:
-        if _CLICK_SENT not in str(e):
-            raise
-        logger.info(f"   🖱️ the click was sent, then {type(e).__name__} (signal: click-sent-raised)")
-
 
 async def _set_box(
     loc, hidden_input, action: str, element_id: str, performed_actions: set, refused_actions
@@ -1210,12 +1189,13 @@ async def _set_box(
         )
     try:
         try:
-            await _click_once(loc, timeout=5000)
+            # its state is read again below, so what the click opens is not waited for
+            await _click_once(loc, no_wait_after=True, timeout=5000)
         except Exception:
             # none was sent; the page may have changed the box itself since
             if (await box_state(loc, hidden_input) or state)["ticked"] is not tick:
                 if await under_own_part(loc):
-                    await _click_once(loc, force=True, timeout=2000)
+                    await _click_once(loc, no_wait_after=True, force=True, timeout=2000)
                 else:
                     await box_state(loc, hidden_input, press=True)
     except Exception as e:
@@ -1404,9 +1384,10 @@ async def _do_interaction_playwright(
                 )
 
         elif action in ("click", "submit"):
+            # A next tier runs only when no click was sent: a second one can order twice.
             # Tier 1: standard click
             try:
-                await loc.click(timeout=5000)
+                await _click_once(loc, timeout=5000)
                 performed_actions.add(element_id)
                 return "\n✅ AUTO-ACTION COMPLETE: Clicked", "auto_ok"
             except Exception:
@@ -1414,7 +1395,7 @@ async def _do_interaction_playwright(
 
             # Tier 2: force click — bypasses visibility/actionability (element under overlay)
             try:
-                await loc.click(force=True, timeout=5000)
+                await _click_once(loc, force=True, timeout=5000)
                 performed_actions.add(element_id)
                 return "\n✅ AUTO-ACTION COMPLETE: Clicked (force)", "auto_ok"
             except Exception:
@@ -1568,7 +1549,7 @@ async def _do_interaction_playwright(
                     # made visible — a container already showing is never taken for it.
                     visible_in_parent = await parent.locator(visible_containers).count()
                     visible_before = await root.locator(visible_containers).count()
-                    await loc.click(timeout=3000)
+                    await _click_once(loc, timeout=3000)
                 dropdown_opened = True
 
                 # Wait for THIS dropdown's container, not the first one in the page (#40): one
@@ -1587,11 +1568,8 @@ async def _do_interaction_playwright(
                 for scope in [parent, root]:
                     for sel in option_selectors:
                         try:
-                            await (
-                                scope.locator(f"{sel}:visible")
-                                .get_by_text(value, exact=True)
-                                .first.click(timeout=1500)
-                            )
+                            option = scope.locator(f"{sel}:visible").get_by_text(value, exact=True)
+                            await _click_once(option.first, timeout=1500)
                             dropdown_opened = False
                             performed_actions.add(element_id)
                             return (
@@ -1605,11 +1583,8 @@ async def _do_interaction_playwright(
                 for scope in [parent, root]:
                     for sel in option_selectors:
                         try:
-                            await (
-                                scope.locator(f"{sel}:visible")
-                                .get_by_text(value)
-                                .first.click(timeout=1500)
-                            )
+                            option = scope.locator(f"{sel}:visible").get_by_text(value)
+                            await _click_once(option.first, timeout=1500)
                             dropdown_opened = False
                             performed_actions.add(element_id)
                             return (

@@ -67,6 +67,31 @@ def file_name(path: Any) -> str:
     return name if name.strip(".") else ""
 
 
+_RF_SELECT_PREFIXES = frozenset({"label", "value", "text", "index"})
+
+
+def _strip_rf_select_prefix(value: str) -> str:
+    """Strip the Robot Framework Select Options By strategy prefix from a value string.
+
+    RF encodes the selection strategy as the first whitespace-separated token:
+        "label    default"       → "default"
+        "value    some_val"      → "some_val"
+        "text     My Option"     → "My Option"
+        "index    0"             → "0"
+        "United States"          → "United States"  (not an RF prefix — unchanged)
+        "default"                → "default"         (single token — unchanged)
+
+    Only strips when the first token is a known RF strategy keyword (label/value/text/index).
+    This prevents multi-word option text like "United States" from being incorrectly truncated.
+    Applied only to 'select' actions — never touches input/click values."""
+    if not value:
+        return value
+    parts = value.split(None, 1)
+    if len(parts) == 2 and parts[0].lower() in _RF_SELECT_PREFIXES:
+        return parts[1].strip()
+    return value
+
+
 def step_action(elem: Dict[str, Any]) -> str:
     """The step's action. An upload that names no file (the plan's path was a folder or a variable) only
     locates its field, as an older caller asks for it."""
@@ -183,9 +208,11 @@ def _render_element_lines(idx: int, elem: Dict[str, Any]) -> List[str]:
 
     if elem_action == "upload":  # a path of the user's machine: only the file's name is named
         elem_value = file_name(elem_value)
+    elif elem_action == "select":  # the option as the page shows it, without Robot's "label    "
+        elem_value = _strip_rf_select_prefix(_sanitize_prompt_field(elem_value))
 
     # Format element based on action type and loop_type
-    if elem_value and elem_action in ["input", "type", "upload"]:
+    if elem_value and elem_action in ["input", "type", "select", "upload"]:
         # Input actions with value (CRITICAL for credentials/search terms)
         lines.append(f'   - {elem_id}: {elem_desc} (action: {elem_action}, value: "{elem_value}")')
     elif elem_loop_type:

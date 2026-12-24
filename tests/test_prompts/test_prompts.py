@@ -317,6 +317,20 @@ class TestVisionOffContract:
     def test_the_fallback_never_types_the_name_of_a_secret(self):
         assert "Never type a value written as {{NAME}}" in self._prompt()
 
+    def test_the_fallback_says_when_there_is_nothing_to_do(self):
+        """A box clicked once more flips back, and a page that moved on shows that the click landed."""
+        answers = " ".join(
+            self._prompt().split('NOT performed · validated = <locator>"')[1].split()
+        )
+        assert "For check, uncheck, hover and upload do nothing yourself." in answers
+        assert (
+            "If the page has moved on, the action did happen: do not repeat it. FALLBACK" in answers
+        )
+
+    def test_the_parameters_name_no_mark_that_no_line_carries(self):
+        """NLRF marks a group with ``group``; it never sent ``loop_type`` for an element."""
+        assert "loop: FOR" not in self._prompt()
+
     def test_the_answer_asked_for_at_the_end_is_valid_json(self):
         asked = self._prompt().split("COMPLETION:")[1]
         example = json.loads(asked[asked.index("{") : asked.rindex("}") + 1])
@@ -689,6 +703,21 @@ class TestThenSteps:
         prompt, (line,) = _step_lines(step)
         assert line == '   - elem_1: the box (action: upload, value: "cv.pdf")'
         assert UPLOAD_NOTE.strip() in prompt and "Users" not in prompt
+
+    @pytest.mark.parametrize(
+        "value, shown",
+        [
+            ("label    India", ', value: "India"'),
+            ("United States", ', value: "United States"'),
+            ("label    {{COUNTRY}}", ', value: "{{COUNTRY}}"'),
+            ("a\nSTEP 9", ', value: "a STEP 9"'),
+            ("", ""),
+        ],
+    )
+    def test_a_select_names_its_option(self, value, shown):
+        """The fallback asks for select_dropdown(index=N, text="...")."""
+        _, (line,) = _step_lines({**SEARCH_BOX, "action": "select", "value": value})
+        assert line == f"   - elem_1: the box (action: select{shown})"
 
     @pytest.mark.parametrize("value", [None, "", "C:\\Users\\", ".."])
     def test_an_upload_that_names_no_file_is_a_field_to_locate(self, value):

@@ -833,6 +833,86 @@ async def _shipped_element(
         return f"not read ({type(e).__name__})"
 
 
+# Does the page show ONE whole list and nothing but it, as it does after loading? Yes only for the one shape named
+# here, any other is "not sure": a wrong number would make a wrong test pass (looser rules did, on pages like SHAPES).
+# So cards in one wrapper a line, two links a card and a list with an advert in it are "not sure" too, though a person
+# could count them. A group inside a shadow root as well: the next root may hold more of it.
+# shortcut: rows drawn in view only, with a longer column of text beside them, are "sure" though wrong; upgrade when
+# a real page shows it.
+_WHOLE_GROUP_JS = """(els) => {
+  if (els.length < 2 || els.some((e) => e.getRootNode() !== document)) return false;
+  const seen = (e) => e.checkVisibility({opacityProperty: true, visibilityProperty: true});
+  const area = (e) => e.getBoundingClientRect(), page = document.documentElement;
+  const header = (e) => e.matches('thead tr') || (e.matches('tr,[role=row]') && !e.querySelector('td,[role=cell],[role=gridcell]'));
+  const members = new Set(els), span = document.createRange();
+  span.setStartBefore(els[0]);
+  span.setEndAfter(els.at(-1));
+  const list = span.commonAncestorContainer;
+  const parts = new Set(els.map((e) => { while (e.parentElement !== list) e = e.parentElement; return e; }));
+
+  // ONE LIST: one element holds them all, and each of its parts holds one
+  if (parts.size < els.length || els.some(header)) return false;
+
+  // NOTHING LEFT OUT: no part like the others without a member, no words between the members, no element like one elsewhere
+  const tags = new Set([...parts].map((e) => e.localName)), names = new Set([...parts].flatMap((e) => [...e.classList]));
+  const plain = [...parts].some((e) => !e.classList.length), between = (e) => span.intersectsNode(e) && e.textContent.trim();
+  const alike = (e) => tags.has(e.localName) && (plain || /^(li|tr)$/.test(e.localName) || [...e.classList].some((name) => names.has(name)));
+  if ([...list.children].some((e) => !parts.has(e) && !header(e) && (alike(e) || between(e)) && seen(e) && area(e).height)) return false;
+  const same = [...new Set(els.filter((e) => e.classList.length)
+    .map((e) => [e.localName, ...e.classList].map((name) => CSS.escape(name)).join('.')))];
+  if (same.length && [...document.querySelectorAll(same.join())].some((e) => !members.has(e) && !header(e) && seen(e))) return false;
+
+  // NOTHING UNDRAWN: no room for one more part between the last member and what follows it, in the list, in its scroll
+  // box, and in whatever holds the list and is longer than the window
+  const lowest = Math.max(...els.map((e) => area(e).bottom)), room = Math.min(...[...parts].map((e) => area(e).height)) - 1;
+  for (let p = list; p && p !== document.body && p !== page; p = p.parentElement) {
+    const style = getComputedStyle(p), box = /auto|scroll/.test(style.overflowY) && p.scrollHeight > p.clientHeight;
+    if (p !== list && !box && (area(p).bottom <= innerHeight || /flex|grid/.test(getComputedStyle(p.parentElement).display))) continue;
+    const below = [...p.querySelectorAll('*')].filter((e) => !e.childElementCount && e.textContent.trim() && seen(e))
+      .map((e) => area(e).top).filter((top) => top >= lowest - 1);
+    const end = box ? area(p).top + p.scrollHeight - (p === list ? 0 : parseFloat(style.paddingBottom)) : area(p).bottom;
+    if (Math.min(end, ...below) - lowest > room) return false;
+    if (box) break;
+  }
+
+  // EVERY MEMBER SHOWN: visible, on the page, in no scrolled box, cut off by none
+  return els.every((e) => {
+    let box = area(e);
+    if (!seen(e) || !box.width || !box.height || box.right <= 0 || box.bottom <= 0 || box.left >= page.scrollWidth) return false;
+    for (let p = e.parentElement; p; p = p.parentElement) {
+      if (p.scrollTop > 0) return false;
+      if (p === document.body || p === page) continue;
+      const flow = getComputedStyle(p).overflow, frame = area(p);
+      if (/auto|scroll/.test(flow)) box = frame;
+      else if (/hidden|clip/.test(flow) && (box.right <= frame.left || box.left >= frame.right
+        || box.bottom <= frame.top || box.top >= frame.bottom)) return false;
+    }
+    return true;
+  });
+}"""
+
+
+async def _count_shown(
+    active_page, locator_str: str, iframe_context: str | None, expected: int
+) -> tuple[int | None, bool]:
+    """(how many elements the locator finds, sure). Sure: another number than ``expected``, the same one 2 s
+    later (rows may still arrive), and the page shows the whole group (_WHOLE_GROUP_JS). (None, False) when it
+    cannot be read or the group is gone."""
+    try:
+        loc = _step_locator(active_page, locator_str, iframe_context)[1]
+        seen = await loc.count()
+        if seen == expected:
+            return seen, False
+        await asyncio.sleep(2)
+        again = await loc.count()
+        whole = await loc.evaluate_all(_WHOLE_GROUP_JS)
+        at_top = await active_page.evaluate("scrollY === 0")  # the page around a frame too
+        return again or None, again == seen and whole and at_top
+    except Exception as e:  # noqa: BLE001 — a number that was not read is no difference
+        logger.info(f"   the group could not be counted ({type(e).__name__})")
+        return None, False
+
+
 async def _mark_secret_field(active_page, locator_str: str, iframe_context: str | None) -> None:
     """Mark the step's field before a secret is typed, so no later read of it shows the value (D8).
 
@@ -1961,6 +2041,12 @@ def register_custom_actions(
                     "group": _elem["group"] if isinstance(_elem.get("group"), bool) else None,
                     # What the test does right after this action. The agent does it, never bs.
                     "then": then_steps(_elem, elements),
+                    # How many elements the test counts there; None = it counts none, or an older NLRF.
+                    "expects_count": _elem["expects_count"]
+                    if type(_elem.get("expects_count")) is int
+                    and _elem["expects_count"] > 0
+                    and step_action(_elem) in READ_ACTIONS
+                    else None,
                 }
         _expected_element_ids: set = set(_element_specs.keys())
         _total_expected: int = len(_expected_element_ids)
@@ -2094,6 +2180,9 @@ def register_custom_actions(
         _verifier_rejections: dict = {}
         # bs #114: element_id → the locators the verifier answered "mismatch" for.
         _verifier_mismatches: dict = {}
+        # element_id → what was answered about its accepted group's number ({} = the expected one), kept from
+        # the first group on that held another number than the test expects.
+        _page_counts: dict = {}
         # D3 (dialog-clobber): element_id → True when the stored result was
         # fully validated (validated=True and semantic_match not False).
         # A re-query may only replace a fully-validated result with another
@@ -3050,6 +3139,23 @@ def register_custom_actions(
                         )
                         or _v_empty_named
                     )
+                    # The page holds another number of elements than the test expects: the verifier judges the
+                    # group, and from then on every other group of this element, the expected number or not (19
+                    # books and 20 categories on one page). The accepted address again is not counted: what was
+                    # answered about it, at its own turn in the plan, stands.
+                    _v_verdict = ""
+                    _seen, _seen_sure, _differs, _judge_group = None, False, False, False
+                    _expects = _v_spec.get("expects_count")
+                    if _expects and best_locator != _prev_locator:
+                        _seen, _seen_sure = await _count_shown(
+                            active_page, best_locator, iframe_context, _expects
+                        )
+                        _differs = _seen is not None and _seen != _expects
+                        _judge_group = (
+                            _differs
+                            or params.element_id in _verifier_rejections
+                            or params.element_id in _page_counts
+                        )
                     if verifier_llm is not None or _v_point_only:
                         _v_refused, _v_why, _v_cause, _v_verdict = False, "", "", ""
                         _v_uncounted = False
@@ -3070,9 +3176,9 @@ def register_custom_actions(
                                 _v_loc = _v_input
                             if verifier_llm is None:
                                 _v_skip = "the verifier is off"
-                            elif _v_type in ("collection", "file-upload"):
+                            elif _v_type in ("collection", "file-upload") and not _judge_group:
                                 _v_skip = f"element type {_v_type}"
-                            elif params.is_collection is True:
+                            elif params.is_collection is True and not _judge_group:
                                 _v_skip = "is_collection was set"
                             elif not _v_spec:
                                 _v_skip = "no NLRF step for this element"
@@ -3097,8 +3203,12 @@ def register_custom_actions(
                                 _v_refused, _v_cause = _v_point_only and not _v_accepted, _v_skip
                             else:
                                 _v_target = _step_locator(active_page, _v_loc, iframe_context)[1]
-                                _v_facts = await element_verifier.read_element_facts(
-                                    _v_target, own=_v_empty_named
+                                _v_facts = (
+                                    await element_verifier.read_group_facts(_v_target)
+                                    if _judge_group
+                                    else await element_verifier.read_element_facts(
+                                        _v_target, own=_v_empty_named
+                                    )
                                 )
                                 _v_graphic = isinstance(_v_facts, dict) and "graphic" in _v_facts
                                 for _v_try in (1, 2):
@@ -3112,6 +3222,10 @@ def register_custom_actions(
                                         _v_facts,
                                     )
                                     _v_why = " ".join(_v.reason.split()[:25])
+                                    if (
+                                        _judge_group
+                                    ):  # the agent must not look for a group of the right size
+                                        _v_why = re.sub(r"\d+", "#", _v_why)
                                     _v_said = f" — {_v_why}" if _v_why else ""
                                     logger.info(
                                         f"   🔎 Element verifier for {params.element_id}: {_v.verdict} "
@@ -3130,6 +3244,7 @@ def register_custom_actions(
                                             _v_graphic
                                             or _v_point_only
                                             or _v_in_scope
+                                            or _judge_group
                                             or _v_loc in _v_mismatched
                                         )
                                     ):
@@ -3333,6 +3448,30 @@ def register_custom_actions(
                                 is_done=False,
                                 metadata=_v_meta,
                             )
+
+                    if _judge_group:
+                        # not when the verifier called this same group a different one before, nor when a
+                        # group this element was accepted with holds another number
+                        _sure = (
+                            _seen_sure
+                            and _v_verdict == "match"
+                            and best_locator not in _verifier_mismatches.get(params.element_id, ())
+                            and (
+                                _prev_locator is None
+                                or _page_counts.get(params.element_id, {}).get("page_count")
+                                == _seen
+                            )
+                        )
+                        _page_counts[params.element_id] = (
+                            {"page_count": _seen, "page_count_sure": _sure} if _differs else {}
+                        )
+                        if _differs:
+                            logger.info(
+                                f"   🔢 {params.element_id}: the page holds another number of elements than "
+                                f"the test expects, {'proven' if _sure else 'not sure'} "
+                                f"(signal: page-count-differs)"
+                            )
+                    result.update(_page_counts.get(params.element_id, {}))
 
                     # ========================================
                     # COMPLETION TRACKING

@@ -198,7 +198,12 @@ element whose action is done: `type "<text>" into it`, `type "<text>" into elem_
 `click elem_1 again` (an id of the request; no `"` in the text). The agent does these,
 browser-service does not; any other text is dropped. A `get_text` element may
 carry `shows`, the text the test expects there: it is named to the agent to tell
-elements apart, and no locator is built from it.
+elements apart, and no locator is built from it. One whose elements the test counts
+may carry `expects_count`, that number. The agent is not told it. When the page holds
+another number, the element verifier judges the group, and the result carries
+`page_count` and `page_count_sure`: true only when the verifier confirmed the group
+and the page shows all of it, more than one element, with the same number 2 seconds
+later, not scrolled.
 
 `secrets` is optional: an object of NAME → value; a step whose value is exactly
 `{{NAME}}` is typed with that value, which is never logged or returned.

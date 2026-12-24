@@ -86,11 +86,13 @@ def commit_reranked_winner(
     test no inserted lines). ``action`` is the element's spec action: the came-back check
     exists only for reads (``READ_ACTIONS``), so a swap on any other action leaves
     ``came_back`` as it is and logs nothing; ``None`` (the caller does not know the action)
-    keeps the fail-safe, so an element of unknown action is flagged.
+    keeps the fail-safe, so an element of unknown action is flagged. ``page_count`` and
+    ``page_count_sure`` were counted at the old address too: both are dropped.
     """
     winner = scored_locators[0]
     if winner["locator"] != result.get("best_locator"):
-        result.pop("changed_by_action", None)
+        for proven in ("changed_by_action", "page_count", "page_count_sure"):
+            result.pop(proven, None)
         if action is None or action in READ_ACTIONS:
             result["came_back"] = True
             logger.info(

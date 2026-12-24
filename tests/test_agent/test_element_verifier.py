@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from browser_service.agent.element_verifier import (
+    GROUP_RULE,
     SYSTEM,
     Verdict,
     build_messages,
@@ -102,6 +103,15 @@ def test_messages_hold_no_value_key_and_the_two_lines():
     assert set(body) == {"user_request", "step", "action", "element"}
     assert body["element"] == FACTS
     assert "value" not in body["element"]
+
+
+def test_a_groups_members_bring_the_rule_that_their_number_is_not_the_question():
+    group = {"first": FACTS, "middle": FACTS, "last": FACTS}
+    system, user = build_messages("count the 20 books", "the book cards", "locate", group)
+    assert system.content == SYSTEM + GROUP_RULE
+    assert "How many members there are is not the question" in GROUP_RULE
+    assert 'names another number is no reason for "mismatch"' in GROUP_RULE
+    assert json.loads(user.content)["element"] == group
 
 
 async def test_reason_is_optional():

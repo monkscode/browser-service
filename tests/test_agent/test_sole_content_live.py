@@ -109,8 +109,24 @@ async def test_neighbours_and_the_whole_list_are_refused():
         "<li id=o><div id=i style='width:60px'>Dog</div><i class=x style='border:1px solid'></i></li>",
         "<li id=o><div id=i style='width:60px'>Dog</div><svg class=x></svg></li>",
         "<li id=o><div id=i style='width:60px'>Dog</div><img class=x alt=''></li>",
+        # an outer shadow hides no text (read_target.py), but here it is a mark somebody can see
+        "<style>#o::after{content:'';position:absolute;right:4px;top:4px;width:9px;height:9px;"
+        "box-shadow:0 1px 1px red}</style><li id=o><div id=i style='width:60px'>Dog</div></li>",
+        "<li id=o><div id=i style='width:60px'>Dog</div>"
+        "<i class=x style='box-shadow:0 1px 1px red'></i></li>",
     ],
-    ids=["after", "background", "sprite-in", "icon-font", "colour", "border", "svg", "img"],
+    ids=[
+        "after",
+        "background",
+        "sprite-in",
+        "icon-font",
+        "colour",
+        "border",
+        "svg",
+        "img",
+        "after-shadow",
+        "shadow",
+    ],
 )
 async def test_a_drawn_icon_beside_the_text_counts_unless_the_agent_pointed_at_the_text(html):
     """A close icon drawn by CSS: the agent that pointed at the entry may have meant the icon."""

@@ -28,6 +28,21 @@ FOOTER = """<style>
 <button class=clear>Clear completed</button></footer>
 <script>document.querySelector('.todo-count').append('1', ' ', 'item', ' left!')</script>"""
 
+# The real page's paper stack: the footer's ::before lies over the whole footer and draws nothing but this.
+PAPER = (
+    "box-shadow:0 1px 1px rgba(0,0,0,.2),0 8px 0 -3px #f6f6f6,0 9px 1px -3px rgba(0,0,0,.2),"
+    "0 16px 0 -6px #f6f6f6,0 17px 2px -6px rgba(0,0,0,.2)"
+)
+
+
+def footer_with(css, content="''", which="before"):
+    """The footer with something of its own drawn between the count and the filter list."""
+    return (
+        f"{FOOTER}<style>footer::{which}{{content:{content};position:absolute;right:0;bottom:0;left:0;"
+        f"height:50px;overflow:hidden;{css}}}</style>"
+    )
+
+
 CARD = """<style>.card{position:relative;width:300px;height:160px;border:1px solid #888}
  .price{position:absolute;left:20px;top:20px;margin:0} .go{position:absolute;left:20px;bottom:10px}
  .go::after{content:'';position:absolute;%s}</style>
@@ -220,6 +235,60 @@ async def test_a_wide_box_with_its_text_elsewhere_stays_refused():
         over(text="<div style='height:300px'><p class=count>3 results</p></div>")
     ) as p:
         assert "unconfirmed" in await resolve_read_address(p, "3 results", None, (900, 200))
+
+
+@pytest.mark.parametrize(
+    "css",
+    ["", PAPER, "box-shadow:0 2px 4px red", "box-shadow:3px 3px 0 -1px currentcolor"],
+    ids=["nothing", "the-real-page", "no-spread", "negative-spread"],
+)
+@pytest.mark.parametrize("which", ["before", "after"])
+async def test_an_outer_shadow_hides_no_text(css, which, caplog):
+    """An outer shadow is never painted inside its own box (run e2c7bf28: the count refused twice)."""
+    with caplog.at_level(logging.INFO):
+        verdict, name = await _read(footer_with(css, which=which), "1 item left!", ".todo-count")
+    assert name == "todo-count", (verdict, caplog.text)
+
+
+async def test_an_outer_shadow_of_a_veil_that_takes_no_pointer_hides_no_text(caplog):
+    veil = (
+        f"{FOOTER}<div class=veil></div><style>.veil{{position:fixed;inset:0;pointer-events:none}}"
+        f".veil::before{{content:'';position:absolute;inset:0;{PAPER}}}</style>"
+    )
+    with caplog.at_level(logging.INFO):
+        verdict, name = await _read(veil, "1 item left!", ".todo-count")
+    assert name == "todo-count", (verdict, caplog.text)
+
+
+@pytest.mark.parametrize(
+    "css, content",
+    [
+        ("box-shadow:inset 0 0 0 99px #fff", "''"),
+        (f"{PAPER},inset 0 0 0 99px #fff", "''"),
+        ("box-shadow:0 0 0 9999px rgba(0,0,0,.5)", "''"),
+        (f"{PAPER},0 0 0 1px #888", "''"),
+        (f"{PAPER};border:1px solid red", "''"),
+        (f"{PAPER};background:#fff", "''"),
+        (f"{PAPER};background-image:linear-gradient(#fff,#eee)", "''"),
+        (PAPER, "'In stock'"),
+    ],
+    ids=[
+        "inset",
+        "outer-and-inset",
+        "positive-spread",
+        "outer-and-positive-spread",
+        "border",
+        "colour",
+        "picture",
+        "text",
+    ],
+)
+@pytest.mark.parametrize("which", ["before", "after"])
+async def test_anything_else_drawn_with_the_shadow_still_hides(css, content, which, caplog):
+    with caplog.at_level(logging.INFO):
+        verdict, _ = await _read(footer_with(css, content, which), "1 item left!", ".todo-count")
+    assert "unconfirmed" in verdict
+    assert "something drawn above it may hide it" in caplog.text
 
 
 @pytest.mark.parametrize("text", ["2 items left!", "All", "", "Buy milk"])

@@ -167,14 +167,15 @@ PAINTED_JS = """
     const clearColour = (c) => c === 'transparent' || /^rgba\\(.*, 0\\)$|\\/ 0\\)$/.test(c);
     const fillDrawn = (s) => !clearColour(s.backgroundColor) || s.backgroundImage !== 'none'
         || (s.backdropFilter || 'none') !== 'none';
-    const edgeDrawn = (s) => s.boxShadow !== 'none' || ['Top', 'Right', 'Bottom', 'Left'].some(
+    const borderDrawn = (s) => ['Top', 'Right', 'Bottom', 'Left'].some(
         (side) => parseFloat(s[`border${side}Width`]) > 0 && !clearColour(s[`border${side}Color`]));
+    const edgeDrawn = (s) => s.boxShadow !== 'none' || borderDrawn(s);
     // An icon font or a cross drawn by CSS; a clearfix (a blank text without a fill) is not drawn.
-    const pseudoDrawn = (n) => ['::before', '::after'].some((which) => {
+    const pseudoDrawn = (n, edge = edgeDrawn) => ['::before', '::after'].some((which) => {
         const s = getComputedStyle(n, which);
         if (['none', 'normal'].includes(s.content) || s.display === 'none'
             || s.visibility !== 'visible' || s.opacity === '0') return false;
-        return !/^["']\\s*["']$/.test(s.content) || fillDrawn(s) || edgeDrawn(s);
+        return !/^["']\\s*["']$/.test(s.content) || fillDrawn(s) || edge(s);
     });
 """
 
@@ -579,13 +580,19 @@ _UNDER_COVER_JS = f"""
         return {{reason: 'the text is not drawn at the point'}};
     }}
     const hidden = {{reason: 'something drawn above it may hide it'}};
+    // An outer shadow is never painted inside its own box. An inset one, or one with a positive spread (it
+    // dims a whole page), counts. The computed style names colour, x, y, blur, spread, then "inset".
+    // shortcut: an outer shadow moved over the text from a box beside it is not seen; upgrade when a page has one.
+    const shadowOver = (s) => s.boxShadow !== 'none' && !s.boxShadow.replace(/\\([^)]*\\)/g, '').split(',')
+        .every((one) => parseFloat(one.split(' ').pop()) <= 0);
+    const edgeOver = (s) => borderDrawn(s) || shadowOver(s);
     const pseudos = (n) => ['::before', '::after'].map((which) => getComputedStyle(n, which))
         .filter((s) => !['none', 'normal'].includes(s.content) && s.display !== 'none');
     for (const n of els.slice(0, els.indexOf(bearer))) {{
         if (n.shadowRoot || customElements.get(n.localName)) return hidden;
         if (!isSeen(n)) continue;
         if (n.matches(PICTURES + ',input,select,textarea') || n.ownerSVGElement) return hidden;
-        if (pseudoDrawn(n) || textAt(n, 0)) return hidden;
+        if (pseudoDrawn(n, edgeOver) || textAt(n, 0)) return hidden;
         // Hit through its ::before / ::after only? Then its own colour lies elsewhere, or below.
         const itself = n.contains(bearer) ? !pseudos(n).length
             : [...n.getClientRects()].some((r) => holds(r, 0));
@@ -601,7 +608,7 @@ _UNDER_COVER_JS = f"""
         if (![...n.getClientRects()].some((r) => holds(r, 0)) || n.contains(bearer)) continue;
         const s = getComputedStyle(n);
         if (s.pointerEvents === 'none' && isSeen(n)
-            && (n.matches(PICTURES) || fillDrawn(s) || pseudoDrawn(n))) return hidden;
+            && (n.matches(PICTURES) || fillDrawn(s) || pseudoDrawn(n, edgeOver))) return hidden;
     }}
     return {{index: inner[0]}};
 }}

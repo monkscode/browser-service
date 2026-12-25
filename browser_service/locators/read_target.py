@@ -34,7 +34,7 @@ addressed, not refused. Untouched: non-read actions, collections, row-anchored
 results, shadow-root elements, and everything when ENABLE_ACTION_FIT=false.
 
 Referenced by: agent/actions.py, locators/smart_locator.py (the own-text rule),
-locators/pointed_identity.py (what counts as drawn)
+locators/pointed_identity.py (what counts as drawn), locators/list_read.py (the walk by the whole text)
 Depends on: locators/action_fit.py, locators/css_tokens.py, locators/frame_locator.py,
 locators/hidden_value.py, locators/stability.py
 """
@@ -184,15 +184,17 @@ PAINTED_JS = """
 # (_may_walk_up) — an ancestor's innerText can be a whole table. Text never FINDS
 # a node — it only confirms one the agent pointed at, or one that contains the
 # agent's point.
+# With ``sent`` (the whole text of a box) the walk goes on until a text is longer than that.
 ANCESTOR_CONFIRM_LIMIT = 3
 ANCESTOR_TEXTS_JS = (
-    "el => { const own = "
+    "(el, sent) => { const own = "
     + OWN_TEXT_JS
-    + "; const out = []; let n = el.parentElement;"
-    + " for (let i = 0; i < "
+    + "; const size = (t) => t.replace(/\\s+/g, '').length; const out = []; let n = el.parentElement;"
+    + " for (let i = 0; (sent !== null || i < "
     + str(ANCESTOR_CONFIRM_LIMIT)
-    + " && n && n.tagName !== 'BODY' && n.tagName !== 'HTML'; i++, n = n.parentElement)"
-    + " out.push(own(n)); return out; }"
+    + ") && n && n.tagName !== 'BODY' && n.tagName !== 'HTML'; i++, n = n.parentElement) {"
+    + " const texts = own(n); if (sent !== null && size(texts[0]) > size(sent)) break;"
+    + " out.push(texts); } return out; }"
 )
 ANCESTOR_AT_JS = (
     "(el, k) => { let n = el; for (let i = 0; i < k; i++) n = n.parentElement; return n; }"
@@ -462,26 +464,42 @@ def _short(text: Any) -> str:
     return normalize_text(text)[:40]
 
 
-def _may_walk_up(own: List[Any], observed: str) -> bool:
+def without_gaps(text: Any) -> str:
+    """``normalize_text`` without its spaces: an inline button reads "PortlandDelete" in the page and "Portland
+    Delete" in what the agent sends. A gap between two digits stays: the cells 1 and 2 are not 12."""
+    return re.sub(r"(?<!\d)\s|\s(?!\d)", "", normalize_text(text))
+
+
+def _may_walk_up(own: List[Any], observed: str, form=normalize_text) -> bool:
     """Walk up only from a node whose own rendered text is empty or a FRAGMENT of what the agent saw ("John" in "Welcome John"); a node with its own other text ("edit", a select's options) is not a fragment of it."""
-    src = normalize_text(own[0] if own else "")
-    return not src or src in normalize_text(observed)
+    src = form(own[0] if own else "")
+    return not src or src in form(observed)
 
 
-async def _confirmed_node(handle, observed: str) -> Tuple[Any, Optional[List[Any]]]:
-    """The pointed node, or the first of its nearest ancestors, whose own texts show the observed text, with the pointed node's own texts: (node, own); (None, own) when nothing confirms; (None, None) when the node cannot be read."""
+async def _confirmed_node(
+    handle, observed: str, whole: bool = False
+) -> Tuple[Any, Optional[List[Any]]]:
+    """The pointed node, or the first of its nearest ancestors, whose own texts show the observed text, with the pointed node's own texts: (node, own); (None, own) when nothing confirms; (None, None) when the node cannot be read. ``whole``: only a node whose WHOLE rendered text is the observed one, spaces aside, and as far up as the text allows (locators/list_read.py)."""
+
+    def shows(own):
+        if whole:
+            return without_gaps(own[0] if own else "") == without_gaps(observed)
+        return own_texts_match(own, observed)
+
+    form = without_gaps if whole else normalize_text
     try:
         chain = [list(await handle.evaluate(OWN_TEXT_JS) or [])]
     except Exception:
         return None, None
     # The ancestors are read only on a miss the guard allows — an ancestor's innerText can
     # be a whole table, and an ancestor match from a node the guard refuses is never used.
-    if not own_texts_match(chain[0], observed) and _may_walk_up(chain[0], observed):
+    if not shows(chain[0]) and _may_walk_up(chain[0], observed, form):
         try:
-            chain += [list(own or []) for own in await handle.evaluate(ANCESTOR_TEXTS_JS) or []]
+            above = await handle.evaluate(ANCESTOR_TEXTS_JS, observed if whole else None)
+            chain += [list(own or []) for own in above or []]
         except Exception as e:
             logger.info(f"   ⚠️ Read-address: ancestor texts not readable: {e}")
-    hit = next((k for k, own in enumerate(chain) if own_texts_match(own, observed)), None)
+    hit = next((k for k, own in enumerate(chain) if shows(own)), None)
     if hit is None:
         return None, chain[0]
     if hit == 0:

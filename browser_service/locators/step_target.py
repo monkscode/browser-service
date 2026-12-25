@@ -8,7 +8,8 @@ otherwise.
 
 A box is an <input type=checkbox|radio>, an element whose role is one, or the <label> of either; an
 element inside a box or its label counts as that box. A button with aria-pressed is a toggle: it takes a
-plain click, as before.
+plain click, as before. A click step whose words name the box ("the checkbox INPUT element for ...") gets
+the same check, but its pick is refused only when its own row holds a real box (``row_holds_box``).
 
 A file input is the pointed element, its label's control, or the only one in the nearest container around
 it that holds any (3 levels, never the body). Failing that, the page's only file input when it is hidden
@@ -21,6 +22,7 @@ Depends on: locators/pointed_identity.py (the one Control definition)
 
 import asyncio
 import logging
+import re
 
 from browser_service.locators.action_fit import FIT_READ_TIMEOUT_MS
 from browser_service.locators.pointed_identity import _NEAREST_CONTROL_JS
@@ -114,6 +116,47 @@ _FILE_FLAW_JS = """
     return c.matches(':disabled') ? 'it is disabled' : '';
 }
 """
+
+# A click step that means the box itself: the words NLRF's planner is told to write for one.
+_BOX_INPUT_RE = re.compile(r"\b(?:check[ -]?box|radio(?:[ -]button)?)\s+input\b", re.IGNORECASE)
+
+# Does the nearest row of ``el`` hold boxes of its own, and does each take the click in its middle? Any box in
+# the row is too much (a tree parent holds its children's); a visible one too little (the box of a todo row has
+# opacity 0 and lies on top). A box that takes no click has a drawn part, which may be the pick: not judged.
+# shortcut: a row made of plain divs is no row, a box under a bar takes no click, and a switch that is only a
+# scripted div beside a real box is refused once; upgrade on a real case.
+_ROW_BOX_JS = """
+(el) => {
+    const ROW = 'tr, li, [role=row], [role=listitem], [role=treeitem], [role=option]';
+    const BOX = 'input[type=checkbox], input[type=radio], [role=checkbox], [role=radio], [role=switch], '
+        + '[role=menuitemcheckbox], [role=menuitemradio]';
+    // Nothing outside the window is hit: scroll to the element as the click would.
+    const e = el.getBoundingClientRect(), x = e.left + e.width / 2, y = e.top + e.height / 2;
+    if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) {
+        el.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+    }
+    const row = el.closest(ROW);
+    const own = row ? [...row.querySelectorAll(BOX)].filter((box) => box.closest(ROW) === row) : [];
+    return !!own.length && own.every((box) => {
+        const b = box.getBoundingClientRect();
+        if (!b.width || !b.height) return false;
+        // contains: the tick drawn inside a box made by its role is a part of it
+        return box.contains(
+            box.getRootNode().elementFromPoint(b.left + b.width / 2, b.top + b.height / 2));
+    });
+}
+"""
+
+
+def names_a_box(description: str | None) -> bool:
+    """True when the step's words name a checkbox or radio INPUT, not its label or its row."""
+    return bool(_BOX_INPUT_RE.search(description or ""))
+
+
+async def row_holds_box(target) -> bool:
+    """True when the row of the Locator ``target`` holds real boxes only (``_ROW_BOX_JS``). Raises when it
+    cannot be read."""
+    return await target.evaluate(_ROW_BOX_JS, timeout=FIT_READ_TIMEOUT_MS)
 
 
 async def file_input_of(target):

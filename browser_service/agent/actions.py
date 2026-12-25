@@ -47,6 +47,7 @@ from browser_service.locators.css_tokens import quote_value, robot_safe
 from browser_service.locators.frame_locator import ensure_frame_on_result, strip_frame
 from browser_service.locators.handlers import file_upload
 from browser_service.locators.hidden_value import HIDES_VALUE_JS
+from browser_service.locators.list_read import whole_read
 from browser_service.locators.pointed_identity import (
     empty_named_target,
     empty_point_address,
@@ -82,6 +83,8 @@ from browser_service.locators.step_target import (
     box_state,
     file_input_of,
     hidden_input_of,
+    names_a_box,
+    row_holds_box,
 )
 from browser_service.locators.validation import convert_to_playwright_locator
 
@@ -409,7 +412,7 @@ async def _refresh_read_address_info(result: Dict[str, Any], search_root) -> Non
     """#31: a read-address swap can return a different node than the locator it
     replaced (the text found one element, the agent pointed at another), so
     element_info must describe the node now returned. Unknown → keep the old."""
-    if not result.get("read_target_rewritten_from"):
+    if not result.get("read_address_source"):
         return
     resolved = await _read_resolved_element(
         search_root, strip_frame(result.get("best_locator") or "", result.get("iframe_context"))
@@ -821,12 +824,68 @@ def _through_frame_gate(action):
     return gated
 
 
+def _through_whole_read(action):
+    """A step that reads the text of ONE element may name a whole list: ``list_read.whole_read`` gets the
+    finder's answer, found or not. Collections, group-marked steps and locate-only steps (a wait, a count)
+    pass untouched, and so does everything when ENABLE_ACTION_FIT is off (no action). Stacked inside the
+    frame gate, so what it ships is framed and counted like any other answer."""
+    signature = inspect.signature(action)
+
+    @functools.wraps(action)
+    async def read(*args, **kwargs):
+        result = await action(*args, **kwargs)
+        bound = signature.bind(*args, **kwargs).arguments
+        page, frame = bound.get("page"), bound.get("iframe_context")
+        if (
+            page is None
+            or bound.get("action") != "get_text"
+            or bound.get("locate_only")
+            or bound.get("is_collection") is True  # NLRF's group mark on a read ends here too
+            or bound.get("step_description") == ""
+            or not isinstance(result, dict)
+            or result.get("error_type") not in (None, "NoElementEvidence")
+        ):
+            return result
+        from browser_service.config import config
+
+        try:
+            settled = await asyncio.wait_for(
+                whole_read(
+                    page,
+                    frame,
+                    result,
+                    words=bound.get("step_description") or bound["element_description"],
+                    text=(bound.get("expected_text") or "").strip(),
+                    element_data=bound.get("element_data"),
+                    by_index=bool(bound.get("pointed_by_index")),
+                    point=bound.get("agent_point") or (bound["x"], bound["y"]),
+                ),
+                timeout=config.locator.custom_action_timeout,
+            )
+        except Exception as e:
+            logger.info(
+                f"   The list around the point could not be read: {type(e).__name__} "
+                f"(signal: read-whole-list-unreadable)"
+            )
+            return result
+        if settled.get("best_locator") != result.get("best_locator"):
+            root = page.frame_locator(frame) if frame else page
+            await _refresh_read_address_info(settled, root)
+            await _stamp_resolved_tag(settled, root, bound.get("element_data"), frame)
+        return settled
+
+    return read
+
+
 # The point is on nothing the gate can judge: the reason, and the sentence the agent reads.
 _NO_TARGET = "no element at the point"
 _UNREADABLE = "unreadable"
 _NO_BOX = "it is no checkbox, radio button or switch, and no label of one"
+_ROW_BOX = f"{_NO_BOX}, and its row holds a real one"
 _NO_FILE_INPUT = "the element leads to no file field of the page, or to more than one"
 _REFUSAL_ERRORS = {
+    _ROW_BOX: f"This is not the box itself: {_NO_BOX}. But its row holds a real one: point at that "
+    "box, not at the words beside it.",
     _NO_TARGET: "Your point is on no element.",
     _UNREADABLE: "The element you pointed at could not be read; the page may have changed.",
     _NO_BOX: f"This element cannot be ticked: {_NO_BOX}.",
@@ -999,6 +1058,45 @@ async def _is_box(result: Dict[str, Any], page, iframe_context: Optional[str]) -
     return "" if state else _NO_BOX
 
 
+# ``b`` is the earlier pick ``a``, or inside or around it, and no other control: Delete in a row is not the row.
+_SAME_PICK_JS = """
+(a, b) => {
+    const control = b.closest('button, a[href], [role=button], [role=link]');
+    return (a.contains(b) || b.contains(a)) && (!control || control.contains(a));
+}
+"""
+
+
+async def _beside_its_box(result: Dict[str, Any], bound: Dict[str, Any]) -> bool:
+    """True when the row of the shipped element holds a real box (``row_holds_box``) and the agent was not
+    told so before about this element or one inside or around it: a row that ticks on a click anywhere looks
+    like a dead label from outside, so an agent that insists is believed. A page that cannot be read is False."""
+    page, frame = bound["page"], bound.get("iframe_context")
+    root = page.frame_locator(frame) if frame else page
+    best = result["best_locator"]
+    try:
+        pick = root.locator(convert_to_playwright_locator(strip_frame(best, frame))[0])
+        if not await row_holds_box(pick):
+            return False
+        target = await pick.element_handle(timeout=_RESOLVED_READ_TIMEOUT_MS)
+        for earlier in bound.get("row_box_picks") or ():
+            told = root.locator(convert_to_playwright_locator(strip_frame(earlier, frame))[0])
+            if await told.count() == 1 and await told.evaluate(
+                _SAME_PICK_JS,
+                target,
+                timeout=_RESOLVED_READ_TIMEOUT_MS,
+            ):
+                logger.info(
+                    f"   ↪ PICKED AGAIN: '{best}' ships, the agent was told about the box of its row "
+                    f"(signal: step-target-picked-again)"
+                )
+                return False
+        return True
+    except Exception as e:
+        logger.info(f"   The row of '{best}' could not be read: {type(e).__name__}")
+        return False
+
+
 async def _find_file_input(bound: Dict[str, Any]) -> Dict[str, Any]:
     """The answer of an upload step: the address of the file input the pointed element leads to
     (``file_input_of``), else a refusal. The search by words is not run: it ends on the button in front
@@ -1043,7 +1141,8 @@ def _through_step_target(action):
     The identity gate proves that the pick is the element the agent pointed at; the agent may point at a
     <label> that belongs to nothing (d19), and a click on it ticks nothing. Refused like a pick that
     missed the pointed element: one retry, then NOT FOUND. Stacked outside the identity gate, so its
-    second search passes here too. Every other step passes untouched."""
+    second search passes here too. A click step that names the box in its words is refused only when the
+    pick's own row holds a real box (``_beside_its_box``). Every other step passes untouched."""
     signature = inspect.signature(action)
 
     @functools.wraps(action)
@@ -1053,7 +1152,10 @@ def _through_step_target(action):
         if bound.get("action") == "upload" and page is not None:
             return await _find_file_input(bound)
         result = await action(*args, **kwargs)
-        if bound.get("action") not in BOX_ACTIONS or page is None:
+        click = bound.get("action") == "click" and names_a_box(
+            bound.get("step_description") or bound["element_description"]
+        )
+        if not (click or bound.get("action") in BOX_ACTIONS) or page is None:
             return result
         if not (isinstance(result, dict) and result.get("found") and result.get("best_locator")):
             return result
@@ -1062,6 +1164,14 @@ def _through_step_target(action):
         why = await _is_box(result, page, bound.get("iframe_context"))
         if not why:
             return result
+        if click:
+            if why != _NO_BOX or not await _beside_its_box(result, bound):
+                return result
+            logger.warning(
+                f"   ⛔ BESIDE THE BOX: '{result['best_locator']}' — {_ROW_BOX} "
+                f"(signal: step-target-beside-box)"
+            )
+            return {**_refused_pick(result, _ROW_BOX), "row_box_pick": result["best_locator"]}
         logger.warning(
             f"   ⛔ NO BOX: '{result['best_locator']}' — {why} (signal: step-target-no-box)"
         )
@@ -1288,6 +1398,7 @@ def _through_inner_control(action):
 @_through_step_target
 @_through_identity_gate
 @_through_frame_gate
+@_through_whole_read
 async def find_unique_locator_action(
     x: float,
     y: float,
@@ -1317,6 +1428,9 @@ async def find_unique_locator_action(
     group_mark: Optional[bool] = None,  # NLRF's ``group`` for the step; None = an older NLRF
     sent_flag: Optional[bool] = None,  # is_collection as the agent sent it; None = empty
     agent_point: Optional[Tuple[float, float]] = None,  # the agent's own point; the identity gate's
+    step_description: Optional[str] = None,  # the plan's own words; None = element_description,
+    # "" = they name a group and this is the search for one of it
+    row_box_picks: Tuple[str, ...] = (),  # refused before, see _beside_its_box
 ) -> Dict[str, Any]:
     """
     Custom action that agent can call to find and validate unique locator.

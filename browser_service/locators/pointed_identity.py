@@ -27,7 +27,7 @@ tells a single control from a container of controls for the element verifier's s
 candidate names exactly one EMPTY display element that is visibly rendered; ``empty_point_address``
 takes the empty display under the agent's point when it named nothing.
 
-Referenced by: agent/registration.py, agent/actions.py
+Referenced by: agent/registration.py, agent/actions.py, locators/list_read.py
 Depends on: locators/smart_locator.py (the open-shadow-aware hit-test helper),
     locators/frame_locator.py, locators/validation.py, locators/action_fit.py,
     locators/css_tokens.py, locators/hidden_value.py, locators/read_target.py

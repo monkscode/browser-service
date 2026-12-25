@@ -37,6 +37,7 @@ ASKED = {
     "pixel_point": None,
     "pointed_by_index": True,
     "row_anchor_text": None,
+    "row_box_picks": (),
     "sent_flag": None,
     "vision_framework_hint": None,
     "vision_type_hint": None,
@@ -104,6 +105,7 @@ async def test_what_is_asked_shipped_and_answered(empty):
                     "agent_point": centre,
                     "element_id": spec["id"],
                     "element_description": spec["description"],
+                    "step_description": spec["description"],
                     "expected_text": sent[1],
                     "action": spec["action"],
                 }

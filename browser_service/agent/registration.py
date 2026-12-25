@@ -2058,6 +2058,9 @@ def register_custom_actions(
         # Point-then-prove D3: element_id → refusals of a locator that missed the pointed
         # element; the first gets one retry with a screenshot, the second is NOT FOUND.
         _identity_attempts: dict = {}
+        # element_id → the picks refused because their row holds the box the step means; the first gets
+        # its own retry, and the same pick again ships.
+        _row_box_picks: dict = {}
         # bs #72: element_id → refusals for naming no element; the second is NOT FOUND.
         _no_evidence_attempts: dict = {}
         # element_id → [the agent's calls that shipped nothing since it was last found, refusals
@@ -2085,7 +2088,11 @@ def register_custom_actions(
                 _no_evidence_attempts,
                 _verifier_rejections,
             )
-            told = {e: any(rule.get(e, 0) > 1 for rule in rules_of_two) for e in left}
+            told = {
+                e: any(rule.get(e, 0) > 1 for rule in rules_of_two)
+                or len(_row_box_picks.get(e, ())) > 1
+                for e in left
+            }
             first = min(left, key=lambda e: told[e])
             return f"{first}, one last try" if told[first] else first
 
@@ -3022,6 +3029,8 @@ def register_custom_actions(
                     locate_only=_locate_only,
                     pointed_by_index=index_found and not frame_box_swapped,
                     agent_point=_agent_point,  # as sent, also beside an index
+                    step_description=(_step or {}).get("description") or None,
+                    row_box_picks=tuple(_row_box_picks.get(params.element_id, ())),
                 )
                 result: Any = _equal_text or await _search(
                     is_collection=_is_collection,  # many matches for a group only
@@ -3030,7 +3039,8 @@ def register_custom_actions(
                 )
                 if result.pop("one_of_group", False):
                     # The group search leaves a poor address for one element: a position, or its own text.
-                    one = await _search(is_collection=False)
+                    # The plan's words name the group, not this one: no words for it.
+                    one = await _search(is_collection=False, step_description="")
                     result = one if one.get("found") else result
 
                 # Convert result to ActionResult format
@@ -3906,8 +3916,13 @@ def register_custom_actions(
                     elif result.get("identity_unproven"):
                         # Point-then-prove D3: the locator missed the pointed element.
                         _why = result["identity_unproven"]
-                        _n = _identity_attempts.get(params.element_id, 0) + 1
-                        _identity_attempts[params.element_id] = _n
+                        if result.get("row_box_pick"):  # counted apart: each kind has its one retry
+                            _told = _row_box_picks.setdefault(params.element_id, [])
+                            _told.append(result["row_box_pick"])
+                            _n = len(_told)
+                        else:
+                            _n = _identity_attempts.get(params.element_id, 0) + 1
+                            _identity_attempts[params.element_id] = _n
                         if _n == 1:
                             retry_msg = (
                                 f"{fallback_error} Point at the element itself and call "

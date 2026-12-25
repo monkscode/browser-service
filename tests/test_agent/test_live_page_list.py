@@ -137,7 +137,8 @@ async def test_one_character_is_shown_and_hidden_like_two():
             for sign in ("\u00a7", "\u00a7\u00a7"):
                 text = shown(await state(html.format(t=sign) + "<p>The end</p>"))
                 lists.append(re.sub(r"\[\d+\]", "[n]", text))
-            assert lists[0].replace("\u00a7", "\u00a7\u00a7") == lists[1], name
+            one, two = lists
+            assert one.replace("\u00a7", "\u00a7\u00a7") == two, name
 
 
 async def test_a_new_button_of_one_character_gets_its_mark():

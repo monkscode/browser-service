@@ -17,6 +17,7 @@ from unittest.mock import patch
 import pytest
 from playwright.async_api import Error, Frame
 
+from browser_service.agent import actions
 from browser_service.agent.registration import _do_interaction
 from browser_service.config import config
 from tests.test_agent.page_service import Service, found, open_page, shipped
@@ -97,6 +98,18 @@ SHAPES = {
         True,
         "id=f",
     ),
+    "a-name-with-an-outer-space": (
+        '<div><input type="file" name="f " class="b"></div><div><input type="file" name="f"></div>',
+        ".b",
+        True,
+        'input[type="file"][name="f "]',
+    ),
+    "an-id-with-an-outer-space": (
+        '<div><input type="file" id="f " class="b" name="doc"></div><div><input type="file" id="f"></div>',
+        ".b",
+        True,
+        'input[type="file"][name="doc"]',
+    ),
     "several-allowed": ('<input type="file" id="f" multiple>', "#f", True, "id=f"),
     "other-kinds-wanted": ('<input type="file" id="f" accept=".png,image/*">', "#f", True, "id=f"),
 }
@@ -145,10 +158,6 @@ REFUSED = {
         ".b",
     ),
     "bare-page": ('<input type="file" id="f">', (1500, 900)),
-    "its-address-names-the-field-beside-it": (
-        '<div><input type="file" name="proof " class="b"></div><div><input type="file" name="proof"></div>',
-        ".b",
-    ),
 }
 
 
@@ -166,6 +175,16 @@ async def test_what_leads_to_no_single_file_input_is_refused(shape, caplog):
         assert "recorded as NOT FOUND" in second.extracted_content and second.error is None
         assert await _got(page) == [] and await page.evaluate("clicks") == 0
         assert "(signal: step-target-no-file-input)" in caplog.text
+
+
+async def test_an_address_that_lands_on_another_field_is_refused(monkeypatch):
+    async def beside(**_):
+        return {"found": True, "best_locator": "id=b"}
+
+    monkeypatch.setattr(actions.file_upload, "find_locator", beside)
+    async with open_page(WATCH + '<input type="file" id="a"><input type="file" id="b">') as page:
+        result = await Service(page, _steps(), index={5: "#a"}).call("#a", element_index=5)
+        assert not found(result) and await _got(page, 0) == []
 
 
 # A field far from what the agent pointed at, hidden and tied to nothing: a drop zone's, or somebody else's.

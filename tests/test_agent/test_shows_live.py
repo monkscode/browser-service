@@ -49,7 +49,8 @@ async def test_an_element_that_only_its_value_names_is_still_refused():
             )
             assert "apache" not in (shipped(result) or "").lower()
             answers.append((found(result), shipped(result), result.extracted_content))
-        assert answers[0] == answers[1]
+        without_the_text, with_it = answers
+        assert without_the_text == with_it
 
 
 async def test_two_checks_of_one_description_ship_two_elements():

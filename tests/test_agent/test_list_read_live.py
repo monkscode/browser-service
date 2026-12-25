@@ -202,7 +202,8 @@ async def test_a_step_that_names_no_list_never_gets_a_row_or_a_list(words, text,
         async with open_page(_list(HOME, OFFICE)) as page:
             _, result = await _read(page, "li >> nth=1 >> .s", text, words)
             got.append((found(result), shipped(result) if found(result) else _said(result)))
-    assert got[0] == got[1]
+    with_rule, without = got
+    assert with_rule == without
 
 
 RESULTS = (

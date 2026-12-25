@@ -108,7 +108,8 @@ def test_what_browser_use_leaves_out_stays_out(flag):
             marked = state._root if holder else state._root.children[0]
             setattr(marked, flag, flag != "should_display")
             shown.append(state.llm_representation())
-        assert shown[0].replace("7", "77") == shown[1]
+        one, two = shown
+        assert one.replace("7", "77") == two
 
 
 def test_a_key_of_a_calculator_has_its_text():

@@ -128,7 +128,8 @@ async def test_a_plan_without_a_number_is_as_before():
                 k: v for k, v in result.metadata.items() if "metrics" not in k
             }  # they hold times
             seen.append(({**result.model_dump(), "metadata": answer}, service.asked))
-    assert all(one == seen[0] for one in seen) and found(result) and service.asked == []
+    first, *others = seen
+    assert all(one == first for one in others) and found(result) and service.asked == []
     prompts = {
         build_workflow_prompt("Count them", "https://example.test", [counted(expects)])
         for expects in (*unusable, 20)

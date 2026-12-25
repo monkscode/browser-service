@@ -126,13 +126,12 @@ class _Tracker:
         self.registered.append(llm)
 
 
-def _run(harness, flag, llm=None, tracker=True, custom_actions=True):
+def _run(harness, flag, llm=None, tracker=True):
     from unittest.mock import patch
 
     from browser_service.tasks import workflow as wf
 
     harness.config.locator.enable_element_verifier = flag
-    harness.config.enable_custom_actions = custom_actions
     arm(harness, [])
     if llm is not None:
         harness.chat_google.return_value = llm
@@ -187,17 +186,16 @@ def _verifier_log(caplog):
 
 
 @pytest.mark.parametrize(
-    "flag, custom, llm, expected",
+    "flag, llm, expected",
     [
-        (True, True, _DataclassLlm(), "Element verifier: on"),
-        (False, True, _DataclassLlm(), "Element verifier: off (flag)"),
-        (True, False, _DataclassLlm(), "Element verifier: off (custom actions off)"),
-        (True, True, None, "Element verifier: off (client clone failed)"),
+        (True, _DataclassLlm(), "Element verifier: on"),
+        (False, _DataclassLlm(), "Element verifier: off (flag)"),
+        (True, None, "Element verifier: off (client clone failed)"),
     ],
 )
-def test_one_log_line_with_the_final_state(workflow_harness, caplog, flag, custom, llm, expected):
+def test_one_log_line_with_the_final_state(workflow_harness, caplog, flag, llm, expected):
     with caplog.at_level(logging.INFO):
-        _run(workflow_harness, flag, llm=llm, custom_actions=custom)
+        _run(workflow_harness, flag, llm=llm)
     assert _verifier_log(caplog) == [expected]
 
 
@@ -205,11 +203,3 @@ def test_a_failed_token_registration_logs_the_final_state_off(workflow_harness, 
     with caplog.at_level(logging.INFO):
         _run(workflow_harness, True, llm=_DataclassLlm(), tracker=False)
     assert _verifier_log(caplog) == ["Element verifier: off (token tracking failed)"]
-
-
-def test_custom_actions_off_takes_no_clone(workflow_harness):
-    from unittest.mock import patch
-
-    with patch("dataclasses.replace") as replace:
-        _run(workflow_harness, True, llm=_DataclassLlm(), custom_actions=False)
-    replace.assert_not_called()

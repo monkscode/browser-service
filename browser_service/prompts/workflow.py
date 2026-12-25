@@ -8,15 +8,11 @@ The prompts guide the agent through the process of:
 3. Extracting and validating locators
 4. Returning structured results
 
-The module supports two workflow modes:
-- Custom Action Mode: Uses find_unique_locator action with Playwright validation
-- Legacy Mode: Uses JavaScript-based validation (backward compatibility)
-
 Prompt Structure:
 - User goal and context
 - Step-by-step workflow instructions
 - Element list with descriptions
-- Custom action documentation (if enabled)
+- Custom action documentation
 - Example workflows
 - Critical rules and completion criteria
 """
@@ -28,7 +24,6 @@ from typing import Any, Dict, List, Optional
 # Import reusable prompt templates
 from browser_service.prompts.templates import (
     COMPLETION_CRITERIA_EXTENDED,
-    COMPLETION_CRITERIA_LEGACY,
     CUSTOM_ACTION_PARAMETERS_EXTENDED,
     EDGE_CASE_HANDLING,
     EXAMPLE_WORKFLOW_TEMPLATE,
@@ -38,11 +33,9 @@ from browser_service.prompts.templates import (
     SHOWS_NOTE,
     STRICT_SCOPE_RULES,
     THEN_STEPS_NOTE,
-    UNIQUENESS_REQUIREMENT,
     UNTIL_CLICKS,
     UNTIL_NOTE,
     UPLOAD_NOTE,
-    WORKFLOW_STEPS_LEGACY,
 )
 
 logger = logging.getLogger(__name__)
@@ -251,7 +244,6 @@ def build_workflow_prompt(
     user_query: str,
     url: str,
     elements: List[Dict[str, Any]],
-    include_custom_action: bool = True,
     client_hints: Optional[List[str]] = None,
 ) -> str:
     """
@@ -261,14 +253,12 @@ def build_workflow_prompt(
     1. Navigate to the URL
     2. Find each element using vision
     3. Get element coordinates
-    4. Call find_unique_locator custom action (if enabled) OR use JavaScript validation (legacy)
+    4. Call find_unique_locator custom action
 
     Args:
         user_query: User's goal for the workflow
         url: Target URL to navigate to
         elements: List of elements to find, each with 'id', 'description', and optional 'action'
-        include_custom_action: If True, include custom action instructions;
-                              if False, use legacy JavaScript validation
         client_hints: Optional list of application-specific hints/context to include
                      in the prompt. These help the LLM understand application-specific
                      behavior (e.g., slow loading times, sidebar behavior).
@@ -288,7 +278,6 @@ def build_workflow_prompt(
         ...     user_query="Find search elements",
         ...     url="https://example.com",
         ...     elements=elements,
-        ...     include_custom_action=True
         ... )
     """
 
@@ -343,8 +332,7 @@ APPLICATION-SPECIFIC HINTS:
 {hints_text}
 """
 
-    if include_custom_action:
-        prompt = f"""You are completing a web automation workflow.
+    prompt = f"""You are completing a web automation workflow.
 {client_hints_section}
 USER'S GOAL: {user_query}
 
@@ -360,14 +348,4 @@ ELEMENTS TO FIND:
 {SEQUENTIAL_PROCESSING_RULES}
 {EDGE_CASE_HANDLING}
 {COMPLETION_CRITERIA_EXTENDED}"""
-    else:
-        prompt = f"""You are completing a web automation workflow.
-{client_hints_section}
-USER'S GOAL: {user_query}
-{WORKFLOW_STEPS_LEGACY.format(url=url)}
-ELEMENTS TO FIND:
-{elements_str}
-{UNIQUENESS_REQUIREMENT}
-{COMPLETION_CRITERIA_LEGACY}
-"""
     return prompt.strip()

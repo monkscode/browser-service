@@ -79,7 +79,6 @@ config.headless                # bool
 config.batch                   # BatchConfig
 config.locator                 # LocatorConfig
 config.agent_vision_mode
-config.enable_custom_actions
 config.max_concurrent_tasks
 config.robot_library
 ```
@@ -113,7 +112,7 @@ They never consult NLRF:
 | `ROBOT_LIBRARY` | `browser` | any other value raises at construction |
 | `BROWSER_HEADLESS` | `true` | run without a visible browser |
 | `AGENT_VISION_MODE` | `auto` | `auto` or `on`; any other value raises at construction |
-| `ENABLE_CUSTOM_ACTIONS` | `true` | enable the custom action set |
+| `ENABLE_CUSTOM_ACTIONS` | `true` | ignored: the custom action set is always on; `false` logs a warning |
 | `ENABLE_ACTION_FIT` | `true` | E2 action-fit, read-target and extended stability rules |
 | `ENABLE_ELEMENT_VERIFIER` | `true` | #62: a model checks each picked element against the step before bs acts (one re-ask, then not found) |
 | `MAX_CONCURRENT_TASKS` | `10` | each task spawns a headless Chrome (~250MB) |
@@ -187,8 +186,8 @@ curl -X POST http://localhost:4999/workflow   -H 'Content-Type: application/json
 curl http://localhost:4999/query/<task_id>
 ```
 
-`elements` is required and must be a non-empty list; `url`, `user_query`,
-`session_config` and `enable_custom_actions` are optional. Submission returns
+`elements` is required and must be a non-empty list; `url`, `user_query` and
+`session_config` are optional, `enable_custom_actions` is ignored. Submission returns
 `429` when `MAX_CONCURRENT_TASKS` tasks are already active.
 
 An element may carry `then`, a list of what the test does right after the

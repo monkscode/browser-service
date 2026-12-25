@@ -304,7 +304,7 @@ class BrowserServiceConfig:
                 f"AGENT_VISION_MODE must be 'auto' or 'on', got '{self.agent_vision_mode}'"
             )
 
-        # Feature flags
+        # Accepted and ignored: the custom actions are always on, false only logs a warning
         self.enable_custom_actions = os.getenv("ENABLE_CUSTOM_ACTIONS", "true").lower() == "true"
 
         # Concurrency configuration

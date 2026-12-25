@@ -9,7 +9,6 @@ Purpose: Prompts define the agent's behaviour.  build_system_prompt controls the
 Tests cover:
   System prompt:
   - Custom action mode includes find_unique_locator instructions
-  - Legacy mode includes legacy locator instructions
   - Prompt is never empty
 
   Workflow prompt:
@@ -19,7 +18,6 @@ Tests cover:
   - Empty elements raises ValueError
   - Missing URL raises ValueError
   - Element count capped at limit
-  - Custom vs legacy mode content differences
   - Client hints included when provided
   - Value field forwarded for input actions
   - loop_type forwarded for loop steps
@@ -48,20 +46,12 @@ class TestBuildSystemPrompt:
 
     def test_custom_action_mode_content(self):
         """Custom action mode includes find_unique_locator instructions."""
-        prompt = build_system_prompt(include_custom_action=True)
+        prompt = build_system_prompt()
         assert "find_unique_locator" in prompt.lower() or "custom" in prompt.lower()
 
-    def test_legacy_mode_content(self):
-        """Legacy mode includes legacy-specific instructions."""
-        prompt = build_system_prompt(include_custom_action=False)
-        assert len(prompt) > 0
-        # Legacy mode should NOT mention custom actions
-        assert "find_unique_locator" not in prompt.lower()
-
     def test_prompt_not_empty(self):
-        """System prompt is never empty regardless of mode."""
-        assert len(build_system_prompt(include_custom_action=True)) > 100
-        assert len(build_system_prompt(include_custom_action=False)) > 100
+        """System prompt is never empty."""
+        assert len(build_system_prompt()) > 100
 
 
 class TestBuildWorkflowPrompt:
@@ -161,17 +151,6 @@ class TestBuildWorkflowPrompt:
             url="https://example.com",
             user_query="click",
             elements=self._make_elements(),
-            include_custom_action=True,
-        )
-        assert len(prompt) > 100
-
-    def test_legacy_mode(self):
-        """Legacy mode prompt differs from custom action mode."""
-        prompt = build_workflow_prompt(
-            url="https://example.com",
-            user_query="click",
-            elements=self._make_elements(),
-            include_custom_action=False,
         )
         assert len(prompt) > 100
 
@@ -252,7 +231,6 @@ class TestVisionOffContract:
             url="https://example.com",
             user_query="click submit",
             elements=[{"id": "elem_1", "description": "submit button", "action": "click"}],
-            include_custom_action=True,
         )
 
     def test_element_index_is_the_elements_own_number_or_left_out(self):
@@ -568,11 +546,6 @@ class TestNavigateBefore:
         )
         assert NAV_LINE_PREFIX not in prompt
 
-    def test_legacy_mode_also_renders_the_line(self):
-        """Both prompt modes build the element list from the same loop; the
-        legacy branch must not silently drop the instruction."""
-        assert self.NAV_URL in self._prompt(with_nav=True, include_custom_action=False)
-
 
 def _step_lines(*elements, **kwargs):
     """The prompt, and its element lines."""
@@ -726,13 +699,6 @@ class TestThenSteps:
         located = _step_lines({**step, "action": "get_text"})[0]
         assert _step_lines({**step, "action": "upload"})[0] == located
         assert "- elem_1: the field (action: get_text)" in located
-
-    def test_the_legacy_prompt_names_the_step_without_our_tool(self):
-        prompt, (line,) = _step_lines(
-            {**SEARCH_BOX, "then": ["press Enter"]}, include_custom_action=False
-        )
-        assert line.endswith("→ then YOU: press Enter")
-        assert "find_unique_locator" not in prompt
 
     def test_the_note_names_only_registered_tools(self):
         from browser_use.tools.service import Tools

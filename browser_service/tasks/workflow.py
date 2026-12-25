@@ -196,6 +196,7 @@ def _prune_unused_actions(agent) -> None:
 from browser_use import Agent
 
 from browser_service.agent import register_custom_actions
+from browser_service.agent.page_list import MAX_LIST_CHARS, show_the_whole_page
 from browser_service.browser import capture_session_pid, cleanup_browser_resources
 
 # Import local modules
@@ -898,6 +899,7 @@ def process_workflow_task(
                     )
 
             use_vision = _resolve_use_vision(config.agent_vision_mode, enable_custom_actions_flag)
+            show_the_whole_page()
             agent = Agent(
                 task=unified_objective,
                 browser_session=session,
@@ -911,6 +913,7 @@ def process_workflow_task(
                 use_judge=False,
                 # The agent opens the page as its first step, whatever addresses the prompt holds.
                 directly_open_url=False,
+                max_clickable_elements_length=MAX_LIST_CHARS,
             )
             if config.llm.model_provider == "openrouter":
                 # browser-use turns vision off for any model name holding "deepseek"

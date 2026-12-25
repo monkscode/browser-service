@@ -1316,6 +1316,21 @@ class TestCustomActionRegistrationFallback:
         run_workflow(workflow_harness)
         assert workflow_harness.agent.init_kwargs["directly_open_url"] is False
 
+    def test_the_agent_reads_the_whole_page_list(self, workflow_harness):
+        """The list is changed before the agent is made; its length goes to the agent."""
+        from browser_service.agent import page_list
+        from browser_service.tasks import workflow as wf
+
+        arm(workflow_harness, [])
+        agents_then = []
+        with patch.object(wf, "show_the_whole_page") as show:
+            show.side_effect = lambda: agents_then.append(len(workflow_harness.agents))
+            run_workflow(workflow_harness)
+        assert agents_then == [0]
+        given = workflow_harness.agent.init_kwargs
+        assert "include_attributes" not in given  # test ids on every cell would double the list
+        assert given["max_clickable_elements_length"] == page_list.MAX_LIST_CHARS == 50_000
+
     def test_agent_never_gets_the_secrets_map(self, workflow_harness):
         """browser-use's Agent gets no sensitive_data / allowed_domains and never the value."""
         from browser_service.tasks import workflow as wf

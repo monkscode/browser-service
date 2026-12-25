@@ -52,6 +52,7 @@ from browser_service.agent.record_tier import (
     select_text,
     shows,
 )
+from browser_service.agent.step_effect import EFFECT_ACTIONS, look_before, seen_after
 from browser_service.locators.action_fit import IDENTITY_ACTIONS, PERFORMED_ACTIONS, READ_ACTIONS
 from browser_service.locators.css_tokens import css_attr
 from browser_service.locators.frame_locator import add_frame, strip_frame
@@ -3616,6 +3617,14 @@ def register_custom_actions(
                             )
                         )
                     }
+                    _watched = _f1_spec_action in EFFECT_ACTIONS
+                    if _watched:
+                        _before = await look_before(
+                            active_page,
+                            lambda s: _step_locator(active_page, s, iframe_context)[1],
+                            best_locator,
+                            hidden_input_of(result),
+                        )
                     interaction_note, interaction_status, _action, _value = await _do_interaction(
                         browser_session,
                         active_page,
@@ -3634,6 +3643,15 @@ def register_custom_actions(
                         hidden_input=hidden_input_of(result),
                     )
                     result["interaction_status"] = interaction_status
+                    _effect = ""  # for the model: a change that was seen, never "nothing changed"
+                    if _watched and interaction_status in ("auto_ok", "auto_partial"):
+                        _effect, _effect_log = await seen_after(
+                            active_page, _before, lambda text: _without_secret(text, _secrets)
+                        )
+                        logger.info(
+                            f"   👣 {params.element_id}: {_action} performed: {_effect_log} "
+                            f"(signal: step-effect)"
+                        )
                     if _record_out.get("outcome"):
                         _rt_root, _rt_loc = _step_locator(active_page, best_locator, iframe_context)
                         await apply_record_result(
@@ -3798,7 +3816,8 @@ def register_custom_actions(
                         _action,
                         params.element_id in _performed_actions,
                         interaction_note.partition(" NOT performed")[2],  # _not_performed's reason
-                    ) + _progress(
+                    )
+                    long_term += _effect + _progress(
                         params.element_id, again=_prev_locator is not None and not _f1_acts
                     )
 
@@ -4071,8 +4090,7 @@ def register_custom_actions(
         return True
 
     except Exception as e:
-        # Log error but don't crash - allow fallback to legacy workflow
+        # The caller ends the run: without this action no element can be looked up
         logger.error(f"❌ Failed to register custom actions: {str(e)}")
         logger.error("   Stack trace:", exc_info=True)
-        logger.warning("⚠️ Continuing with legacy workflow (custom actions disabled)")
         return False

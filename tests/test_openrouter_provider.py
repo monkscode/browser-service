@@ -574,6 +574,20 @@ class TestAnAnswerWrappedWrong:
         assert reply.completion == Verdict(verdict="match", reason="[1]")
         assert _repairs(caplog) == [CUT]
 
+    @pytest.mark.parametrize("arm", ["M", "H"])
+    @pytest.mark.parametrize("content", [{"action": {"code": "x"}}, {"done": {"code": "x"}}])
+    def test_another_schema_keeps_its_own_action_and_done(self, workflow_harness, arm, content):
+        """browser-use's extract action asks with the caller's own schema, through the same client."""
+
+        class Extracted(BaseModel):
+            action: dict | None = None
+            done: dict | None = None
+
+        llm = _clients(workflow_harness, arm)[0]
+        _Wire(json.dumps(content), as_text=True).attach(llm)
+        reply = asyncio.run(llm.ainvoke([UserMessage(content="u")], Extracted))
+        assert reply.completion == Extracted(**content)
+
     @pytest.mark.parametrize(
         "content",
         [

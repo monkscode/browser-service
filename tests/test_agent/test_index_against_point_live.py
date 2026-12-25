@@ -26,7 +26,7 @@ from browser_service.config import config
 from browser_service.locators.pointed_identity import index_or_point
 from tests.test_agent.page_service import Service, found, open_page, shipped
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.fixture]
 
 STYLE = "<style>*{box-sizing:border-box} .b{display:inline-block;width:160px;height:40px}</style>"
 CALENDAR = "<table><tr>%s</tr></table>" % "".join(

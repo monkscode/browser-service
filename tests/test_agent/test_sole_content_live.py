@@ -15,7 +15,7 @@ import pytest
 from browser_service.locators.pointed_identity import pointed_target, sole_content
 from tests.test_agent.page_service import Service, found, open_page, shipped
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.fixture]
 
 STYLE = """<style>
  li,.tile,td{width:220px;height:40px;padding:8px;position:relative;list-style:none}

@@ -145,6 +145,10 @@ REFUSED = {
         ".b",
     ),
     "bare-page": ('<input type="file" id="f">', (1500, 900)),
+    "its-address-names-the-field-beside-it": (
+        '<div><input type="file" name="proof " class="b"></div><div><input type="file" name="proof"></div>',
+        ".b",
+    ),
 }
 
 

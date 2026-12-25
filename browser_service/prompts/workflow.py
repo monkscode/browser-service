@@ -126,12 +126,11 @@ def then_steps(elem: Dict[str, Any], elements: List[Dict[str, Any]]) -> List[str
 
 def until_steps(elements: List[Dict[str, Any]]) -> int:
     """The agent steps the plan's loops of clicks may take, beside the steps every element has."""
-    loops = [
-        elem
+    return UNTIL_CLICKS * sum(
+        step.startswith("click it again until ")
         for elem in elements
-        if any(step.startswith("click it again until ") for step in then_steps(elem, elements))
-    ]
-    return UNTIL_CLICKS * len(loops)
+        for step in then_steps(elem, elements)
+    )
 
 
 def _render_element_lines(idx: int, elem: Dict[str, Any], then: List[str]) -> List[str]:

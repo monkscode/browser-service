@@ -905,8 +905,8 @@ async def _count_shown(
         if seen == expected:
             return seen, False
         await asyncio.sleep(2)
-        again = await loc.count()
-        whole = await loc.evaluate_all(_WHOLE_GROUP_JS)
+        # one read: a row may arrive between two
+        again, whole = await loc.evaluate_all(f"(els) => [els.length, ({_WHOLE_GROUP_JS})(els)]")
         at_top = await active_page.evaluate("scrollY === 0")  # the page around a frame too
         return again or None, again == seen and whole and at_top
     except Exception as e:  # noqa: BLE001 — a number that was not read is no difference

@@ -21,10 +21,11 @@ from openai import AsyncOpenAI
 logger = logging.getLogger(__name__)
 
 
-def repair_answer(content: str, fields: dict[str, Any]) -> str:
+def repair_answer(content: str, fields: dict[str, Any], acts: bool = True) -> str:
     """``content`` with its wrapping repaired, or unchanged.
 
     ``fields``: the schema of each top-level field that may come encoded twice, as JSON inside a string.
+    ``acts``: the schema asks for a list of actions; another one may have an "action" or "done" of its own.
     """
     try:
         answer = json.loads(content)
@@ -53,10 +54,10 @@ def repair_answer(content: str, fields: dict[str, Any]) -> str:
         if isinstance(value, (list, dict)):
             answer[name], repaired = value, True
             logger.info("answer-repaired: %s was JSON inside a string", name)
-    if "action" not in answer and isinstance(answer.get("done"), dict):
+    if acts and "action" not in answer and isinstance(answer.get("done"), dict):
         answer["action"], repaired = [{"done": answer.pop("done")}], True
         logger.info("answer-repaired: done put into the action list")
-    if isinstance(answer.get("action"), dict):
+    if acts and isinstance(answer.get("action"), dict):
         answer["action"], repaired = [answer["action"]], True
         logger.info("answer-repaired: the action object made a list of one")
     return json.dumps(answer) if repaired else content
@@ -92,7 +93,10 @@ class RepairingChatOpenRouter(ChatOpenRouter):
                     # not strict: nothing kept a list from coming as text
                     fields = answer_format["schema"]["properties"]
                 if message.content:
-                    message.content = repair_answer(message.content, fields)
+                    actions = answer_format["schema"].get("properties", {}).get("action", {})
+                    message.content = repair_answer(
+                        message.content, fields, acts=actions.get("type") == "array"
+                    )
                 return response
 
             setattr(completions, "create", create_and_repair)

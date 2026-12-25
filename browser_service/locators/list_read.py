@@ -65,9 +65,7 @@ def names_a_list(description: str | None) -> bool:
     """True when the words name a whole list, table or grid, not one item of it or something about it."""
     words = re.sub(r"(?<!\w)(['\"]).*?\1(?!\w)", " ", (description or "").lower())
     head = re.findall(r"[^\W_]+", _HEAD_END_RE.split(words, maxsplit=1)[0])
-    while head and head[-1] in _BOXES:
-        head.pop()
-    return bool(head) and head[-1] in _LISTS
+    return next((word for word in reversed(head) if word not in _BOXES), None) in _LISTS
 
 
 # The nearest list, table or grid at or above ``el``. ``same``: that one, or the body of a table, when it is

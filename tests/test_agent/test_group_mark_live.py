@@ -16,7 +16,7 @@ import pytest
 
 from tests.test_agent.page_service import Service, found, open_page, shipped
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.fixture]
 
 TEAMS = ["Boston Bruins", "Buffalo Sabres", "Calgary Flames", "Chicago Blackhawks"]
 

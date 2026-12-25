@@ -16,7 +16,7 @@ import pytest
 from browser_service.locators.pointed_identity import empty_point_address
 from tests.test_agent.page_service import Service, found, open_page, shipped
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.fixture]
 
 HTML = (
     Path(__file__).resolve().parents[1]

@@ -1123,6 +1123,11 @@ async def _find_file_input(bound: Dict[str, Any]) -> Dict[str, Any]:
                     confirmed_coords=None,
                     probe_result={"anchor_xpath": f"/{data['xpath']}"},
                 )
+                # a name is read without its outer spaces: the address may be a field beside this one
+                if result is not None and await proven(
+                    page, frame, result["best_locator"], found, False
+                ) != (True, "same"):
+                    result, why = None, _UNREADABLE
         except Exception as e:
             logger.warning(f"   ⚠️ The file input could not be read: {type(e).__name__}")
             why = _UNREADABLE

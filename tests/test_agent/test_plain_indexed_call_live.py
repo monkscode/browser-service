@@ -15,7 +15,7 @@ import pytest
 from browser_service.agent import actions
 from tests.test_agent.page_service import Service, open_page
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.fixture]
 
 PAGE = """<style>*{margin:0} body{padding:20px} button,input,p{display:block;margin:10px;height:40px;
 width:200px}</style>

@@ -1011,9 +1011,9 @@ def _next_step_types(element_specs: dict, element_id: str) -> bool:
     left to do on this one: a key that follows needs its focus."""
     if element_specs.get(element_id, {}).get("then"):
         return False
-    ids = list(element_specs)
-    after = ids[ids.index(element_id) + 1 :] if element_id in element_specs else []
-    return bool(after) and element_specs[after[0]].get("action") in ("input", "type", "select")
+    ids = iter(element_specs)
+    after = next(ids, None) if element_id in ids else None  # `in` stops right behind element_id
+    return element_specs.get(after, {}).get("action") in ("input", "type", "select")
 
 
 async def _leave_field(active_page, locator_str: str, iframe_context: str | None) -> None:

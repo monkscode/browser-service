@@ -3,7 +3,7 @@ Workflow Prompt Builder
 
 This module builds workflow prompts for the browser automation agent.
 The prompts guide the agent through the process of:
-1. Navigating to target URLs
+1. Starting on the plan's page, which our code opens
 2. Finding elements using vision
 3. Extracting and validating locators
 4. Returning structured results
@@ -239,6 +239,19 @@ def _render_element_lines(idx: int, elem: Dict[str, Any], then: List[str]) -> Li
     return lines
 
 
+def page_address(url: str) -> str:
+    """The plan's address, as our code opens it and as the prompt names it: https:// when it has no
+    scheme, nothing else changed.
+
+    Raises:
+        ValueError: If it is empty
+    """
+    if not url or not url.strip():
+        raise ValueError("URL cannot be empty")
+    url = url.strip()
+    return url if url.lower().startswith(("http://", "https://")) else f"https://{url}"
+
+
 def build_workflow_prompt(
     user_query: str,
     url: str,
@@ -249,14 +262,14 @@ def build_workflow_prompt(
     Build workflow prompt for browser-use agent.
 
     The agent will:
-    1. Navigate to the URL
+    1. Start on the page of the URL, which is open already (tasks/workflow.py)
     2. Find each element using vision
     3. Get element coordinates
     4. Call find_unique_locator custom action
 
     Args:
         user_query: User's goal for the workflow
-        url: Target URL to navigate to
+        url: The plan's page
         elements: List of elements to find, each with 'id', 'description', and optional 'action'
         client_hints: Optional list of application-specific hints/context to include
                      in the prompt. These help the LLM understand application-specific
@@ -289,13 +302,7 @@ def build_workflow_prompt(
     if len(elements) > MAX_ELEMENTS:
         raise ValueError(f"Too many elements ({len(elements)}). Maximum allowed is {MAX_ELEMENTS}.")
 
-    if not url or not url.strip():
-        raise ValueError("URL cannot be empty")
-
-    # Ensure URL has protocol
-    url = url.strip()
-    if not url.startswith(("http://", "https://")):
-        url = f"https://{url}"
+    url = page_address(url)
 
     # Sanitize user_query to prevent prompt injection
     # Replace newlines with spaces, limit length
@@ -336,7 +343,8 @@ APPLICATION-SPECIFIC HINTS:
 USER'S GOAL: {user_query}
 
 WORKFLOW STEPS:
-1. Navigate to {url}
+1. This page is open: {url}
+   Only if it is blank or an error page, navigate to exactly that address once.
 2. Call find_unique_locator for EACH element listed below
 
 ELEMENTS TO FIND:

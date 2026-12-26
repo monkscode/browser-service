@@ -138,7 +138,7 @@ class FakeAgent:
         # when Agent got it, which is what nests token tracking outside our timer.
         self.llm_ainvoke_at_construction = getattr(kwargs.get("llm"), "ainvoke", None)
 
-    async def run(self, max_steps=None, on_step_end=None):
+    async def run(self, max_steps=None, on_step_start=None, on_step_end=None):
         self.run_calls.append(max_steps)
         if on_step_end is not None:
             for _ in range(self.steps_to_simulate):
@@ -1421,12 +1421,60 @@ class TestCustomActionRegistration:
 
         assert register.call_args.kwargs["secrets"] == {"PW": "x-made-up-1"}
 
-    def test_the_page_is_opened_by_the_agents_own_step(self, workflow_harness):
-        """browser-use opens a lone address of the task text by itself. Only "loc.check()" in the old
-        prompt, read as a second address, kept it from doing so: the wording must not decide that."""
+    @pytest.mark.parametrize("url", ["https://a.test/x?q=1", " a.test/x?q=1 "])
+    def test_the_plans_page_is_opened_by_our_code(self, workflow_harness, url):
+        """The plan's address as it is, before the model's first answer, and the prompt names the same.
+        browser-use's own guess at an address in the task text stays off: the wording must not decide."""
+        from browser_service.tasks import workflow as wf
+
         arm(workflow_harness, [])
-        run_workflow(workflow_harness)
-        assert workflow_harness.agent.init_kwargs["directly_open_url"] is False
+        run_workflow(workflow_harness, url=url)
+        kwargs = workflow_harness.agent.init_kwargs
+        assert kwargs["directly_open_url"] is False
+        same = "https://a.test/x?q=1"
+        assert kwargs["initial_actions"] == [{"navigate": {"url": same, "new_tab": False}}]
+        assert wf.build_workflow_prompt.call_args.kwargs["url"] == same
+
+    @pytest.mark.parametrize(
+        "url, others_too",
+        [
+            ("https://a.test/try?filename=part_of_a_long_name&b=%26", True),
+            ("https://a.test/#/a/route/of/an/app/that/is/long?q=1", True),
+            ("https://a.test/a/very/long/path/without/any/query/at/all", False),
+            ("https://a.test/x?q=1", False),
+        ],
+    )
+    def test_the_model_reads_the_plans_address_whole(self, workflow_harness, url, others_too):
+        """browser-use's own cut (25 characters after ? or #) stays for a plan it does not hurt."""
+        from browser_use import Agent
+
+        arm(workflow_harness, [])
+        run_workflow(workflow_harness, url=url)
+        limit = workflow_harness.agent.init_kwargs["_url_shortening_limit"]
+        given = types.SimpleNamespace(_url_shortening_limit=limit)
+        assert Agent._replace_urls_in_text(given, f"open: {url}\nnext") == (
+            f"open: {url}\nnext",
+            {},
+        )
+        assert (limit > 25) == others_too
+
+    def test_the_model_reads_a_later_address_whole(self, workflow_harness):
+        """An address the plan opens later is typed by the model, from the prompt's own line."""
+        from browser_use import Agent
+
+        from browser_service.prompts import build_workflow_prompt
+
+        later = "https://b.test/try?filename=part_of_a_very_long_name&b=%26"
+        elements = [
+            {"id": "elem_1", "description": "box", "navigate_before": None},
+            {"id": "elem_2", "description": "box", "navigate_before": later},
+        ]
+        arm(workflow_harness, [])
+        run_workflow(workflow_harness, elements=elements, url="https://a.test/")
+        limit = workflow_harness.agent.init_kwargs["_url_shortening_limit"]
+        given = types.SimpleNamespace(_url_shortening_limit=limit)
+        prompt = build_workflow_prompt("q", "https://a.test/", elements)
+        assert f"Then navigate to {later}\n" in Agent._replace_urls_in_text(given, prompt)[0]
 
     def test_the_agent_reads_the_whole_page_list(self, workflow_harness):
         """The list is changed before the agent is made; its length goes to the agent."""
@@ -1502,6 +1550,17 @@ class TestTokenAccounting:
         run_workflow(workflow_harness)
 
         assert workflow_harness.updates[-1][1]["results"]["summary"]["total_llm_calls"] == 3
+
+    def test_our_first_step_is_no_llm_call(self, workflow_harness):
+        """browser-use writes the page we open into the history as step 0; no model was asked."""
+        ours, models = FakeStep([FakeActionResult(None)]), FakeStep([FakeActionResult(None)])
+        ours.metadata = types.SimpleNamespace(step_number=0)
+        models.metadata = types.SimpleNamespace(step_number=1)
+        arm(workflow_harness, [ours, models])
+
+        run_workflow(workflow_harness)
+
+        assert workflow_harness.updates[-1][1]["results"]["summary"]["total_llm_calls"] == 1
 
 
 class TestProviderSelection:

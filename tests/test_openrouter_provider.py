@@ -403,7 +403,7 @@ def _run_real_agent(harness, arm, wire, steps, vision_mode="auto"):
     built = []
 
     class SteppedAgent(Agent):
-        async def run(self, max_steps=None, on_step_end=None):
+        async def run(self, max_steps=None, on_step_start=None, on_step_end=None):
             state = BrowserStateSummary(
                 dom_state=SerializedDOMState(_root=None, selector_map={}),
                 url="https://example.test/",

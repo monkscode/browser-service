@@ -20,6 +20,7 @@ import structlog
 
 logger = logging.getLogger(__name__)
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
 from browser_service.locators.action_fit import READ_ACTIONS
 from browser_service.locators.frame_locator import strip_frame
@@ -198,7 +199,7 @@ from browser_service.browser import capture_session_pid, cleanup_browser_resourc
 # Import local modules
 from browser_service.config import config
 from browser_service.prompts import build_system_prompt, build_workflow_prompt
-from browser_service.prompts.workflow import until_steps
+from browser_service.prompts.workflow import page_address, until_steps
 from browser_service.utils.metrics import record_workflow_metrics
 
 try:
@@ -390,6 +391,39 @@ def _is_rate_limit_error(error) -> bool:
     return any(indicator in lowered for indicator in _RATE_LIMIT_INDICATORS)
 
 
+async def _log_opened_page(agent, address: str) -> None:
+    """One log line before the model's first answer: the plan's page and whether it loaded.
+
+    Host and path only: the other parts of an address can hold a password, a key or a token.
+    An answer of the server counts as loaded, its 404 page too (browser-use does not say the status).
+    """
+    if agent.state.n_steps != 1:
+        return
+    try:
+
+        def shown(url: str) -> str:
+            parts = urlsplit(url)
+            host = parts.netloc.rpartition("@")[2]
+            return parts._replace(netloc=host, query="", fragment="").geturl()
+
+        error = agent.state.last_result[0].error
+        asked, landed = shown(address), shown(await agent.browser_session.get_current_page_url())
+        # The browser writes a bare host with a slash: no redirect.
+        now = f" (now at {landed})" if landed.rstrip("/") != asked.rstrip("/") else ""
+        if error or not landed.startswith("http"):
+            logger.warning(
+                f"🌐 The plan's page {asked}: did not load{now}, the model may open it "
+                f"(signal: plan-page-not-loaded)"
+            )
+        else:
+            logger.info(f"🌐 The plan's page {asked}: loaded{now} (signal: plan-page-opened)")
+    except Exception as e:  # a log line must never end a run
+        logger.warning(
+            f"Whether the plan's page loaded is not known: {type(e).__name__} "
+            f"(signal: plan-page-unread)"
+        )
+
+
 def extract_agent_diagnostics(
     agent_result, dom_samples: list[int], llm_durations: list[float] | None = None
 ) -> dict:
@@ -412,8 +446,9 @@ def extract_agent_diagnostics(
     does spend sleeping lands in llm_total_s, not here.
 
     Raw measurements only. step_non_llm_s (= steps_total_s - llm_total_s) and
-    agent_overhead_s (= agent_run_s - steps_total_s) are derived at analysis
-    time, so a wrong relationship shows up instead of being baked in.
+    agent_overhead_s (= agent_run_s - steps_total_s, the opening of the plan's
+    page included) are derived at analysis time, so a wrong relationship shows
+    up instead of being baked in.
 
     llm_coverage_gap is the instrument checking itself, but read it carefully.
     entry_count is len(usage_history) (tokens/service.py:498), and that list is
@@ -677,10 +712,13 @@ def process_workflow_task(
                 f"(E2 action-fit + read-target rules)"
             )
 
+            # Opened by our code and named in the prompt: one string
+            page_url = page_address(url)
+
             # Build workflow prompt
             unified_objective = build_workflow_prompt(
                 user_query=user_query,
-                url=url,
+                url=page_url,
                 elements=elements,
                 client_hints=client_config.system_prompt_additions,
             )
@@ -788,8 +826,24 @@ def process_workflow_task(
                 use_thinking=False,
                 calculate_cost=True,
                 use_judge=False,
-                # The agent opens the page as its first step, whatever addresses the prompt holds.
+                # The plan's page is opened before the model's first answer: a model that types the
+                # address itself can open another page of the site. browser-use's own switch stays
+                # off: it guesses the address out of the prompt.
+                initial_actions=[{"navigate": {"url": page_url, "new_tab": False}}],
                 directly_open_url=False,
+                # browser-use cuts every address it shows the model 25 characters after its ? or #.
+                # The plan's own must stay whole: the model types the later ones, and may have to
+                # open the first again.
+                _url_shortening_limit=max(
+                    25,
+                    *(
+                        len(address) - len(re.split("[?#]", address, maxsplit=1)[0])
+                        for address in (
+                            page_url,
+                            *(str(e.get("navigate_before") or "") for e in elements),
+                        )
+                    ),
+                ),
                 max_clickable_elements_length=MAX_LIST_CHARS,
             )
             if config.llm.model_provider == "openrouter":
@@ -877,10 +931,15 @@ def process_workflow_task(
                     # indexed elements" rather than "the sampler broke".
                     logger.debug(f"DOM sampling failed for this step (suppressed): {e}")
 
+            async def _on_step_start(_agent):
+                await _log_opened_page(_agent, page_url)
+
             start_time = time.time()
             try:
                 agent_result = await agent.run(
-                    max_steps=dynamic_max_steps, on_step_end=_on_step_end
+                    max_steps=dynamic_max_steps,
+                    on_step_start=_on_step_start,
+                    on_step_end=_on_step_end,
                 )
             finally:
                 execution_time = time.time() - start_time
@@ -1043,8 +1102,11 @@ def process_workflow_task(
             # Phase: Error Handling and Logging | Requirements: 6.1, 6.2, 6.3, 9.5
             llm_call_count = 0
             if hasattr(agent_result, "history") and agent_result.history:
-                # Count steps that involved LLM calls (agent actions)
-                llm_call_count = len(agent_result.history)
+                # Count steps that involved LLM calls (agent actions); step 0 is the page we opened
+                llm_call_count = sum(
+                    getattr(getattr(step, "metadata", None), "step_number", None) != 0
+                    for step in agent_result.history
+                )
                 logger.info(f"📊 METRIC: Total LLM calls in workflow: {llm_call_count}")
 
             logger.info(f"📊 METRIC: Workflow execution time: {execution_time:.2f}s")

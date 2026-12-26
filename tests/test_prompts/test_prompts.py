@@ -38,7 +38,7 @@ from browser_service.prompts.templates import (
     UNTIL_NOTE,
     UPLOAD_NOTE,
 )
-from browser_service.prompts.workflow import build_workflow_prompt
+from browser_service.prompts.workflow import build_workflow_prompt, page_address
 
 
 class TestBuildSystemPrompt:
@@ -81,6 +81,35 @@ class TestBuildWorkflowPrompt:
             elements=self._make_elements(),
         )
         assert "https://example.com" in prompt
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://a.test/try.asp?filename=x_y&b=%26%25&c=100%#part",
+            "http://a.test/caf\u00e9/\u0928?q=\u00fc",
+            "https://a.test/",
+            "https://a.test",
+            "HTTPS://A.test/X",
+            "http://ann:pw@a.test:8080/x",
+        ],
+    )
+    def test_the_address_is_named_as_it_is(self, url):
+        """The page we open and the page the prompt names are one string; only a scheme is added."""
+        assert page_address(url) == page_address(f" {url}\n") == url
+        bare = url.partition("://")[2]
+        assert page_address(bare) == f"https://{bare}"
+        for given, named in ((url, url), (bare, f"https://{bare}")):
+            prompt = build_workflow_prompt("q", given, self._make_elements())
+            assert f"\n1. This page is open: {named}\n" in prompt
+
+    def test_the_page_is_not_opened_a_second_time(self):
+        """The model opens it only when it did not load, and no other line tells it to."""
+        prompt = build_workflow_prompt("q", "https://a.test/x", self._make_elements())
+        lines = [line for line in prompt.splitlines() if "avigate" in line]
+        assert lines == [
+            "   Only if it is blank or an error page, navigate to exactly that address once."
+        ]
+        assert "avigate" not in build_system_prompt()
 
     def test_user_query_included(self):
         """User query is embedded in the prompt."""

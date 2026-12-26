@@ -690,3 +690,75 @@ class TestAgentVisionModeWiring:
         assert "_resolve_use_vision(config.agent_vision_mode)" in src
         assert "_apply_vision_mode(agent, use_vision)" in src
         assert "use_vision=True" not in src
+
+
+@pytest.mark.parametrize(
+    "step, error, landed, said",
+    [
+        (1, None, "https://a.test/x", "https://a.test/x: loaded (signal: plan-page-opened)"),
+        (
+            1,
+            None,
+            "https://b.test/login?token=t0ken",
+            "https://a.test/x: loaded (now at https://b.test/login) (signal: plan-page-opened)",
+        ),
+        (
+            1,
+            "Navigation failed - site unavailable: https://ann:pw@a.test/x?key=k3y",
+            "about:blank",
+            "https://a.test/x: did not load (now at about:blank), the model may open it "
+            "(signal: plan-page-not-loaded)",
+        ),
+        (
+            1,
+            None,  # browser-use says nothing when it could not even try
+            "about:blank",
+            "https://a.test/x: did not load (now at about:blank), the model may open it "
+            "(signal: plan-page-not-loaded)",
+        ),
+        (2, "a later step's error", "https://a.test/x", None),
+    ],
+)
+async def test_one_line_says_how_the_plans_page_opened(caplog, step, error, landed, said):
+    """Host and path only: a password, a key or a token of an address never reaches the line."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from browser_service.tasks import workflow as wf
+
+    agent = SimpleNamespace(
+        state=SimpleNamespace(n_steps=step, last_result=[SimpleNamespace(error=error)]),
+        browser_session=SimpleNamespace(get_current_page_url=AsyncMock(return_value=landed)),
+    )
+    caplog.set_level("INFO", logger=wf.__name__)
+    await wf._log_opened_page(agent, "https://ann:pw@a.test/x?key=k3y")
+    lines = [r.getMessage() for r in caplog.records]
+    assert lines == ([f"🌐 The plan's page {said}"] if said else [])
+
+
+async def test_a_bare_host_is_no_redirect(caplog):
+    """The browser writes https://a.test as https://a.test/."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from browser_service.tasks import workflow as wf
+
+    agent = SimpleNamespace(
+        state=SimpleNamespace(n_steps=1, last_result=[SimpleNamespace(error=None)]),
+        browser_session=SimpleNamespace(
+            get_current_page_url=AsyncMock(return_value="https://a.test/")
+        ),
+    )
+    caplog.set_level("INFO", logger=wf.__name__)
+    await wf._log_opened_page(agent, "https://a.test")
+    assert "https://a.test: loaded (signal: plan-page-opened)" in caplog.text
+
+
+async def test_a_line_that_cannot_be_written_stops_nothing(caplog):
+    from types import SimpleNamespace
+
+    from browser_service.tasks import workflow as wf
+
+    agent = SimpleNamespace(state=SimpleNamespace(n_steps=1, last_result=None))
+    await wf._log_opened_page(agent, "https://ann:pw@a.test/x")
+    assert "pw" not in caplog.text and "plan-page-unread" in caplog.text

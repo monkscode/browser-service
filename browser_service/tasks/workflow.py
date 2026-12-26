@@ -193,6 +193,7 @@ def _prune_unused_actions(agent) -> None:
 from browser_use import Agent
 
 from browser_service.agent import register_custom_actions
+from browser_service.agent.own_events import keep_runs_apart
 from browser_service.agent.page_list import MAX_LIST_CHARS, show_the_whole_page
 from browser_service.browser import capture_session_pid, cleanup_browser_resources
 
@@ -643,6 +644,7 @@ def process_workflow_task(
                         f"   Prompt hints: {len(client_config.system_prompt_additions)} application-specific hints"
                     )
 
+            keep_runs_apart()
             session = BrowserSession(
                 headless=session_config.get("headless", config.headless),
                 viewport={"width": VIEWPORT_WIDTH, "height": VIEWPORT_HEIGHT},

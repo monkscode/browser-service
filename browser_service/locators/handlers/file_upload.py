@@ -70,8 +70,8 @@ async def find_locator(
         element_data.get("type") or ""
     ).lower() == "file"
     if is_direct_input:
-        input_id = (element_data.get("id") or "").strip()
-        input_name = (element_data.get("name") or "").strip()
+        input_id = element_data.get("id") or ""
+        input_name = element_data.get("name") or ""
 
     if anchor_xpath and not (input_id or input_name):
         try:

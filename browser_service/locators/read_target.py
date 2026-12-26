@@ -16,7 +16,8 @@ nearest three ancestors may confirm instead. Its address is the first
 structural candidate (stable id, test id, repeated container + position +
 shortest inner selector, class, anchored short path, then the xpath
 fallbacks) that is stable, value-free, matches once and is the same node,
-with Playwright's `>> visible=true` filter for a hidden twin. The candidate
+with Playwright's `>> visible=true` filter for a hidden twin. The last source
+looks under a see-through cover at the agent's point (``_under_cover_source``). The candidate
 script never builds on a token Python scores volatile, and writes a class or
 id that would need a CSS backslash as a quoted attribute, because Robot
 Framework strips backslashes.
@@ -32,7 +33,8 @@ is untouched). Stated limit: a decoy that is the only match in the frame is
 addressed, not refused. Untouched: non-read actions, collections, row-anchored
 results, shadow-root elements, and everything when ENABLE_ACTION_FIT=false.
 
-Referenced by: agent/actions.py
+Referenced by: agent/actions.py, locators/smart_locator.py (the own-text rule),
+locators/pointed_identity.py (what counts as drawn), locators/list_read.py (the walk by the whole text)
 Depends on: locators/action_fit.py, locators/css_tokens.py, locators/frame_locator.py,
 locators/hidden_value.py, locators/stability.py
 """
@@ -158,20 +160,41 @@ OWN_TEXT_JS = (
       .replace(/\\s+/g, ' ').trim()]; }"""
 )
 
+PAINTED_JS = """
+    // What a person sees of an element beside its text. ``s`` is a computed style.
+    const PICTURES = 'img,svg,canvas,video,iframe,object,embed,progress,meter';
+    const isSeen = (n) => n.checkVisibility({opacityProperty: true, visibilityProperty: true});
+    const clearColour = (c) => c === 'transparent' || /^rgba\\(.*, 0\\)$|\\/ 0\\)$/.test(c);
+    const fillDrawn = (s) => !clearColour(s.backgroundColor) || s.backgroundImage !== 'none'
+        || (s.backdropFilter || 'none') !== 'none';
+    const borderDrawn = (s) => ['Top', 'Right', 'Bottom', 'Left'].some(
+        (side) => parseFloat(s[`border${side}Width`]) > 0 && !clearColour(s[`border${side}Color`]));
+    const edgeDrawn = (s) => s.boxShadow !== 'none' || borderDrawn(s);
+    // An icon font or a cross drawn by CSS; a clearfix (a blank text without a fill) is not drawn.
+    const pseudoDrawn = (n, edge = edgeDrawn) => ['::before', '::after'].some((which) => {
+        const s = getComputedStyle(n, which);
+        if (['none', 'normal'].includes(s.content) || s.display === 'none'
+            || s.visibility !== 'visible' || s.opacity === '0') return false;
+        return !/^["']\\s*["']$/.test(s.content) || fillDrawn(s) || edge(s);
+    });
+"""
+
 # Up to 3 ancestors of the source node (stopping before body): the own texts of
 # each, in order. Read only when the node itself does not match and may walk up
 # (_may_walk_up) — an ancestor's innerText can be a whole table. Text never FINDS
 # a node — it only confirms one the agent pointed at, or one that contains the
 # agent's point.
+# With ``sent`` (the whole text of a box) the walk goes on until a text is longer than that.
 ANCESTOR_CONFIRM_LIMIT = 3
 ANCESTOR_TEXTS_JS = (
-    "el => { const own = "
+    "(el, sent) => { const own = "
     + OWN_TEXT_JS
-    + "; const out = []; let n = el.parentElement;"
-    + " for (let i = 0; i < "
+    + "; const size = (t) => t.replace(/\\s+/g, '').length; const out = []; let n = el.parentElement;"
+    + " for (let i = 0; (sent !== null || i < "
     + str(ANCESTOR_CONFIRM_LIMIT)
-    + " && n && n.tagName !== 'BODY' && n.tagName !== 'HTML'; i++, n = n.parentElement)"
-    + " out.push(own(n)); return out; }"
+    + ") && n && n.tagName !== 'BODY' && n.tagName !== 'HTML'; i++, n = n.parentElement) {"
+    + " const texts = own(n); if (sent !== null && size(texts[0]) > size(sent)) break;"
+    + " out.push(texts); } return out; }"
 )
 ANCESTOR_AT_JS = (
     "(el, k) => { let n = el; for (let i = 0; i < k; i++) n = n.parentElement; return n; }"
@@ -441,26 +464,42 @@ def _short(text: Any) -> str:
     return normalize_text(text)[:40]
 
 
-def _may_walk_up(own: List[Any], observed: str) -> bool:
+def without_gaps(text: Any) -> str:
+    """``normalize_text`` without its spaces: an inline button reads "PortlandDelete" in the page and "Portland
+    Delete" in what the agent sends. A gap between two digits stays: the cells 1 and 2 are not 12."""
+    return re.sub(r"(?<!\d)\s|\s(?!\d)", "", normalize_text(text))
+
+
+def _may_walk_up(own: List[Any], observed: str, form=normalize_text) -> bool:
     """Walk up only from a node whose own rendered text is empty or a FRAGMENT of what the agent saw ("John" in "Welcome John"); a node with its own other text ("edit", a select's options) is not a fragment of it."""
-    src = normalize_text(own[0] if own else "")
-    return not src or src in normalize_text(observed)
+    src = form(own[0] if own else "")
+    return not src or src in form(observed)
 
 
-async def _confirmed_node(handle, observed: str) -> Tuple[Any, Optional[List[Any]]]:
-    """The pointed node, or the first of its nearest ancestors, whose own texts show the observed text, with the pointed node's own texts: (node, own); (None, own) when nothing confirms; (None, None) when the node cannot be read."""
+async def _confirmed_node(
+    handle, observed: str, whole: bool = False
+) -> Tuple[Any, Optional[List[Any]]]:
+    """The pointed node, or the first of its nearest ancestors, whose own texts show the observed text, with the pointed node's own texts: (node, own); (None, own) when nothing confirms; (None, None) when the node cannot be read. ``whole``: only a node whose WHOLE rendered text is the observed one, spaces aside, and as far up as the text allows (locators/list_read.py)."""
+
+    def shows(own):
+        if whole:
+            return without_gaps(own[0] if own else "") == without_gaps(observed)
+        return own_texts_match(own, observed)
+
+    form = without_gaps if whole else normalize_text
     try:
         chain = [list(await handle.evaluate(OWN_TEXT_JS) or [])]
     except Exception:
         return None, None
     # The ancestors are read only on a miss the guard allows — an ancestor's innerText can
     # be a whole table, and an ancestor match from a node the guard refuses is never used.
-    if not own_texts_match(chain[0], observed) and _may_walk_up(chain[0], observed):
+    if not shows(chain[0]) and _may_walk_up(chain[0], observed, form):
         try:
-            chain += [list(own or []) for own in await handle.evaluate(ANCESTOR_TEXTS_JS) or []]
+            above = await handle.evaluate(ANCESTOR_TEXTS_JS, observed if whole else None)
+            chain += [list(own or []) for own in above or []]
         except Exception as e:
             logger.info(f"   ⚠️ Read-address: ancestor texts not readable: {e}")
-    hit = next((k for k, own in enumerate(chain) if own_texts_match(own, observed)), None)
+    hit = next((k for k, own in enumerate(chain) if shows(own)), None)
     if hit is None:
         return None, chain[0]
     if hit == 0:
@@ -524,6 +563,108 @@ async def _pixel_source(
         return None
 
 
+COVER_SOURCE = "text under a see-through cover"
+
+# elementFromPoint names the topmost element only; a stretched list, a card link's ::after or a click
+# shield hides nothing and still is that element. What lies under the point, topmost first:
+_STACK_JS = "([x, y]) => document.elementsFromPoint(x, y)"
+# ... the text each shows (its whole text, its direct text) ...
+_STACK_TEXTS_JS = f"""els => els.map((e) => {{
+    const own = ({OWN_TEXT_JS})(e);
+    return [own[0], own[6]].map((t) => t.slice(0, 2000));
+}})"""
+# ... and, of the elements ``hits`` that show the wanted text, the innermost: {index}, or {reason} when
+# there is not exactly one, its text is not drawn at the point, or something drawn above may hide it.
+# shortcut: a form field, a frame, a shadow host or an element the hit test skips (pointer-events: none)
+# above the text counts as hiding it; upgrade when a real page shows one that does not.
+_UNDER_COVER_JS = f"""
+(els, {{x, y, hits, whole}}) => {{
+    {PAINTED_JS}
+    const inner = hits.filter((i) => !hits.some((k) => k !== i && els[i].contains(els[k])));
+    if (inner.length !== 1) return {{reason: 'more than one element under the point shows the text'}};
+    const it = els[inner[0]];
+    const holds = (r, by) => x >= r.left - by && x <= r.right + by && y >= r.top - by && y <= r.bottom + by;
+    // Is direct text of ``n`` drawn at the point (a few pixels beside it included)?
+    const textAt = (n, by) => [...n.childNodes].some((c) => {{
+        if (c.nodeType !== 3 || !c.nodeValue.trim()) return false;
+        const range = document.createRange();
+        range.selectNodeContents(c);
+        return [...range.getClientRects()].some((r) => holds(r, by));
+    }});
+    // Only its direct text is the wanted one ("Orders" beside an Edit link)? Then only that counts.
+    const bearer = els.find(
+        (n) => (whole.includes(inner[0]) ? it.contains(n) : n === it) && textAt(n, 8));
+    if (!bearer || !isSeen(bearer) || clearColour(getComputedStyle(bearer).color)) {{
+        return {{reason: 'the text is not drawn at the point'}};
+    }}
+    const hidden = {{reason: 'something drawn above it may hide it'}};
+    // An outer shadow is never painted inside its own box. An inset one, or one with a positive spread (it
+    // dims a whole page), counts. The computed style names colour, x, y, blur, spread, then "inset".
+    // shortcut: an outer shadow moved over the text from a box beside it is not seen; upgrade when a page has one.
+    const shadowOver = (s) => s.boxShadow !== 'none' && !s.boxShadow.replace(/\\([^)]*\\)/g, '').split(',')
+        .every((one) => parseFloat(one.split(' ').pop()) <= 0);
+    const edgeOver = (s) => borderDrawn(s) || shadowOver(s);
+    const pseudos = (n) => ['::before', '::after'].map((which) => getComputedStyle(n, which))
+        .filter((s) => !['none', 'normal'].includes(s.content) && s.display !== 'none');
+    for (const n of els.slice(0, els.indexOf(bearer))) {{
+        if (n.shadowRoot || customElements.get(n.localName)) return hidden;
+        if (!isSeen(n)) continue;
+        if (n.matches(PICTURES + ',input,select,textarea') || n.ownerSVGElement) return hidden;
+        if (pseudoDrawn(n, edgeOver) || textAt(n, 0)) return hidden;
+        // Hit through its ::before / ::after only? Then its own colour lies elsewhere, or below.
+        const itself = n.contains(bearer) ? !pseudos(n).length
+            : [...n.getClientRects()].some((r) => holds(r, 0));
+        if (itself && fillDrawn(getComputedStyle(n))) return hidden;
+    }}
+    // What the hit test does not name: a positioned ::before / ::after of the text's own element, or one
+    // that takes no pointer, and any drawn element that takes no pointer.
+    for (let n = bearer; n; n = n.parentElement) {{
+        if (pseudos(n).some((s) => ['absolute', 'fixed'].includes(s.position) && fillDrawn(s)
+            && (it.contains(n) || s.pointerEvents === 'none'))) return hidden;
+    }}
+    for (const n of document.querySelectorAll('*')) {{
+        if (![...n.getClientRects()].some((r) => holds(r, 0)) || n.contains(bearer)) continue;
+        const s = getComputedStyle(n);
+        if (s.pointerEvents === 'none' && isSeen(n)
+            && (n.matches(PICTURES) || fillDrawn(s) || pseudoDrawn(n, edgeOver))) return hidden;
+    }}
+    return {{index: inner[0]}};
+}}
+"""
+
+
+async def _under_cover_source(
+    search_context, observed: str, point: Tuple[float, float]
+) -> Optional[Tuple[str, Any]]:
+    """The one element under the agent's point whose own text is the observed text, when nothing drawn above it hides it. Any failure is no source: today's refusal, logged with its reason when such an element is there."""
+    try:
+        stack = await search_context.evaluate_handle(_STACK_JS, [point[0], point[1]])
+        texts = await stack.evaluate(_STACK_TEXTS_JS)
+        hits = [i for i, own in enumerate(texts) if own_texts_match(own, observed)]
+        if not hits:
+            return None
+        whole = [i for i in hits if own_text_equals(texts[i][0], observed)]
+        args = {"x": point[0], "y": point[1], "hits": hits, "whole": whole}
+        verdict = await stack.evaluate(_UNDER_COVER_JS, args)
+        if "index" in verdict:
+            node = (
+                await stack.evaluate_handle("(els, i) => els[i]", verdict["index"])
+            ).as_element()
+            logger.info(
+                f"   📎 READ ADDRESS: under a see-through cover the point {point} shows "
+                f"{_short(observed)!r} (signal: read-address-under-cover)"
+            )
+            return (COVER_SOURCE, node) if node else None
+        reason = verdict["reason"]
+    except Exception as e:
+        reason = f"the lookup failed ({type(e).__name__})"
+    logger.info(
+        f"   📎 READ ADDRESS: the text under the cover at {point} was declined: {reason} "
+        f"(signal: read-address-under-cover-declined)"
+    )
+    return None
+
+
 async def _all_sources(search_context, observed, element_data, point, pixel_point):
     for pair in await _pointed_sources(search_context, element_data, point):
         yield pair
@@ -532,6 +673,10 @@ async def _all_sources(search_context, observed, element_data, point, pixel_poin
         pixel = await _pixel_source(search_context, observed, pixel_point)
         if pixel is not None:
             yield pixel
+    if point is not None:
+        covered = await _under_cover_source(search_context, observed, point)
+        if covered is not None:
+            yield covered
 
 
 async def resolve_read_address(
@@ -541,7 +686,7 @@ async def resolve_read_address(
     point: Optional[Tuple[float, float]],
     pixel_point: Optional[Tuple[float, float]] = None,
 ) -> Dict[str, Any]:
-    """Confirm what the agent pointed at — the indexed element, then the element under its vision point, then (index-less, last, only when the text is shown once) the one element showing the text when the element under its raw point read as pixels lies inside it — by its own texts (or a near ancestor's), and return its structural address, or {'unconfirmed': reason}."""
+    """Confirm what the agent pointed at — the indexed element, then the element under its vision point, then (index-less, last, only when the text is shown once) the one element showing the text when the element under its raw point read as pixels lies inside it, and at the very last the text under a see-through cover at the vision point — by its own texts (or a near ancestor's), and return its structural address, or {'unconfirmed': reason}."""
     reasons: List[str] = []
     async for source, handle in _all_sources(
         search_context, observed, element_data, point, pixel_point

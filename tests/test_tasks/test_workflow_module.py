@@ -2,123 +2,15 @@
 Unit tests for browser_service.tasks.workflow module-level functions.
 
 Tests functions that have no browser/agent dependencies:
-  - _extract_from_result_lines()
-  - _extract_all_element_jsons()
+  - _resolve_use_vision() and what the workflow does with it
   - process_workflow_task() guard conditions (tasks_dict=None raises, status update)
 """
 
 import json
 from concurrent.futures import ThreadPoolExecutor
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
-
-
-class TestExtractFromResultLines:
-    """Tests for the _extract_from_result_lines() helper."""
-
-    def _fn(self, text):
-        from browser_service.tasks.workflow import _extract_from_result_lines
-
-        return _extract_from_result_lines(text)
-
-    def test_extracts_single_json(self):
-        text = 'Result: {"element_id": "elem_1", "best_locator": "#btn"}'
-        results = self._fn(text)
-        assert len(results) == 1
-        data = json.loads(results[0])
-        assert data["element_id"] == "elem_1"
-
-    def test_extracts_multiple_jsons(self):
-        text = (
-            'Result: {"element_id": "elem_1", "best_locator": "#btn"}\n'
-            "Some log line\n"
-            'Result: {"element_id": "elem_2", "best_locator": "text=Submit"}'
-        )
-        results = self._fn(text)
-        assert len(results) == 2
-
-    def test_skips_result_lines_without_element_id(self):
-        """Lines with 'Result:' but no 'element_id' are ignored."""
-        text = 'Result: {"status": "ok", "count": 3}'
-        results = self._fn(text)
-        assert results == []
-
-    def test_empty_string(self):
-        assert self._fn("") == []
-
-    def test_no_result_lines(self):
-        assert self._fn("Some random log without Result: lines") == []
-
-    def test_nested_json_extracted_completely(self):
-        """Brace-matching should handle nested objects."""
-        text = 'Result: {"element_id": "e1", "locator_data": {"count": 1, "type": "id"}}'
-        results = self._fn(text)
-        assert len(results) == 1
-        data = json.loads(results[0])
-        assert data["locator_data"]["count"] == 1
-
-    def test_json_with_escaped_quotes(self):
-        text = 'Result: {"element_id": "e1", "best_locator": "input[name=\\"email\\"]"}'
-        results = self._fn(text)
-        assert len(results) == 1
-
-    def test_multiline_text_with_embedded_result(self):
-        text = (
-            "Step 1: Navigate to page\n"
-            "Step 2: Find element\n"
-            'Result: {"element_id": "search", "best_locator": "#search-input"}\n'
-            "Step 3: Done"
-        )
-        results = self._fn(text)
-        assert len(results) == 1
-        assert json.loads(results[0])["element_id"] == "search"
-
-
-class TestExtractAllElementJsons:
-    """Tests for the _extract_all_element_jsons() fallback helper."""
-
-    def _fn(self, text):
-        from browser_service.tasks.workflow import _extract_all_element_jsons
-
-        return _extract_all_element_jsons(text)
-
-    def test_extracts_element_id_json(self):
-        text = 'Some text {"element_id": "elem_1", "locator": "#btn"} more text'
-        results = self._fn(text)
-        assert len(results) >= 1
-        data = json.loads(results[0])
-        assert data["element_id"] == "elem_1"
-
-    def test_deduplicates_identical_jsons(self):
-        """Same JSON appearing twice should only be extracted once."""
-        json_str = '{"element_id": "e1", "locator": "#btn"}'
-        text = f"{json_str} some text {json_str}"
-        results = self._fn(text)
-        assert len(results) == 1
-
-    def test_extracts_multiple_unique_jsons(self):
-        text = (
-            '{"element_id": "e1", "locator": "#btn"} {"element_id": "e2", "locator": "text=Submit"}'
-        )
-        results = self._fn(text)
-        assert len(results) == 2
-
-    def test_empty_string(self):
-        assert self._fn("") == []
-
-    def test_no_element_id_in_text(self):
-        assert self._fn('{"status": "ok"}') == []
-
-    def test_single_quote_element_id_pattern(self):
-        """Also matches 'element_id': pattern (single quotes).
-
-        `isinstance(results, list)` also passed for the empty list — i.e. for the
-        single-quote pattern NOT being matched, which is the exact regression
-        this test exists to catch.
-        """
-        text = "{'element_id': 'e1', 'locator': '#btn'}"
-        assert self._fn(text) == ["{'element_id': 'e1', 'locator': '#btn'}"]
 
 
 class TestProcessWorkflowTaskGuards:
@@ -694,25 +586,12 @@ class TestAgentVisionModeWiring:
     def test_resolve_use_vision_on_maps_to_true(self):
         from browser_service.tasks.workflow import _resolve_use_vision
 
-        assert _resolve_use_vision("on", custom_actions_enabled=True) is True
+        assert _resolve_use_vision("on") is True
 
     def test_resolve_use_vision_auto_passthrough(self):
         from browser_service.tasks.workflow import _resolve_use_vision
 
-        assert _resolve_use_vision("auto", custom_actions_enabled=True) == "auto"
-
-    def test_resolve_use_vision_auto_without_custom_actions_is_full_vision(self):
-        """Vision-off requires the escalation hook, which lives in the custom
-        action — the legacy JS workflow has no find_unique_locator, so 'auto'
-        there would mean permanently blind. Legacy keeps full vision."""
-        from browser_service.tasks.workflow import _resolve_use_vision
-
-        assert _resolve_use_vision("auto", custom_actions_enabled=False) is True
-
-    def test_resolve_use_vision_on_without_custom_actions_is_full_vision(self):
-        from browser_service.tasks.workflow import _resolve_use_vision
-
-        assert _resolve_use_vision("on", custom_actions_enabled=False) is True
+        assert _resolve_use_vision("auto") == "auto"
 
     def test_apply_vision_mode_excludes_screenshot_in_auto(self):
         """'auto' mode drops the screenshot action from the model-facing schema
@@ -741,34 +620,55 @@ class TestAgentVisionModeWiring:
 
         agent = MagicMock()
         _prune_unused_actions(agent)
-        agent.tools.exclude_action.assert_called_once_with("save_as_pdf")
+        assert call("save_as_pdf") in agent.tools.exclude_action.call_args_list
 
-    def test_prune_unused_actions_removes_save_as_pdf_from_real_registry(self):
+    def test_prune_unused_actions_on_the_real_registry(self):
         """Execution-level check against a real browser-use registry.
 
         The mock test above proves we ask; this proves the ask lands. It also
         covers the one way this optimisation can rot silently: exclude_action()
         is a guarded no-op upstream ('if action_name in registry.actions'), so
-        if browser-use ever renames or drops save_as_pdf we would quietly start
+        if browser-use ever renames or drops one of these we would quietly start
         paying the per-call schema cost again with no error anywhere. Asserting
         the action is PRESENT before pruning turns that silent regression into a
         loud test failure.
+
+        The agent keeps every action the locator work needs, and no line it reads
+        (both prompts, the kept actions' own texts) names a dropped one.
         """
         from types import SimpleNamespace
 
         from browser_use.tools.service import Tools
 
+        from browser_service.agent.registration import register_custom_actions
+        from browser_service.prompts import build_system_prompt, build_workflow_prompt
         from browser_service.tasks.workflow import _prune_unused_actions
 
         agent = SimpleNamespace(tools=Tools())
-        actions = agent.tools.registry.registry.actions
+        registry = agent.tools.registry
+        actions = registry.registry.actions
+        dropped = {"save_as_pdf", "search", "find_elements", "search_page", "upload_file"}
 
-        # Fails loudly if upstream renames the action out from under us.
-        assert "save_as_pdf" in actions
+        # Fails loudly if upstream renames an action out from under us.
+        assert dropped <= set(actions)
+        before = set(actions)
 
         _prune_unused_actions(agent)
+        elements = [{"id": "elem_1", "description": "search box", "action": "input"}]
+        assert register_custom_actions(agent, elements=elements) is True
 
-        assert "save_as_pdf" not in actions
+        assert set(actions) == before - dropped | {"find_unique_locator"}
+        assert {"evaluate", "find_text", "click", "input", "scroll"} <= set(actions)
+        read_by_the_agent = "\n".join(
+            [
+                build_system_prompt(),
+                build_workflow_prompt("find the box", "https://example.test", elements),
+                registry.get_prompt_description(),
+                json.dumps(registry.create_action_model().model_json_schema()),
+            ]
+        )
+        for name in (*sorted(dropped - {"search"}), "search(", '"search"'):
+            assert name not in read_by_the_agent
 
     def test_workflow_prunes_unused_actions(self):
         """The pruning call is wired into the unified workflow, not just defined."""
@@ -781,25 +681,12 @@ class TestAgentVisionModeWiring:
 
     def test_workflow_wires_vision_mode_from_config(self):
         """The unified workflow builds use_vision from config.agent_vision_mode
-        + the custom-actions flag, and applies the schema exclusion — no
-        hardcoded use_vision=True kwarg left."""
+        and applies the schema exclusion — no hardcoded use_vision=True kwarg left."""
         import inspect
 
         import browser_service.tasks.workflow as wf
 
         src = inspect.getsource(wf.process_workflow_task)
-        assert "_resolve_use_vision(config.agent_vision_mode, enable_custom_actions_flag)" in src
+        assert "_resolve_use_vision(config.agent_vision_mode)" in src
         assert "_apply_vision_mode(agent, use_vision)" in src
         assert "use_vision=True" not in src
-
-    def test_registration_failure_fallback_restores_full_vision(self):
-        """When register_custom_actions fails mid-flight the agent falls back to
-        the legacy prompts — the escalation hook is gone, so the fallback must
-        flip the already-constructed agent back to full vision (browser-use's
-        own DeepSeek handling mutates settings.use_vision the same way)."""
-        import inspect
-
-        import browser_service.tasks.workflow as wf
-
-        src = inspect.getsource(wf.process_workflow_task)
-        assert "agent.settings.use_vision = True" in src

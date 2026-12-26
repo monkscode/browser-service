@@ -86,11 +86,13 @@ def commit_reranked_winner(
     test no inserted lines). ``action`` is the element's spec action: the came-back check
     exists only for reads (``READ_ACTIONS``), so a swap on any other action leaves
     ``came_back`` as it is and logs nothing; ``None`` (the caller does not know the action)
-    keeps the fail-safe, so an element of unknown action is flagged.
+    keeps the fail-safe, so an element of unknown action is flagged. ``page_count`` and
+    ``page_count_sure`` were counted at the old address too: both are dropped.
     """
     winner = scored_locators[0]
     if winner["locator"] != result.get("best_locator"):
-        result.pop("changed_by_action", None)
+        for proven in ("changed_by_action", "page_count", "page_count_sure"):
+            result.pop(proven, None)
         if action is None or action in READ_ACTIONS:
             result["came_back"] = True
             logger.info(
@@ -122,17 +124,13 @@ def bind_request_context(workflow_id=None, org_id=None, user_id=None) -> None:
         structlog.contextvars.bind_contextvars(**ctx)
 
 
-def _resolve_use_vision(vision_mode: str, custom_actions_enabled: bool):
+def _resolve_use_vision(vision_mode: str):
     """Map config.agent_vision_mode to the browser-use Agent use_vision argument.
 
     'on' → full vision on every step (escape hatch); 'auto' → vision-off with
     failure-triggered escalation (when find_unique_locator first fails, registration.py
     attaches the screenshot to the next LLM call and _keep_vision_on keeps it on for
-    every later call of the run). The escalation hook lives in the custom action, so the legacy
-    JS workflow (custom actions disabled) has no failure trigger — 'auto' there
-    would mean permanently blind; legacy always gets full vision."""
-    if not custom_actions_enabled:
-        return True
+    every later call of the run)."""
     return True if vision_mode == "on" else "auto"
 
 
@@ -169,25 +167,38 @@ def _prune_unused_actions(agent) -> None:
     call — the entire source of the +2.3% token regression measured on the
     2026-07-31 bench. Excluding this one action more than reverses it.
 
-    Deliberately NOT excluded: read_file/write_file/replace_file/upload_file.
+    search is a WEB search: it leaves the page the locators are read from.
+    find_elements and search_page reach the model only as "Found 13 elements
+    matching ...": browser-use sets long_term_memory on both and then drops their
+    extracted_content, so a model asks again and again (163 calls in one 2026-12
+    model test). evaluate and find_text do answer, and stay.
+
+    upload_file is the one tool that can give a page a file of this machine (a file the
+    model wrote first, or a download). An upload step is done by find_unique_locator with
+    a placeholder, so no file of ours may leave this way.
+
+    Deliberately NOT excluded: read_file/write_file/replace_file.
     They are worth a further ~560 tokens per call, but browser-use's own
     extract/done flows can write files and the <file_system>/<todo_contents>
     prompt blocks advertise them to the model, so removing them is a
-    behavioural change that needs its own evidence.
+    behavioural change that needs its own evidence. Without upload_file none of
+    them reaches a page.
     """
-    agent.tools.exclude_action("save_as_pdf")
+    for name in ("save_as_pdf", "search", "find_elements", "search_page", "upload_file"):
+        agent.tools.exclude_action(name)
 
 
 # Import browser-use components
 from browser_use import Agent
 
 from browser_service.agent import register_custom_actions
+from browser_service.agent.page_list import MAX_LIST_CHARS, show_the_whole_page
 from browser_service.browser import capture_session_pid, cleanup_browser_resources
 
 # Import local modules
 from browser_service.config import config
 from browser_service.prompts import build_system_prompt, build_workflow_prompt
-from browser_service.utils.json_parser import extract_json_for_element
+from browser_service.prompts.workflow import until_steps
 from browser_service.utils.metrics import record_workflow_metrics
 
 try:
@@ -207,67 +218,29 @@ except ImportError:
 
     def get_client_config(url: str):
         return _MockClientConfig()
-# JSON EXTRACTION HELPERS (Module Level)
-# ========================================
-# These functions are used to extract element JSON data from agent results.
-# Defined at module level for testability and to avoid redefinition on each call.
 
 
-def _extract_from_result_lines(text: str) -> List[str]:
-    """
-    Extract JSON from 'Result:' lines printed by browser_use.
-
-    This is the MOST RELIABLE method because:
-    1. Always printed by browser_use after JS execution
-    2. Contains complete, valid JSON
-    3. Has best_locator already selected (first unique locator)
-    4. No double-escaping issues
-
-    Args:
-        text: Full text output from the agent
-
-    Returns:
-        List of JSON strings extracted from Result: lines
-    """
-    results = []
-    # Find all Result: lines
-    lines = text.split("\n")
-    for line in lines:
-        if "Result:" in line and "element_id" in line:
-            # Extract everything after "Result:"
-            result_start = line.find("Result:")
-            if result_start != -1:
-                json_part = line[result_start + 7 :].strip()
-
-                # Find complete JSON using brace matching
-                if json_part.startswith("{"):
-                    brace_count = 0
-                    in_string = False
-                    escape_next = False
-
-                    for i, char in enumerate(json_part):
-                        if escape_next:
-                            escape_next = False
-                            continue
-                        if char == "\\":
-                            escape_next = True
-                            continue
-                        if char == '"':
-                            in_string = not in_string
-                            continue
-                        if in_string:
-                            continue
-
-                        if char == "{":
-                            brace_count += 1
-                        elif char == "}":
-                            brace_count -= 1
-                            if brace_count == 0:
-                                json_str = json_part[: i + 1]
-                                results.append(json_str)
-                                break
-
-    return results
+def _not_found_record(elem: Dict[str, Any], error: str) -> Dict[str, Any]:
+    """The result of an element that has no locator, and why."""
+    return {
+        "element_id": elem.get("id"),
+        "description": elem.get("description"),
+        "found": False,
+        "error": error,
+        "validated": False,
+        "count": 0,
+        "unique": False,
+        "valid": False,
+        "validation_method": "playwright",
+        "metrics": {
+            "execution_time": 0,
+            "estimated_llm_calls": 0,
+            "estimated_cost": 0,
+            # record_workflow_metrics and the NL backend's tool both tally this key to
+            # report how many elements the custom action resolved: this one resolved nothing.
+            "custom_action_used": False,
+        },
+    }
 
 
 def summarize_dom_samples(samples: list[int]) -> tuple[int, int]:
@@ -279,6 +252,31 @@ def summarize_dom_samples(samples: list[int]) -> tuple[int, int]:
     if not samples:
         return (0, 0)
     return (max(samples), int(statistics.median(samples)))
+
+
+async def _raise_status_of_error_body(response) -> None:
+    """httpx response hook for OpenRouter: a host's error inside an HTTP 200 gets the error's own status.
+
+    openai then raises it as that error; without this it reads as a model answer with no choices.
+    Logs nothing: the response holds the request, and that holds the key.
+    """
+    if response.status_code != 200 or "event-stream" in response.headers.get("content-type", ""):
+        return
+    await response.aread()
+    try:
+        body = response.json()
+    except ValueError:
+        return
+    if not isinstance(body, dict):
+        return
+    error, choices = body.get("error"), body.get("choices")
+    if not error and isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        error = choices[0].get("error")
+        if error:
+            response._content = json.dumps({"error": error}).encode()
+    if error:
+        code = error.get("code") if isinstance(error, dict) else None
+        response.status_code = code if isinstance(code, int) and 400 <= code <= 599 else 502
 
 
 def instrument_llm_timing(llm, durations: list[float] | None = None) -> list[float]:
@@ -480,68 +478,6 @@ def extract_agent_diagnostics(
     return diagnostics
 
 
-def _extract_all_element_jsons(text: str) -> List[str]:
-    """
-    Extract all JSON objects containing element_id from text.
-
-    This is a FALLBACK method when Result: lines are not available.
-
-    Args:
-        text: Full text to search for JSON objects
-
-    Returns:
-        List of unique JSON strings containing element_id
-    """
-    found_jsons = []
-    # Look for {"element_id": patterns
-    for pattern in ['"element_id":', "'element_id':"]:
-        pos = 0
-        while True:
-            pos = text.find(pattern, pos)
-            if pos == -1:
-                break
-
-            # Find the opening brace
-            brace_pos = text.rfind("{", max(0, pos - 50), pos + 20)
-            if brace_pos == -1:
-                pos += 1
-                continue
-
-            # Match braces to find complete JSON
-            brace_count = 0
-            in_string = False
-            escape_next = False
-
-            for i in range(brace_pos, min(len(text), brace_pos + 10000)):
-                char = text[i]
-
-                if escape_next:
-                    escape_next = False
-                    continue
-                if char == "\\":
-                    escape_next = True
-                    continue
-                if char == '"':
-                    in_string = not in_string
-                    continue
-                if in_string:
-                    continue
-
-                if char == "{":
-                    brace_count += 1
-                elif char == "}":
-                    brace_count -= 1
-                    if brace_count == 0:
-                        json_str = text[brace_pos : i + 1]
-                        if json_str not in found_jsons:
-                            found_jsons.append(json_str)
-                        break
-
-            pos += 1
-
-    return found_jsons
-
-
 def process_workflow_task(
     task_id: str,
     elements: List[Dict[str, Any]],
@@ -575,7 +511,7 @@ def process_workflow_task(
         url: Target URL
         user_query: Full user query for context (e.g., "search for shoes and get product name")
         session_config: Browser configuration
-        enable_custom_actions: Optional flag to enable/disable custom actions (defaults to config value)
+        enable_custom_actions: Accepted from older callers and ignored; false logs a warning
         secrets: Optional NAME -> value for steps whose value is exactly {{NAME}}; handed only to
                  register_custom_actions (never to the Agent), never logged
     """
@@ -615,18 +551,12 @@ def process_workflow_task(
     logger.info(f"   URL: {url}")
     logger.info(f"   Query: {user_query[:100]}...")
 
-    # Capture enable_custom_actions parameter for use in async function
-    # Default to config value if not provided
     if enable_custom_actions is None:
-        if _nl_settings is not None and hasattr(_nl_settings, "ENABLE_CUSTOM_ACTIONS"):
-            enable_custom_actions_flag = _nl_settings.ENABLE_CUSTOM_ACTIONS
-        else:
-            enable_custom_actions_flag = config.enable_custom_actions
-        logger.info(f"🔧 Using ENABLE_CUSTOM_ACTIONS from config: {enable_custom_actions_flag}")
-    else:
-        enable_custom_actions_flag = enable_custom_actions
-        logger.info(
-            f"🔧 Using ENABLE_CUSTOM_ACTIONS from API parameter: {enable_custom_actions_flag}"
+        enable_custom_actions = config.enable_custom_actions
+    if not enable_custom_actions:
+        logger.warning(
+            "enable_custom_actions=false is ignored: elements are found with our tool only "
+            "(signal: custom-actions-switch-ignored)"
         )
 
     # Browser handles for post-completion cleanup (Task 19 / TIER-0 0.2).
@@ -721,9 +651,10 @@ def process_workflow_task(
                 logger.warning("⚠️ Could not capture browser PID — orphan cleanup will be skipped")
 
             # Calculate dynamic max_steps based on workflow complexity
-            # Formula: navigate(1) + process_elements(elements * 3 for find+action+wait) + done(1) + buffer(8)
+            # Formula: navigate(1) + process_elements(elements * 6: three tries with a look between them) + done(1) + buffer(8)
             # Buffer increased from 5 to 8 for browser-use 0.12.0 agent planning overhead (2-3 steps)
-            dynamic_max_steps = 1 + (len(elements) * 3) + 1 + 8
+            # until_steps: the clicks the agent makes itself for a "click it again until ..."
+            dynamic_max_steps = 1 + (len(elements) * 6) + 1 + 8 + until_steps(elements)
             logger.info(f"📊 Dynamic max_steps: {dynamic_max_steps} (for {len(elements)} elements)")
 
             # NOTE: Element sequencing is handled by the AI agent based on:
@@ -741,29 +672,21 @@ def process_workflow_task(
 
             logger.info("🔧 Using Browser Library with Playwright validation")
 
-            # ========================================
-            # FEATURE FLAG: ENABLE_CUSTOM_ACTIONS
-            # ========================================
-            if enable_custom_actions_flag:
-                logger.info("🔧 Custom actions ENABLED - Smart locator strategy")
-            else:
-                logger.info("🔧 Custom actions DISABLED - Legacy JavaScript validation")
             logger.info(
                 f"🧪 ENABLE_ACTION_FIT={'on' if config.locator.enable_action_fit else 'off'} "
                 f"(E2 action-fit + read-target rules)"
             )
 
-            # Build workflow prompt based on feature flag
+            # Build workflow prompt
             unified_objective = build_workflow_prompt(
                 user_query=user_query,
                 url=url,
                 elements=elements,
-                include_custom_action=enable_custom_actions_flag,
                 client_hints=client_config.system_prompt_additions,
             )
             logger.info(f"📝 Built workflow prompt for {len(elements)} elements")
 
-            # Create Agent with prompts based on feature flag
+            # Create Agent
             # NOTE: browser-use 0.12.0 moved max_steps to agent.run() and renamed
             # system_prompt to override_system_message
             #
@@ -785,6 +708,30 @@ def process_workflow_task(
                 logger.info(
                     f"🔑 Using Vertex AI: project={config.llm.vertexai_project}, "
                     f"location={config.llm.vertexai_location}, model={config.llm.google_model}"
+                )
+            elif config.llm.model_provider == "openrouter":
+                from openai import DefaultAsyncHttpxClient, omit
+
+                from browser_service.agent.openrouter_client import RepairingChatOpenRouter
+
+                # ChatOpenRouter passes an unset temperature / top_p / seed as null, and a null
+                # counts as sent. openai drops a body field whose extra_body value is `omit`.
+                absent = dict.fromkeys(["top_p", "seed", *config.llm.openrouter_omit], omit)
+                llm_instance = RepairingChatOpenRouter(
+                    model=config.llm.openrouter_model,
+                    api_key=config.llm.openrouter_api_key,
+                    temperature=0.1,
+                    max_retries=1,
+                    http_client=DefaultAsyncHttpxClient(
+                        event_hooks={"response": [_raise_status_of_error_body]}
+                    ),
+                    # Nested: ChatOpenRouter spreads its extra_body as arguments of create().
+                    extra_body={"extra_body": {**absent, **config.llm.openrouter_body}},
+                )
+                logger.info(
+                    f"🔑 Using OpenRouter: model={config.llm.openrouter_model}, "
+                    f"body={config.llm.openrouter_body}, omit={config.llm.openrouter_omit}, "
+                    f"point_unit={config.llm.point_unit}"
                 )
             elif config.llm.model_provider == "local":
                 # browser-service does not support local/Ollama — validate() already reports
@@ -812,15 +759,13 @@ def process_workflow_task(
             llm_durations = instrument_llm_timing(llm_instance)
 
             # bs #62: the element verifier's client is a clone of the agent's own with one
-            # retry, built only when custom actions will run (the handler is its only user).
+            # retry (the custom action's handler is its only user).
             # replace() copies dataclass fields only, so the clone does not inherit
             # the timing wrap above — time it into the same list, before Agent(...).
             verifier_llm = None
             verifier_state = "on"
             if not config.locator.enable_element_verifier:
                 verifier_state = "off (flag)"
-            elif not enable_custom_actions_flag:
-                verifier_state = "off (custom actions off)"
             else:
                 try:
                     verifier_llm = dataclasses.replace(llm_instance, max_retries=1)
@@ -832,19 +777,25 @@ def process_workflow_task(
                         f"Element verifier off: could not clone the model client ({type(e).__name__})"
                     )
 
-            use_vision = _resolve_use_vision(config.agent_vision_mode, enable_custom_actions_flag)
+            use_vision = _resolve_use_vision(config.agent_vision_mode)
+            show_the_whole_page()
             agent = Agent(
                 task=unified_objective,
                 browser_session=session,
                 llm=llm_instance,
                 use_vision=use_vision,
-                override_system_message=build_system_prompt(
-                    include_custom_action=enable_custom_actions_flag
-                ),
+                override_system_message=build_system_prompt(),
                 use_thinking=False,
                 calculate_cost=True,
                 use_judge=False,
+                # The agent opens the page as its first step, whatever addresses the prompt holds.
+                directly_open_url=False,
+                max_clickable_elements_length=MAX_LIST_CHARS,
             )
+            if config.llm.model_provider == "openrouter":
+                # browser-use turns vision off for any model name holding "deepseek"
+                # (agent/service.py:475); the models we run there do read images.
+                agent.settings.use_vision = use_vision
             if verifier_llm is not None:
                 # Its tokens must reach the usage summary; an untracked client is never used.
                 try:
@@ -868,61 +819,29 @@ def process_workflow_task(
             )
 
             # ========================================
-            # REGISTER CUSTOM ACTIONS (if enabled)
+            # REGISTER CUSTOM ACTIONS
             # ========================================
             # Register custom actions with the agent after creation.
             # The custom action will get the page object from browser_session during execution,
             # ensuring we use the SAME browser that's already open (no new browser instance needed).
             # This is the key strategy: validate locators using the existing browser_use browser.
-            custom_actions_enabled = False
-
-            if enable_custom_actions_flag:
-                logger.info("🔧 Attempting to register custom actions...")
-                # Pass None for page since the custom action will get it from browser_session during execution.
-                # Pass elements so the action handler can set is_done=True automatically when all
-                # expected element IDs have been processed, terminating the agent loop without
-                # relying on the LLM to call done() with the correct JSON format.
-                custom_actions_enabled = register_custom_actions(
-                    agent,
-                    page=None,
-                    elements=elements,
-                    secrets=secrets,
-                    user_query=user_query,
-                    verifier_llm=verifier_llm,
+            # Pass None for page since the custom action will get it from browser_session during execution.
+            # Pass elements so the action handler can set is_done=True automatically when all
+            # expected element IDs have been processed, terminating the agent loop without
+            # relying on the LLM to call done() with the correct JSON format.
+            if not register_custom_actions(
+                agent,
+                page=None,
+                elements=elements,
+                secrets=secrets,
+                user_query=user_query,
+                verifier_llm=verifier_llm,
+            ):
+                # Without our tool no element can be found: end here, before the agent costs a call.
+                raise RuntimeError(
+                    "Custom action registration failed, so no element could be looked up"
                 )
-
-                if custom_actions_enabled:
-                    logger.info("✅ Custom actions registered successfully")
-                    logger.info("   Agent can now call find_unique_locator action")
-                    logger.info(
-                        "   Custom action will use the existing browser_use browser for validation"
-                    )
-                    logger.info("   Using smart locator strategy (custom action mode)")
-                else:
-                    logger.warning("⚠️ Custom action registration failed")
-                    logger.warning("   Falling back to legacy workflow (JavaScript validation)")
-
-                    # Fall back to legacy mode
-                    unified_objective = build_workflow_prompt(
-                        user_query=user_query,
-                        url=url,
-                        elements=elements,
-                        include_custom_action=False,  # Fallback to legacy mode
-                        client_hints=client_config.system_prompt_additions,
-                    )
-                    agent.task = unified_objective
-                    agent.override_system_message = build_system_prompt(include_custom_action=False)
-                    # The escalation hook died with the failed registration —
-                    # 'auto' would leave the legacy agent permanently blind.
-                    # Mutating settings post-construction is browser-use's own
-                    # pattern (agent/service.py DeepSeek/XAI handling).
-                    agent.settings.use_vision = True
-                    logger.info(
-                        "✅ Agent prompts updated with legacy workflow instructions (full vision restored)"
-                    )
-            else:
-                logger.info("⏭️ Skipping custom action registration (disabled via config)")
-                logger.info("   Using legacy workflow mode")
+            logger.info("✅ Custom actions registered successfully")
 
             # Run the unified workflow
             logger.info("🤖 Starting unified Agent...")
@@ -1076,7 +995,7 @@ def process_workflow_task(
                         logger.warning(f"⚠️ Could not get usage from token_cost_service: {e}")
 
             # Check if agent actually used the custom action
-            if custom_actions_enabled and hasattr(agent_result, "history"):
+            if hasattr(agent_result, "history"):
                 custom_action_calls = 0
                 execute_js_calls = 0
                 for step in agent_result.history:
@@ -1128,23 +1047,21 @@ def process_workflow_task(
                 llm_call_count = len(agent_result.history)
                 logger.info(f"📊 METRIC: Total LLM calls in workflow: {llm_call_count}")
 
-            # Log custom action usage
-            logger.info(f"📊 METRIC: Custom actions enabled: {custom_actions_enabled}")
             logger.info(f"📊 METRIC: Workflow execution time: {execution_time:.2f}s")
 
             # ========================================
-            # EXTRACT RESULTS FROM CUSTOM ACTION METADATA (IF ENABLED)
+            # EXTRACT RESULTS FROM CUSTOM ACTION METADATA
             # ========================================
-            # When custom actions are enabled, results are stored directly in ActionResult.metadata
-            # This is the FASTEST path - no coordinate parsing, no Playwright extraction needed
+            # The only source of a result: what the model itself says, in done() or anywhere
+            # else, was never checked against the page and is not read.
             results_list = []
             # element_id -> the payload that was rejected below. Kept out of
             # results_list so a later successful call for the same element still
             # wins; read by the backfill to report WHY a locator is missing.
             rejected_payloads: dict = {}
 
-            if custom_actions_enabled and hasattr(agent_result, "history") and agent_result.history:
-                logger.info("🎯 Extracting results from custom action metadata (primary path)...")
+            if hasattr(agent_result, "history") and agent_result.history:
+                logger.info("🎯 Extracting results from custom action metadata...")
 
                 for idx, step in enumerate(agent_result.history):
                     if hasattr(step, "result") and step.result:
@@ -1205,629 +1122,13 @@ def process_workflow_task(
                     logger.info(
                         f"   🎉 Extracted {len(results_list)}/{len(elements)} elements via custom action metadata"
                     )
-                    logger.info(
-                        "   ⏭️  Skipping coordinate parsing and Playwright extraction (not needed)"
-                    )
                 else:
-                    logger.warning(
-                        "   ⚠️  No custom action results found in metadata - will try fallback methods"
-                    )
+                    logger.warning("   ⚠️  No custom action results found in metadata")
 
-            # results_list already initialized above after custom action extraction
-            workflow_completed = False
-
-            # OPTIMIZATION: When custom actions are enabled and we already have results, skip extraction
-            if custom_actions_enabled and results_list:
-                logger.info(
-                    f"✅ Already have {len(results_list)} results from custom actions - skipping coordinate-based extraction"
-                )
-                workflow_completed = len(results_list) == len(elements)
-            # Continue with existing result processing if needed
+            workflow_completed = len(results_list) == len(elements)
             logger.info(
                 f"📝 Workflow completed: {workflow_completed}, Results: {len(results_list)}"
             )
-
-            # Skip old JavaScript-based result parsing - we've already extracted locators using Playwright
-            # The old logic below is kept for backward compatibility but won't be executed
-            # since results_list is already populated
-
-            # OLD PARSING LOGIC (SKIPPED) - removed dead code that referenced undefined variables
-
-            # If no structured results, try to extract individual element results from history
-            # NOTE: When custom actions are enabled, we should already have results from the metadata extraction above
-            if not results_list:
-                if custom_actions_enabled:
-                    logger.warning(
-                        "⚠️ Custom actions enabled but no results extracted from metadata - trying fallback history parsing..."
-                    )
-                    logger.warning(
-                        "   This shouldn't normally happen - check custom action implementation"
-                    )
-                else:
-                    logger.warning(
-                        "No structured workflow results, attempting to extract from history..."
-                    )
-
-                # APPROACH 1: Extract actual result content from agent history
-                logger.info("   Approach 1: Extracting from agent history steps...")
-
-                # Build a list of all result strings from history
-                # CRITICAL: Try multiple ways to access the content to avoid double-escaping
-                result_strings = []
-                direct_results = []  # Store parsed results directly from tool execution
-
-                # DEBUG: Check what attributes agent_result has
-                logger.info(f"   🔍 agent_result type: {type(agent_result)}")
-                logger.info(
-                    f"   🔍 agent_result has all_results: {hasattr(agent_result, 'all_results')}"
-                )
-                logger.info(f"   🔍 agent_result has history: {hasattr(agent_result, 'history')}")
-
-                # Strategy 1: Try all_results attribute
-                if hasattr(agent_result, "all_results") and agent_result.all_results:
-                    for action_result in agent_result.all_results:
-                        # PRIORITY 1: Check for metadata attribute (custom actions)
-                        if hasattr(action_result, "metadata") and isinstance(
-                            action_result.metadata, dict
-                        ):
-                            if "element_id" in action_result.metadata:
-                                direct_results.append(action_result.metadata)
-                                continue
-
-                        # PRIORITY 2: Try result attribute
-                        if hasattr(action_result, "result") and action_result.result:
-                            if isinstance(action_result.result, dict):
-                                direct_results.append(action_result.result)
-                                continue
-                            content = str(action_result.result)
-                            if content not in result_strings:
-                                result_strings.append(content)
-
-                # Strategy 2: Try history attribute (MOST IMPORTANT for execute_js results)
-                if hasattr(agent_result, "history") and agent_result.history:
-                    logger.info(f"   ✅ Found history with {len(agent_result.history)} items")
-
-                    for idx, step in enumerate(agent_result.history):
-                        logger.info(f"   📋 history[{idx}] type: {type(step)}")
-                        logger.info(f"   📋 history[{idx}] has result: {hasattr(step, 'result')}")
-
-                        # PRIORITY 0: Check if step.result contains ActionResult objects with metadata
-                        if hasattr(step, "result") and step.result:
-                            logger.info(f"   🔍 history[{idx}].result type: {type(step.result)}")
-
-                            # step.result is a list of ActionResult objects
-                            if isinstance(step.result, list):
-                                logger.info(
-                                    f"   🔍 history[{idx}].result is a list with {len(step.result)} items"
-                                )
-                                for result_idx, action_result in enumerate(step.result):
-                                    logger.info(
-                                        f"   🔍 history[{idx}].result[{result_idx}] type: {type(action_result)}"
-                                    )
-                                    logger.info(
-                                        f"   🔍 history[{idx}].result[{result_idx}] has metadata: {hasattr(action_result, 'metadata')}"
-                                    )
-
-                                    if hasattr(action_result, "metadata") and isinstance(
-                                        action_result.metadata, dict
-                                    ):
-                                        logger.info(
-                                            f"   🎯 history[{idx}].result[{result_idx}].metadata is a dict! Direct access possible"
-                                        )
-                                        logger.info(
-                                            f"   🔍 metadata keys: {list(action_result.metadata.keys())}"
-                                        )
-                                        if "element_id" in action_result.metadata:
-                                            direct_results.append(action_result.metadata)
-                                            logger.info(
-                                                f"   ✅ Found element_id in history[{idx}].result[{result_idx}].metadata dict!"
-                                            )
-
-                            # If result is not a list, check if it has metadata directly
-                            elif hasattr(step.result, "metadata") and isinstance(
-                                step.result.metadata, dict
-                            ):
-                                logger.info(
-                                    f"   🎯 history[{idx}].result.metadata is a dict! Direct access possible"
-                                )
-                                if step.result.metadata and "element_id" in step.result.metadata:
-                                    logger.info(
-                                        f"   🔍 metadata keys: {list(step.result.metadata.keys())}"
-                                    )
-                                    direct_results.append(step.result.metadata)
-                                    logger.info(
-                                        f"   ✅ Found element_id in history[{idx}].result.metadata dict!"
-                                    )
-
-                        # Check for tool_results in state
-                        if hasattr(step, "state") and hasattr(step.state, "tool_results"):
-                            for tool_result in step.state.tool_results:
-                                # Check for metadata or dict
-                                if hasattr(tool_result, "metadata") and isinstance(
-                                    tool_result.metadata, dict
-                                ):
-                                    if "element_id" in tool_result.metadata:
-                                        direct_results.append(tool_result.metadata)
-                                        continue
-                                elif isinstance(tool_result, dict) and "element_id" in tool_result:
-                                    direct_results.append(tool_result)
-                                    continue
-                                elif hasattr(tool_result, "result") and isinstance(
-                                    tool_result.result, dict
-                                ):
-                                    if "element_id" in tool_result.result:
-                                        direct_results.append(tool_result.result)
-                                        continue
-
-                # Strategy 3: If still nothing, try converting entire agent_result to string as last resort
-                if not result_strings and not direct_results:
-                    result_strings.append(str(agent_result))
-
-                # PRIORITY: If we found direct dict results, use them immediately!
-                if direct_results:
-                    logger.info(
-                        f"   🎉 Found {len(direct_results)} direct dict results (NO PARSING NEEDED)!"
-                    )
-                    for direct_result in direct_results:
-                        elem_id = direct_result.get("element_id")
-                        if _refusal_stands(rejected_payloads, elem_id, direct_result):
-                            continue
-                        # Same gate as the primary path: a found claim without a
-                        # locator is not a result. Accepting one here would let
-                        # it be counted as successful with best_locator None.
-                        if (
-                            elem_id
-                            and direct_result.get("found")
-                            and direct_result.get("best_locator")
-                        ):
-                            existing_idx = next(
-                                (
-                                    i
-                                    for i, r in enumerate(results_list)
-                                    if r.get("element_id") == elem_id
-                                ),
-                                None,
-                            )
-                            if existing_idx is not None:
-                                # Replace existing result (agent retry/correction)
-                                old_locator = results_list[existing_idx].get("best_locator")
-                                new_locator = direct_result.get("best_locator")
-                                logger.info(
-                                    f"   🔄 Replacing {elem_id}: '{old_locator}' → '{new_locator}' (agent retry/correction)"
-                                )
-                                results_list[existing_idx] = direct_result
-                            else:
-                                # First occurrence, add it
-                                results_list.append(direct_result)
-                                logger.info(
-                                    f"   ✅ Direct access: {elem_id} (best_locator: {direct_result.get('best_locator')})"
-                                )
-                        elif elem_id and not (
-                            # Same rule as the primary path: a refusal keeps an earlier rejection.
-                            direct_result.get("evidence") == "none" and elem_id in rejected_payloads
-                        ):
-                            rejected_payloads[elem_id] = direct_result
-
-                    # If we got all elements via direct access, we're completely done!
-                    if len(results_list) == len(elements):
-                        logger.info(
-                            f"   🏆 All {len(elements)} elements extracted via DIRECT ACCESS (fastest path)!"
-                        )
-                        # Early exit - skip all string parsing and jump to re-ranking
-                        # No need to process result_strings, extract JSON, or check history
-                        logger.info(
-                            "   ⏭️  Skipping all fallback extraction methods (100% success via direct access)"
-                        )
-                    else:
-                        # Only do string parsing if we're missing elements
-                        logger.info(
-                            f"   ⚠️  Missing {len(elements) - len(results_list)} elements, will try string-based extraction..."
-                        )
-
-                # Combine all result strings (needed for extraction functions)
-                full_result_str = "\n".join(result_strings)
-
-                # Only process strings if we don't have all elements yet
-                if len(results_list) < len(elements):
-                    logger.info(
-                        f"   Collected {len(result_strings)} result strings, total length: {len(full_result_str)} characters"
-                    )
-
-                    # ROBUST EXTRACTION: Leverage "Result:" pattern from browser_use library
-                    # The browser_use library ALWAYS prints "Result: {json}" after JavaScript execution
-                    # This is the most reliable source of locator data
-                    logger.info("   🎯 Strategy: Extract from 'Result:' lines (most reliable)")
-
-                    # STRATEGY 1: Extract from "Result:" lines (MOST RELIABLE)
-                    # STRATEGY 2: Extract any JSON with element_id (FALLBACK)
-                    # (Functions defined at module level: _extract_from_result_lines, _extract_all_element_jsons)
-
-                    # Try Strategy 1 first (Result: lines)
-                    result_line_jsons = _extract_from_result_lines(full_result_str)
-                    if result_line_jsons:
-                        logger.info(
-                            f"   ✅ Extracted {len(result_line_jsons)} JSON blocks from 'Result:' lines"
-                        )
-                        extracted_jsons = result_line_jsons
-                    else:
-                        # Try Strategy 2 (any JSON with element_id)
-                        extracted_jsons = _extract_all_element_jsons(full_result_str)
-                        if extracted_jsons:
-                            logger.info(
-                                f"   ✅ Extracted {len(extracted_jsons)} JSON blocks (fallback method)"
-                            )
-                        else:
-                            extracted_jsons = []
-
-                    # Try to parse extracted JSONs directly
-                    if extracted_jsons:
-                        logger.info("   🚀 Attempting direct JSON parsing...")
-                        for json_str in extracted_jsons:
-                            if not json_str:
-                                continue
-
-                            try:
-                                parsed = json.loads(json_str)
-                                if not isinstance(parsed, dict):
-                                    continue
-
-                                elem_id = parsed.get("element_id")
-                                if _refusal_stands(rejected_payloads, elem_id, parsed):
-                                    continue
-                                if elem_id and parsed.get("found"):
-                                    # CRITICAL: Use validated locators from agent if available
-                                    # The agent now validates locators during execution (while browser is open)
-                                    # This is more reliable than validating after browser closes
-
-                                    # Initialize variables at the top level to avoid UnboundLocalError
-                                    dom_attrs = parsed.get("dom_attributes", {})
-                                    dom_id = parsed.get("dom_id") or dom_attrs.get("id")
-                                    generated_locators = []
-
-                                    # Check if agent already validated locators
-                                    if "locators" in parsed and parsed["locators"]:
-                                        # Agent provided locators - verify they were actually validated
-                                        generated_locators = parsed["locators"]
-                                        logger.info(
-                                            f"   📋 Received {len(generated_locators)} locators from agent"
-                                        )
-
-                                        # Add priority field if missing and verify validation status
-                                        priority_map = {
-                                            "id": 1,
-                                            "data-testid": 2,
-                                            "name": 3,
-                                            "css-class": 7,
-                                        }
-
-                                        actually_validated_count = 0
-                                        for loc in generated_locators:
-                                            if "priority" not in loc:
-                                                loc["priority"] = priority_map.get(
-                                                    loc.get("type"), 10
-                                                )
-
-                                            # CRITICAL: Only mark as valid if it's unique (count=1)
-                                            # For test automation, only unique locators are usable
-                                            if loc.get("validated") and "count" in loc:
-                                                # Has validation data from JavaScript
-                                                count = loc.get("count", 0)
-                                                loc["unique"] = count == 1
-                                                # ONLY unique locators are valid for testing
-                                                loc["valid"] = count == 1
-                                                loc["validated"] = True
-                                                actually_validated_count += 1
-
-                                                if count == 1:
-                                                    status = "✅ VALID & UNIQUE"
-                                                elif count == 0:
-                                                    status = "❌ NOT FOUND"
-                                                else:
-                                                    status = (
-                                                        f"❌ INVALID - {count} matches (not unique)"
-                                                    )
-
-                                                logger.info(
-                                                    f"      {loc['type']}: {loc['locator']} → {status} (agent-validated)"
-                                                )
-                                            else:
-                                                # No validation data - mark as unvalidated
-                                                loc["validated"] = False
-                                                loc["unique"] = False
-                                                loc["valid"] = False
-                                                logger.warning(
-                                                    f"      {loc['type']}: {loc['locator']} → ⚠️ No validation data"
-                                                )
-
-                                        logger.info(
-                                            f"   ✅ {actually_validated_count}/{len(generated_locators)} locators have validation data"
-                                        )
-                                    else:
-                                        # Fallback: Generate locators from DOM attributes
-                                        logger.info(
-                                            "   ⚠️ No pre-validated locators, generating from DOM attributes..."
-                                        )
-
-                                        # Priority 1: ID
-                                        if dom_id:
-                                            generated_locators.append(
-                                                {
-                                                    "type": "id",
-                                                    "locator": f"id={dom_id}",
-                                                    "priority": 1,
-                                                    # Assume unique/valid but not validated yet
-                                                    "unique": None,  # Unknown until validated
-                                                    "valid": None,  # Unknown until validated
-                                                    "validated": False,  # Not yet validated
-                                                }
-                                            )
-
-                                        # Priority 2: data-testid
-                                        if dom_attrs.get("data-testid"):
-                                            generated_locators.append(
-                                                {
-                                                    "type": "data-testid",
-                                                    "locator": f"data-testid={dom_attrs['data-testid']}",
-                                                    "priority": 2,
-                                                    "unique": None,
-                                                    "valid": None,
-                                                    "validated": False,
-                                                }
-                                            )
-
-                                        # Priority 3: name
-                                        if dom_attrs.get("name"):
-                                            generated_locators.append(
-                                                {
-                                                    "type": "name",
-                                                    "locator": f"name={dom_attrs['name']}",
-                                                    "priority": 3,
-                                                    "unique": None,
-                                                    "valid": None,
-                                                    "validated": False,
-                                                }
-                                            )
-
-                                        # Priority 4: CSS class (if available)
-                                        if dom_attrs.get("class"):
-                                            first_class = (
-                                                dom_attrs["class"].split()[0]
-                                                if dom_attrs["class"]
-                                                else None
-                                            )
-                                            if first_class:
-                                                element_type = parsed.get("element_type", "div")
-                                                generated_locators.append(
-                                                    {
-                                                        "type": "css-class",
-                                                        "locator": f"{element_type}.{first_class}",
-                                                        "priority": 7,
-                                                        "unique": None,
-                                                        "valid": None,
-                                                        "validated": False,
-                                                    }
-                                                )
-
-                                    # No Playwright page here to re-validate against:
-                                    # CDP page access went with the locator
-                                    # pipelines (5867f33). The locators arrive
-                                    # already validated by the browser-service
-                                    # engine, which owns that step now.
-                                    logger.info(
-                                        f"   ⚠️ Page not available, skipping validation for {elem_id} (trusting browser_use)"
-                                    )
-
-                                # Select best locator - ONLY use validated, unique, valid locators
-                                # valid=True means count=1 (unique and usable for testing)
-                                validated_unique = [
-                                    loc
-                                    for loc in generated_locators
-                                    if loc.get("validated")
-                                    and loc.get("unique")
-                                    and loc.get("valid")
-                                ]
-
-                                if validated_unique:
-                                    # Found valid unique locators - select best by priority
-                                    best_locator = min(
-                                        validated_unique, key=lambda x: x["priority"]
-                                    )["locator"]
-                                    logger.info(
-                                        f"   ✅ Selected VALID unique locator: {best_locator}"
-                                    )
-                                else:
-                                    # No valid unique locators found — report why.
-                                    best_locator = None
-
-                                    # Log why we couldn't find a valid locator
-                                    if generated_locators:
-                                        non_unique = [
-                                            loc
-                                            for loc in generated_locators
-                                            if loc.get("validated") and loc.get("count", 0) > 1
-                                        ]
-                                        not_found = [
-                                            loc
-                                            for loc in generated_locators
-                                            if loc.get("validated") and loc.get("count", 0) == 0
-                                        ]
-                                        not_validated = [
-                                            loc
-                                            for loc in generated_locators
-                                            if not loc.get("validated")
-                                        ]
-
-                                        if non_unique:
-                                            logger.error(
-                                                f"   ❌ No valid locator: {len(non_unique)} locators are not unique"
-                                            )
-                                        if not_found:
-                                            logger.error(
-                                                f"   ❌ No valid locator: {len(not_found)} locators not found on page"
-                                            )
-                                        if not_validated:
-                                            logger.warning(
-                                                f"   ⚠️ {len(not_validated)} locators were not validated"
-                                            )
-                                    else:
-                                        logger.error(f"   ❌ No locators generated for {elem_id}")
-
-                                # Find element description
-                                elem_desc = next(
-                                    (
-                                        e.get("description")
-                                        for e in elements
-                                        if e.get("id") == elem_id
-                                    ),
-                                    "Unknown element",
-                                )
-
-                                # Build result with locators
-                                result = {
-                                    "element_id": elem_id,
-                                    "description": elem_desc,
-                                    "found": True,
-                                    "best_locator": best_locator,
-                                    "all_locators": generated_locators,
-                                    "element_info": {
-                                        "id": dom_id,
-                                        "tagName": parsed.get("element_type", ""),
-                                        "text": parsed.get("visible_text", ""),
-                                        "className": dom_attrs.get("class", ""),
-                                        "name": dom_attrs.get("name", ""),
-                                        "testId": dom_attrs.get("data-testid", ""),
-                                    },
-                                    "coordinates": parsed.get("coordinates", {}),
-                                    "validation_summary": {
-                                        "total_generated": len(generated_locators),
-                                        "valid": sum(
-                                            1 for loc in generated_locators if loc.get("valid")
-                                        ),
-                                        "unique": sum(
-                                            1 for loc in generated_locators if loc.get("unique")
-                                        ),
-                                        "validated": sum(
-                                            1 for loc in generated_locators if loc.get("validated")
-                                        ),
-                                        "best_type": generated_locators[0]["type"]
-                                        if generated_locators
-                                        else None,
-                                    },
-                                }
-
-                                # Check if we already have this element
-                                existing_idx = next(
-                                    (
-                                        i
-                                        for i, r in enumerate(results_list)
-                                        if r.get("element_id") == elem_id
-                                    ),
-                                    None,
-                                )
-                                if existing_idx is not None:
-                                    # Replace existing result (agent retry/correction)
-                                    old_locator = results_list[existing_idx].get("best_locator")
-                                    logger.info(
-                                        f"   🔄 Replacing {elem_id}: '{old_locator}' → '{best_locator}' (agent retry/correction)"
-                                    )
-                                    results_list[existing_idx] = result
-                                else:
-                                    # First occurrence, add it
-                                    results_list.append(result)
-                                    logger.info(
-                                        f"   ✅ Directly parsed and added {elem_id} (best_locator: {best_locator})"
-                                    )
-                            except json.JSONDecodeError as e:
-                                logger.debug(f"   Failed to parse JSON directly: {e}")
-                                # Will fall back to pattern matching below
-
-                    # If we got all elements via direct parsing, we're done!
-                    if len(results_list) == len(elements):
-                        logger.info(
-                            f"   🎉 All {len(elements)} elements extracted via direct JSON parsing!"
-                        )
-                        # Skip pattern matching - we have everything we need
-                        # Jump directly to re-ranking section
-                        logger.info(
-                            "   ⏭️  Skipping string-based extraction (all elements found via direct access)"
-                        )
-
-                # ONLY do string-based extraction if we don't have all elements yet
-                if len(results_list) < len(elements):
-                    logger.info(
-                        f"   🔍 Missing {len(elements) - len(results_list)} elements, trying string-based extraction..."
-                    )
-                else:
-                    logger.info(
-                        "   ✅ All elements found via direct access, skipping string parsing"
-                    )
-                    # Skip to re-ranking by using a flag or just not entering the loop
-                    # We'll just make the loop conditional
-
-                # Only run pattern matching if we're missing elements
-                if len(results_list) < len(elements):
-                    # Check which elements we're still missing
-                    missing_ids = [
-                        e.get("id")
-                        for e in elements
-                        if not any(r.get("element_id") == e.get("id") for r in results_list)
-                    ]
-                    logger.info(
-                        f"   🔍 Looking for {len(missing_ids)} missing elements: {missing_ids}"
-                    )
-
-                    for elem in elements:
-                        elem_id = elem.get("id")
-
-                        # Skip if we already have this element
-                        if any(r.get("element_id") == elem_id for r in results_list):
-                            continue
-
-                        # Check multiple patterns (with and without space after colon)
-                        patterns_to_check = [
-                            f'"element_id":"{elem_id}"',
-                            f'"element_id": "{elem_id}"',
-                            f"'element_id':'{elem_id}'",
-                            f"'element_id': '{elem_id}'",
-                        ]
-
-                        found = any(pattern in full_result_str for pattern in patterns_to_check)
-
-                        if not found:
-                            logger.warning(f"   ⚠️  '{elem_id}' not found in result string")
-                            continue
-
-                        # Element found in result string - extract JSON data
-                        try:
-                            elem_data = extract_json_for_element(full_result_str, elem_id)
-                            if elem_data and _refusal_stands(rejected_payloads, elem_id, elem_data):
-                                continue
-                            # Same gate as the other two paths.
-                            if (
-                                elem_data
-                                and elem_data.get("found")
-                                and elem_data.get("best_locator")
-                            ):
-                                existing_idx = next(
-                                    (
-                                        i
-                                        for i, r in enumerate(results_list)
-                                        if r.get("element_id") == elem_id
-                                    ),
-                                    None,
-                                )
-                                if existing_idx is None:
-                                    # First occurrence, add it
-                                    results_list.append(elem_data)
-                                    logger.info(f"   ✅ Extracted {elem_id} from result string")
-                            elif elem_data:
-                                rejected_payloads[elem_id] = elem_data
-                        except Exception as e:
-                            logger.exception(f"   ❌ Exception extracting {elem_id}: {e}")
-                else:
-                    logger.info(
-                        "   ⏭️  String-based extraction skipped (all elements already found)"
-                    )
 
             # Elements still missing an entry — none extracted, or only some — are
             # backfilled once, below, after the re-rank and validation passes (both
@@ -2224,7 +1525,7 @@ def process_workflow_task(
 
             # Backfill the elements that produced no entry at all: one the agent
             # never called find_unique_locator for, and one it reported as
-            # found=False (the extractors above only record found payloads).
+            # found=False (the extraction above only records found payloads).
             # Without this they are indistinguishable from elements that were
             # never requested, and `failed` below can only ever be 0.
             reported_ids = {r.get("element_id") for r in results_list}
@@ -2232,28 +1533,7 @@ def process_workflow_task(
                 elem_id = elem.get("id")
                 if elem_id in reported_ids:
                     continue
-                record = {
-                    "element_id": elem_id,
-                    "description": elem.get("description"),
-                    "found": False,
-                    "error": "No locator reported by the agent",
-                    "validated": False,
-                    "count": 0,
-                    "unique": False,
-                    "valid": False,
-                    "validation_method": "playwright",
-                    "metrics": {
-                        "execution_time": 0,
-                        "estimated_llm_calls": 0,
-                        "estimated_cost": 0,
-                        # False, not the custom_actions_enabled FLAG:
-                        # record_workflow_metrics and the NL backend's tool both
-                        # tally this key to report how many elements the custom
-                        # action resolved. An element with no result resolved
-                        # nothing, whether or not the action was available.
-                        "custom_action_used": False,
-                    },
-                }
+                record = _not_found_record(elem, "No locator reported by the agent")
                 rejected = rejected_payloads.get(elem_id)
                 if rejected:
                     # Keep the engine's own diagnosis — error, error_type,
@@ -2316,7 +1596,6 @@ def process_workflow_task(
                     if len(elements) > 0
                     else "N/A"
                 )
-                logger.info(f"Custom actions enabled: {custom_actions_enabled}")
                 logger.info(f"Total execution time: {execution_time:.2f}s")
                 logger.info(
                     f"Average time per element: {execution_time / len(elements):.2f}s"
@@ -2475,7 +1754,7 @@ def process_workflow_task(
                     "avg_llm_calls_per_element": llm_call_count / len(elements)
                     if len(elements) > 0
                     else 0,
-                    "custom_actions_enabled": custom_actions_enabled,
+                    "custom_actions_enabled": True,  # always; NLRF reads the field
                     # Actual token usage from browser-use
                     "total_tokens": token_usage["total_tokens"],
                     "input_tokens": token_usage["input_tokens"],
@@ -2508,7 +1787,7 @@ def process_workflow_task(
                 "success": False,
                 "workflow_mode": True,
                 "error": str(e),
-                "results": [],
+                "results": [],  # nobody looked, so no element is "not found"
                 "summary": {
                     "total_elements": len(elements),
                     "successful": 0,

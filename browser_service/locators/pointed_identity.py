@@ -7,18 +7,31 @@ never "the smallest indexed box around the point", which on TodoMVC was the whol
 control at or above it.
 
 ``proven`` (D2) is the identity gate's test: a locator ships for a performed step only when it
-lands on the target or on one allowlisted relation of it (``RELATION_JS``).
+lands on the target or on one allowlisted relation of it (``RELATION_JS``). For a control, "the one
+control of its kind beside it" must itself be a form field: a click on the <label> of nothing, the
+button or the link beside a checkbox ticks nothing (d19).
+
+``sole_content`` is the gate's last word for a click: an entry and the one element that holds all its
+text act as one (d23, d25). It answers after the second search, so a better locator wins.
+
+``index_or_point`` (d02, d21, d05) says which element is meant when the agent's number names one and its
+own point, with the exact text, lies on another.
+
+``text_belongs`` tells the gate, after a refusal, whether the agent's text is the pointed control's own
+text or the name of the row its checkbox stands in, so that one more search can aim at it (d24, d25).
 
 ``point_only`` (D4) names a locate-only pick the point alone found; ``count_inner_controls`` (D6)
 tells a single control from a container of controls for the element verifier's silence rule.
 
 ``empty_named_target`` (bs #72's one exception, weekly d21) lets a wordless read through when its
-candidate names exactly one EMPTY display element that is visibly rendered.
+candidate names exactly one EMPTY display element that is visibly rendered; ``empty_point_address``
+takes the empty display under the agent's point when it named nothing.
 
-Referenced by: agent/registration.py, agent/actions.py
+Referenced by: agent/registration.py, agent/actions.py, locators/list_read.py
 Depends on: locators/smart_locator.py (the open-shadow-aware hit-test helper),
     locators/frame_locator.py, locators/validation.py, locators/action_fit.py,
-    locators/css_tokens.py
+    locators/css_tokens.py, locators/hidden_value.py, locators/read_target.py
+    (PAINTED_JS, OWN_TEXT_JS, the text comparison, structural_address)
 """
 
 import asyncio
@@ -26,6 +39,14 @@ import asyncio
 from browser_service.locators.action_fit import IDENTITY_ACTIONS
 from browser_service.locators.css_tokens import robot_safe
 from browser_service.locators.frame_locator import strip_frame
+from browser_service.locators.hidden_value import HIDES_VALUE_JS
+from browser_service.locators.read_target import (
+    OWN_TEXT_JS,
+    PAINTED_JS,
+    normalize_text,
+    own_texts_match,
+    structural_address,
+)
 from browser_service.locators.smart_locator import _SHADOW_DOM_HELPER_JS
 from browser_service.locators.validation import convert_to_playwright_locator
 
@@ -111,6 +132,24 @@ RELATION_JS = f"""
     // The one control of its kind beside the target. A container is never proven, and neither
     // is the body: an overlay's common ancestor with any page control is the body.
     if (nearestControl(el) !== el) return '';
+    // The button that sends a form never stands for its file field; a "Browse" outside a form does.
+    const by = nearestControl(t);
+    if (el.type === 'file' && by && by.form && ['submit', 'image'].includes(by.type)) return '';
+    // Beside a control only a form field stands for it: a label of nothing, a button or a link does
+    // not act on it. Kept: a drawn switch (a label with no text), a label around or inside the target
+    // whose control, if any, is inside the target, and a combobox with its own text field, either way
+    // round (Select2, vue-select): one widget.
+    if (isControl(t) && t.localName !== 'label'
+        && !['input', 'select', 'textarea'].includes(el.localName)) {{
+        const drawn = !el.textContent.trim();
+        const nested = (el.contains(t) || t.contains(el)) && (!el.control || t.contains(el.control));
+        const field = 'input:is(:not([type]), [type=text], [type=search]), textarea, '
+            + '[role=textbox], [role=searchbox]';
+        const combo = (o, i) => o.getAttribute('role') === 'combobox' && o.contains(i)
+            && i.matches(field);
+        if (!combo(el, t) && !combo(t, el)
+            && (el.localName !== 'label' || !(drawn || nested))) return '';
+    }}
     const above = [];
     for (let n = t, d = 0; n && d <= 3; n = n.parentElement, d++) above.push(n);
     let lca = null;
@@ -123,6 +162,118 @@ RELATION_JS = f"""
     const mine = kind(el);
     const same = [lca, ...lca.querySelectorAll(el.localName)].filter((n) => kind(n) === mine);
     return same.length === 1 ? 'only-control' : '';
+}}
+"""
+
+# A click on ``el`` acts on ``t`` because one is the other's sole content: one holds the other, both
+# show the same text, neither is a field, no other control is in the outer one, and the middle of
+# ``el`` (where Playwright clicks) lands in ``t``. Nothing else is drawn in the outer one either: a
+# close cross drawn by CSS is no control, and the agent that pointed at the entry may have meant it.
+# ``hit``, the element under the agent's own point, settles that when it lies on ``el``. ``anchor``
+# (the step's row) must be in the text of the row the pair stands in. A shadow root's content cannot
+# be judged: refused.
+_SOLE_CONTENT_JS = f"""
+(el, {{t, hit, anchor}}) => {{
+    {_SHADOW_DOM_HELPER_JS}
+    {_NEAREST_CONTROL_JS}
+    {PAINTED_JS}
+    const [outer, inner] = el.contains(t) ? [el, t] : [t, el];
+    if (!el.isConnected || outer === inner || !outer.contains(inner)) return false;
+    if (['body', 'html'].includes(outer.localName)) return false;
+    const inside = [...outer.querySelectorAll('*')];
+    if (outer.getRootNode() instanceof ShadowRoot) return false;
+    if ([outer, ...inside].some((n) => n.shadowRoot || customElements.get(n.localName))) return false;
+    const FIELDS = ['textbox', 'searchbox', 'combobox', 'spinbutton', 'slider'];
+    const field = (n) => n.matches('input, textarea, select') || n.isContentEditable
+        || FIELDS.includes((n.getAttribute('role') || '').trim().toLowerCase());
+    if (field(outer) || field(inner)) return false;
+    if (inside.some((n) => n !== inner && isControl(n))) return false;
+    const text = (n) => (n.innerText || '').replace(/\\s+/g, ' ').trim();
+    if (!text(outer) || text(outer) !== text(inner)) return false;
+    const row = text(outer.closest('tr, li, [role=row], [role=listitem]') || outer).toLowerCase();
+    if (!row.includes((anchor || '').replace(/\\s+/g, ' ').trim().toLowerCase())) return false;
+    const box = el.getClientRects()[0];
+    if (!box) return false;
+    const landed = getElementFromPointWithShadow(
+        document, box.left + box.width / 2, box.top + box.height / 2);
+    if (!landed || !t.contains(landed)) return false;
+    if (hit && el.contains(hit)) return true;
+    if (getComputedStyle(outer).backgroundImage !== 'none' || pseudoDrawn(outer)) return false;
+    return !inside.some((n) => isSeen(n) && (n.matches(PICTURES) || pseudoDrawn(n)
+        || (n !== inner && (fillDrawn(getComputedStyle(n)) || edgeDrawn(getComputedStyle(n))))));
+}}
+"""
+
+# The page's own hit test in the middle of ``el``: ``t``, or an element inside it.
+_POINTER_LANDS_ON_JS = f"""
+(el, t) => {{
+    {_SHADOW_DOM_HELPER_JS}
+    const box = el.getBoundingClientRect();
+    const hit = getElementFromPointWithShadow(
+        document, box.left + box.width / 2, box.top + box.height / 2);
+    return !!hit && t.contains(hit);
+}}
+"""
+
+# The texts ``i``, the element the agent's number names, and ``hit``, the element under its point, show,
+# each with its nearest control; null when the number stands whatever they say: one holds the other,
+# ``i`` is a field or shows no text (an icon in the row the text names), the point is on plain text or on a
+# <label> beside a control of another kind (a caption), or one of them is in a shadow root (the finder
+# cannot address it).
+_INDEX_OR_POINT_JS = f"""
+(i, hit) => {{
+    {_NEAREST_CONTROL_JS}
+    const texts = {OWN_TEXT_JS};
+    if (!i.isConnected || !hit.isConnected) throw new Error('detached');
+    if ([i, hit].some((n) => n.getRootNode() instanceof ShadowRoot)) return null;
+    const control = nearestControl(hit), mine = nearestControl(i);
+    if ((control || hit).contains(i) || i.contains(hit)) return null;
+    const captioned = i.matches('input') && ['button', 'submit', 'reset'].includes(i.type);
+    const FIELDS = ['textbox', 'searchbox', 'combobox', 'spinbutton', 'slider'];
+    const field = (n) => n.matches('input, textarea, select') || n.isContentEditable
+        || FIELDS.includes((n.getAttribute('role') || '').trim().toLowerCase());
+    if (!captioned && field(mine || i)) return null;
+    if (!(captioned ? i.value : i.innerText || '').trim()) return null;
+    if (mine && (!control || (control.localName === 'label' && mine.localName !== 'label'))) return null;
+    return {{
+        pointed: [...texts(hit), ...texts(control || hit)],
+        indexed: [...texts(i), ...texts(mine || i)],
+    }};
+}}
+"""
+
+# Whose text is ``want`` (whitespace folded, any letter case)? {how: 'own-text', role, tag}: the
+# target control's own; {how: 'row-text'}: ``boxStep`` and the target is a wordless checkbox / radio /
+# switch, the only control of its kind in its row, and an element of that row has exactly that text;
+# null: neither, or ``anchor`` (the step's row) is not in the text of the target's row, or of the target
+# when it stands in no row: the agent pointed into another row. A value is read only from a button-type
+# input, and a secret-marked field never.
+_TEXT_BELONGS_JS = f"""
+(t, {{want, anchor, boxStep}}) => {{
+    {_NEAREST_CONTROL_JS}
+    const hides = {HIDES_VALUE_JS};
+    const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+    const role = (n) => (n.getAttribute('role') || '').trim().toLowerCase();
+    const type = (n) => (typeof n.type === 'string' ? n.type : '');
+    const text = norm(want);
+    if (!text || !isControl(t) || hides(t)) return null;
+    const captioned = t.localName === 'input' && ['button', 'submit', 'reset'].includes(type(t));
+    const own = norm(captioned ? t.value : t.innerText);
+    const row = t.closest('tr, li, [role=row], [role=listitem]');
+    if (!(row ? norm(row.innerText) : own).includes(norm(anchor))) return null;
+    if (own === text) {{
+        const aria = role(t) || (t.localName === 'a' ? 'link' : 'button');
+        return {{how: 'own-text', role: aria, tag: t.localName}};
+    }}
+    const box = (t.localName === 'input' && ['checkbox', 'radio'].includes(type(t)))
+        || ['checkbox', 'radio', 'switch'].includes(role(t));
+    if (!boxStep || !box || own || !row) return null;
+    const kind = (n) => [n.localName, type(n), role(n)].join('|');
+    if ([...row.querySelectorAll(t.localName)].filter((n) => kind(n) === kind(t)).length !== 1) {{
+        return null;
+    }}
+    const named = [...row.querySelectorAll('*')].some((n) => norm(n.innerText) === text && !hides(n));
+    return named ? {{how: 'row-text'}} : null;
 }}
 """
 
@@ -283,6 +434,66 @@ async def proven(
         return False, "unreadable"
 
 
+async def sole_content(
+    page,
+    iframe_context: str | None,
+    locator: str,
+    target,
+    agent_point: tuple[float, float] | None,
+    row_anchor: str | None = None,
+) -> bool:
+    """True when a click on ``locator``'s one match acts on ``target`` because one is the other's sole
+    content (``_SOLE_CONTENT_JS``). ``agent_point``: the agent's own point in viewport pixels, None
+    when it is not known. ``row_anchor``: the text that names the step's row. Any read error is False.
+    Never raises."""
+    try:
+        root = page.frame_locator(iframe_context) if iframe_context else page
+        matches = root.locator(
+            convert_to_playwright_locator(strip_frame(locator, iframe_context))[0]
+        )
+        if await matches.count() != 1:
+            return False
+        hit = await _hit_at(page, iframe_context, agent_point) if agent_point else None
+        element = await matches.element_handle(timeout=XPATH_TIMEOUT_MS)
+        args = {"t": target, "hit": hit, "anchor": row_anchor}
+        return bool(await element.evaluate(_SOLE_CONTENT_JS, args))
+    except Exception:
+        return False
+
+
+async def pointer_lands_on(page, iframe_context: str | None, locator: str, target) -> bool:
+    """True when the pointer over the middle of ``locator``'s one match is over ``target`` too: a hover
+    there is a hover on ``target``, whichever of the two holds the other. Any read error is False.
+    Never raises."""
+    try:
+        root = page.frame_locator(iframe_context) if iframe_context else page
+        selector = convert_to_playwright_locator(strip_frame(locator, iframe_context))[0]
+        element = await root.locator(selector).element_handle(timeout=XPATH_TIMEOUT_MS)
+        return bool(await element.evaluate(_POINTER_LANDS_ON_JS, target))
+    except Exception:
+        return False
+
+
+async def index_or_point(indexed, hit, text: str) -> str | None:
+    """Which element a call means whose number and point are two elements. "point": ``hit`` shows exactly
+    ``text`` (letter case and spaces aside) and ``indexed`` does not; "both": both show it, nobody can
+    say; None: the number stands (``_INDEX_OR_POINT_JS``). Both handles must live in one document.
+    Raises when they cannot be read."""
+    texts = await indexed.evaluate(_INDEX_OR_POINT_JS, hit)
+    wanted = normalize_text(text)
+    if not texts or not wanted or wanted not in map(normalize_text, texts["pointed"]):
+        return None
+    return "both" if own_texts_match(texts["indexed"], text) else "point"
+
+
+async def text_belongs(target, text: str, row_anchor: str | None, box_step: bool) -> dict | None:
+    """How ``text`` belongs to the pointed control (``_TEXT_BELONGS_JS``), or None. ``row_anchor``: the
+    text that names the step's row. ``box_step``: the step is a checkbox / radio / switch step. Raises
+    when the element cannot be read."""
+    args = {"want": text, "anchor": row_anchor, "boxStep": box_step}
+    return await target.evaluate(_TEXT_BELONGS_JS, args)
+
+
 async def _named(handle) -> str:
     """``<tag id=… type=… role=… class=…> at (x, y)``: the box centre in viewport pixels tells two
     alike elements apart (no text or value is read). No box (hidden): the tag alone."""
@@ -323,6 +534,37 @@ async def empty_named_target(search_root, candidate_locator: str | None) -> bool
         return bool(await matches.evaluate(_EMPTY_DISPLAY_JS, timeout=XPATH_TIMEOUT_MS))
     except Exception:
         return False
+
+
+# Its own text cannot be read from outside: in an open shadow root, or a host of one.
+_SHADOW_PART_JS = """el => el.getRootNode() instanceof ShadowRoot || !!el.shadowRoot
+    || !!customElements.get(el.localName)"""
+
+
+async def empty_point_address(
+    page,
+    iframe_context: str | None,
+    candidate_locator: str | None,
+    point: tuple[float, float],
+) -> str | None:
+    """The value-free address of the EMPTY display (``_EMPTY_DISPLAY_JS``) under the agent's ``point``,
+    for a wordless read; None when there is none, it is in a shadow root, or ``candidate_locator``
+    names something: a candidate that matches nothing counts as none, one that cannot be read does
+    not. Never raises."""
+    try:
+        root = page.frame_locator(iframe_context) if iframe_context else page
+        candidate = (candidate_locator or "").strip()
+        if candidate and await root.locator(convert_to_playwright_locator(candidate)[0]).count():
+            return None
+        hit = await _hit_at(page, iframe_context, point)
+        if hit is None or await hit.evaluate(_SHADOW_PART_JS):
+            return None
+        if not await hit.evaluate(_EMPTY_DISPLAY_JS):
+            return None
+        address = await structural_address(root, hit, "")
+        return address["locator"] if address else None
+    except Exception:
+        return None
 
 
 def point_only(element_data, expected_text, locate_only, action, is_collection) -> bool:

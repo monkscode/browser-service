@@ -25,14 +25,16 @@ Tests:
   - An element the agent never reports is backfilled as failed, success False
   - A found=False payload is counted as a failure rather than dropped
   - The engine's own failure reason survives into the emitted result
-  - A found payload with no locator is a failure on every extraction path
+  - A found payload with no locator is a failure
+  - What the model says in done() is no result, in any shape
   - A success wins over a failure for the same element, in either order
   - A locator for an unrequested id does not stand in for a missing one
   - Re-ranking promotes the stable id locator over a volatile xpath
   - The id-priority check reads a framed id locator as an id, not as a violation
   - max_steps scales with element count
   - Vision mode: 'auto' excludes the screenshot action, 'on' does not
-  - Failed custom-action registration falls back to legacy prompts with vision
+  - A failed custom-action registration fails the run before the agent starts
+  - The old enable_custom_actions switch is accepted and ignored
   - Token usage is read from agent history, and from the fallback service
   - Provider selection: gemini, vertex, and the unsupported local provider
   - Agent failure is reported as a failed task rather than raised
@@ -42,6 +44,7 @@ Tests:
 """
 
 import asyncio
+import json
 import logging
 import sys
 import time
@@ -50,6 +53,8 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+
+from browser_service.prompts.templates import UNTIL_CLICKS
 
 FIXTURES_DIR = Path(__file__).resolve().parents[1] / "test_locators" / "locator_fixtures"
 
@@ -525,7 +530,7 @@ class TestResultExtraction:
         assert "evidence" not in entry
 
     def test_refusal_keeps_earlier_rejection_when_another_element_is_found(self, workflow_harness):
-        """With elem_1 found the fallback is skipped, so only the primary path protects elem_2."""
+        """The rule holds for one element while another one is found."""
         rejected = {"element_id": "elem_2", "found": False, "error": "Semantic mismatch"}
         refusal = {
             "element_id": "elem_2",
@@ -625,8 +630,8 @@ class TestResultExtraction:
         assert entry["record_tier"] == "option_missing"
         assert entry["error"] == "option not shown in the list the click opened"
 
-    def test_refusal_not_replaced_by_retry_on_the_direct_and_string_paths(self):
-        """The same rule where the fallback extractors add a found result."""
+    def test_what_a_refusal_stands_against(self):
+        """The rule itself, one payload at a time."""
         from browser_service.tasks.workflow import _refusal_stands
 
         rejected = {"elem_2": dict(self.OPTION_REFUSAL)}
@@ -938,6 +943,99 @@ class TestResultExtraction:
         assert len(workflow_harness.updates[-1][1]["results"]["results"]) == 1
 
 
+def _claim(element_id):
+    """An answer the model made up: every field a real one of find_unique_locator holds."""
+    return {
+        "element_id": element_id,
+        "found": True,
+        "best_locator": "id=never-checked",
+        "element_info": {"id": "never-checked"},
+        "locators": [{"type": "id", "locator": "id=never-checked", "validated": True, "count": 1}],
+    }
+
+
+def _history(done_text, *metadata):
+    """browser-use's own history: a call per ``metadata``, then done(``done_text``)."""
+    from browser_use.agent.views import ActionResult, AgentHistory, AgentHistoryList
+    from browser_use.browser.views import BrowserStateHistory
+
+    results = [ActionResult(extracted_content="x", metadata=m) for m in metadata]
+    results.append(ActionResult(is_done=True, success=True, extracted_content=done_text))
+    state = BrowserStateHistory(
+        url="u", title="t", tabs=[], interacted_element=[None], screenshot_path=None
+    )
+    return AgentHistoryList(
+        history=[AgentHistory(model_output=None, result=results, state=state)], usage=None
+    )
+
+
+class TestWhatDoneSaysIsNoResult:
+    """The model's own words in done() ship nothing: only a call of find_unique_locator does."""
+
+    TWO = [
+        {"id": "elem_1", "description": "search box"},
+        {"id": "elem_2", "description": "submit button"},
+    ]
+
+    @staticmethod
+    def _run(harness, history, elements):
+        from browser_service.tasks import workflow as wf
+
+        original = wf.Agent.side_effect
+
+        def make(**kwargs):
+            agent = original(**kwargs)
+            agent.result = history
+            return agent
+
+        wf.Agent.side_effect = make
+        run_workflow(harness, elements=elements)
+        results = harness.updates[-1][1]["results"]
+        assert "error" not in results  # the run itself did not fail
+        assert "never-checked" not in repr(results)
+        return results
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            json.dumps({"elements_found": [_claim("elem_1"), _claim("elem_2")]}),
+            f"Result: {json.dumps(_claim('elem_1'))}\nResult: {json.dumps(_claim('elem_2'))}",
+            f"All done: {_claim('elem_1')} and {_claim('elem_2')}",
+        ],
+        ids=["json", "result-lines", "prose"],
+    )
+    def test_a_made_up_answer_in_text(self, workflow_harness, text):
+        results = self._run(workflow_harness, _history(text), self.TWO)
+        assert [(r["element_id"], r["found"], r["error"]) for r in results["results"]] == [
+            ("elem_1", False, "No locator reported by the agent"),
+            ("elem_2", False, "No locator reported by the agent"),
+        ]
+        assert results["success"] is False and results["summary"]["failed"] == 2
+
+    def test_a_made_up_answer_as_a_dict(self, workflow_harness):
+        history = FakeHistory([FakeStep([types.SimpleNamespace(result=_claim("elem_1"))])])
+        history.history[0].state = types.SimpleNamespace(tool_results=[_claim("elem_1")])
+        history.all_results = [types.SimpleNamespace(result=_claim("elem_1"))]
+        results = self._run(workflow_harness, history, self.TWO)
+        assert [(r["found"], bool(r["error"])) for r in results["results"]] == [(False, True)] * 2
+
+    def test_the_real_result_ships_and_the_made_up_one_does_not(self, workflow_harness):
+        text = json.dumps({"elements_found": [_claim("elem_1"), _claim("elem_2")]})
+        real = locator_metadata("elem_1", "id=search")
+        results = self._run(workflow_harness, _history(text, real), self.TWO)
+        shipped = [(r["found"], r.get("best_locator")) for r in results["results"]]
+        assert shipped == [(True, "id=search"), (False, None)]
+
+    def test_the_reason_of_a_rejection_outlives_a_made_up_answer(self, workflow_harness):
+        refused = {"element_id": "elem_1", "found": False, "error": "not the element"}
+        results = self._run(
+            workflow_harness, _history(json.dumps(_claim("elem_1")), refused), self.TWO[:1]
+        )
+        assert [(r["found"], r["error"]) for r in results["results"]] == [
+            (False, "not the element")
+        ]
+
+
 class TestReranking:
     """Tests for the post-process re-rank that decides the emitted best_locator."""
 
@@ -1187,7 +1285,7 @@ class TestAgentConfiguration:
     """Tests for how the Agent and session are constructed."""
 
     def test_max_steps_scales_with_elements(self, workflow_harness):
-        """Budget is navigate + 3/element + done + buffer; too low and the agent truncates."""
+        """Budget is navigate + 6/element + done + buffer; too low and the agent truncates."""
         arm(workflow_harness, [])
 
         run_workflow(
@@ -1195,7 +1293,47 @@ class TestAgentConfiguration:
             elements=[{"id": f"elem_{i}", "description": "x"} for i in range(3)],
         )
 
-        assert workflow_harness.agent.run_calls == [1 + 3 * 3 + 1 + 8]
+        assert workflow_harness.agent.run_calls == [1 + 3 * 6 + 1 + 8]
+
+    @pytest.mark.parametrize(
+        "thens, loops",
+        [
+            ([["press Enter"], ["click it again", "go back"], []], 0),
+            ([['click it again until the month shows "May"', "go back"], [], []], 1),
+            ([['click it again until a shows "1"'], ['click it again until b shows "2"'], None], 2),
+            (
+                [
+                    ['click it again until a shows "1"', 'click it again until b shows "2"'],
+                    ['click it again until c shows "3"'],
+                    [],
+                ],
+                3,
+            ),
+            ([["click it again until it works"], "click it again until a", [7]], 0),
+            # a step back has no steps of its own: the buffer holds eight when every element uses all six
+            (
+                [
+                    ['type "click it again until" into it', "press Enter"],
+                    ["click elem_0 again"],
+                    [],
+                ],
+                0,
+            ),
+        ],
+        ids=["no-loop", "one", "two", "two-on-one-element", "no-known-step", "back"],
+    )
+    def test_a_loop_of_clicks_has_its_own_steps(self, workflow_harness, thens, loops):
+        arm(workflow_harness, [])
+
+        run_workflow(
+            workflow_harness,
+            elements=[
+                {"id": f"elem_{i}", "description": "x", "action": "click", "then": then}
+                for i, then in enumerate(thens)
+            ],
+        )
+
+        assert workflow_harness.agent.run_calls == [1 + 3 * 6 + 1 + 8 + loops * UNTIL_CLICKS]
 
     def test_viewport_is_pinned(self, workflow_harness):
         """Vision coordinates only match Playwright's if the viewport is fixed."""
@@ -1228,41 +1366,49 @@ class TestAgentConfiguration:
         assert "screenshot" not in workflow_harness.agent.tools.excluded
 
 
-class TestCustomActionRegistrationFallback:
-    """Tests for the legacy fallback when registration fails."""
+class TestCustomActionRegistration:
+    """Without our tool there is no run; the switch that once turned it off does nothing."""
 
-    def test_failed_registration_restores_full_vision(self, workflow_harness):
-        """The escalation hook dies with registration, so 'auto' would leave the agent blind."""
+    def test_a_failed_registration_fails_the_run_before_the_agent_starts(
+        self, workflow_harness, caplog
+    ):
         workflow_harness.register_result = False
-        arm(workflow_harness, [])
 
-        run_workflow(workflow_harness)
+        run_workflow(
+            workflow_harness,
+            elements=[
+                {"id": "elem_1", "description": "search box"},
+                {"id": "elem_2", "description": "submit button"},
+            ],
+        )
 
-        assert workflow_harness.agent.settings.use_vision is True
+        assert workflow_harness.agent.run_calls == []  # no step, so no token
+        assert workflow_harness.statuses() == ["running", "completed"]
+        results = workflow_harness.updates[-1][1]["results"]
+        assert results["success"] is False and results["summary"]["failed"] == 2
+        assert "registration failed" in results["error"]
+        assert results["results"] == []  # nobody looked: NLRF then says "could not be checked"
+        logged = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert any(results["error"] in r.getMessage() for r in logged)
+        workflow_harness.cleanup.assert_awaited_once()
 
-    def test_failed_registration_rebuilds_prompts(self, workflow_harness):
-        """Prompts are rebuilt for legacy mode rather than left describing the custom action."""
-        from browser_service.tasks import workflow as wf
+    @pytest.mark.parametrize(
+        "asked, env, warnings",
+        [(None, True, 0), (True, True, 0), (False, True, 1), (None, False, 1), (True, False, 0)],
+    )
+    def test_the_old_switch_is_accepted_and_ignored(
+        self, workflow_harness, caplog, asked, env, warnings
+    ):
+        workflow_harness.config.enable_custom_actions = env
+        arm(workflow_harness, [FakeStep([FakeActionResult(locator_metadata("elem_1", "id=q"))])])
 
-        workflow_harness.register_result = False
-        arm(workflow_harness, [])
+        run_workflow(workflow_harness, enable_custom_actions=asked)
 
-        with patch.object(wf, "build_workflow_prompt", return_value="LEGACY PROMPT") as build:
-            run_workflow(workflow_harness)
-
-        assert workflow_harness.agent.task == "LEGACY PROMPT"
-        assert build.call_args.kwargs["include_custom_action"] is False
-
-    def test_disabled_custom_actions_skips_registration(self, workflow_harness):
-        """With the flag off, registration is never attempted."""
-        from browser_service.tasks import workflow as wf
-
-        arm(workflow_harness, [])
-
-        with patch.object(wf, "register_custom_actions") as register:
-            run_workflow(workflow_harness, enable_custom_actions=False)
-
-        register.assert_not_called()
+        results = workflow_harness.updates[-1][1]["results"]
+        assert results["success"] is True
+        assert results["summary"]["custom_actions_enabled"] is True
+        said = [r for r in caplog.records if "enable_custom_actions" in r.getMessage()]
+        assert [r.levelno for r in said] == [logging.WARNING] * warnings
 
     def test_secrets_reach_registration(self, workflow_harness):
         """The request's secrets map is handed to register_custom_actions, never to Agent."""
@@ -1274,6 +1420,28 @@ class TestCustomActionRegistrationFallback:
             run_workflow(workflow_harness, secrets={"PW": "x-made-up-1"})
 
         assert register.call_args.kwargs["secrets"] == {"PW": "x-made-up-1"}
+
+    def test_the_page_is_opened_by_the_agents_own_step(self, workflow_harness):
+        """browser-use opens a lone address of the task text by itself. Only "loc.check()" in the old
+        prompt, read as a second address, kept it from doing so: the wording must not decide that."""
+        arm(workflow_harness, [])
+        run_workflow(workflow_harness)
+        assert workflow_harness.agent.init_kwargs["directly_open_url"] is False
+
+    def test_the_agent_reads_the_whole_page_list(self, workflow_harness):
+        """The list is changed before the agent is made; its length goes to the agent."""
+        from browser_service.agent import page_list
+        from browser_service.tasks import workflow as wf
+
+        arm(workflow_harness, [])
+        agents_then = []
+        with patch.object(wf, "show_the_whole_page") as show:
+            show.side_effect = lambda: agents_then.append(len(workflow_harness.agents))
+            run_workflow(workflow_harness)
+        assert agents_then == [0]
+        given = workflow_harness.agent.init_kwargs
+        assert "include_attributes" not in given  # test ids on every cell would double the list
+        assert given["max_clickable_elements_length"] == page_list.MAX_LIST_CHARS == 50_000
 
     def test_agent_never_gets_the_secrets_map(self, workflow_harness):
         """browser-use's Agent gets no sensitive_data / allowed_domains and never the value."""
@@ -1532,42 +1700,6 @@ class TestActionUsageAccounting:
             run_workflow(workflow_harness)
 
         assert any("execute_js" in r.getMessage() for r in caplog.records)
-
-
-class TestHistoryFallbackExtraction:
-    """When the primary custom-action extraction yields no results, the run falls
-    back to scanning agent history rather than dropping the element."""
-
-    def test_history_scan_runs_when_primary_yields_nothing(self, workflow_harness):
-        """A payload with element_id but no locator leaves results_list empty, so the
-        fallback history scan runs and the element is still surfaced (as a failure)."""
-        md = {"element_id": "elem_1", "found": False, "error": "not located"}
-        arm(workflow_harness, [FakeStep([FakeActionResult(md)])])
-
-        run_workflow(workflow_harness)
-
-        results = workflow_harness.updates[-1][1]["results"]["results"]
-        by_id = {r["element_id"]: r for r in results}
-        assert "elem_1" in by_id
-        assert by_id["elem_1"]["found"] is False
-
-    def test_history_scan_recovers_a_locator_bearing_payload(self, workflow_harness):
-        """If a later history payload carries a real locator, the fallback surfaces it."""
-        # Primary extraction only accepts found+best_locator in one pass; a payload
-        # missing best_locator on the first scan still reaches the history fallback.
-        md = {"element_id": "elem_1", "found": True, "best_locator": "id=late", "all_locators": []}
-        arm(
-            workflow_harness,
-            [
-                FakeStep([FakeActionResult(dict(md, found=False, best_locator=None))]),
-                FakeStep([FakeActionResult(md)]),
-            ],
-        )
-
-        run_workflow(workflow_harness)
-
-        results = workflow_harness.updates[-1][1]["results"]["results"]
-        assert any(r["element_id"] == "elem_1" for r in results)
 
 
 class TestPhaseTimingsPayload:

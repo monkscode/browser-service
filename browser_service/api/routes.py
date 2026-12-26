@@ -32,11 +32,6 @@ from browser_service.api.handlers import (
 from browser_service.config import config
 from browser_service.tasks import process_workflow_task
 
-try:
-    from src.backend.core.config import settings as _nl_settings
-except ImportError:
-    _nl_settings = None
-
 logger = logging.getLogger(__name__)
 
 # The only 5xx text a caller ever sees. Exception detail stays in the log —
@@ -168,7 +163,7 @@ def register_routes(app: Flask, task_processor: Any) -> None:
                 "elements": [{"id": "elem_1", "description": "...", "action": "input"}, ...],
                 "url": "https://example.com",
                 "user_query": "search for shoes and get product name",
-                "enable_custom_actions": true,  // Optional: Enable/disable custom actions (defaults to config value)
+                "enable_custom_actions": true,  // Accepted from older callers, ignored
                 "secrets": {"PW": "..."}  // Optional: a step whose value is exactly {{PW}} is typed with it
             }
 
@@ -203,20 +198,6 @@ def register_routes(app: Flask, task_processor: Any) -> None:
             secrets = data["secrets"]  # NAME -> value; never logged, only counted
             if secrets:
                 logger.info(f"🔑 secrets: {len(secrets)} name(s)")
-
-            # Feature flag: enable_custom_actions (defaults to config value if not provided)
-            if enable_custom_actions is None:
-                if _nl_settings is not None and hasattr(_nl_settings, "ENABLE_CUSTOM_ACTIONS"):
-                    enable_custom_actions = _nl_settings.ENABLE_CUSTOM_ACTIONS
-                else:
-                    enable_custom_actions = config.enable_custom_actions
-                logger.info(
-                    f"🔧 enable_custom_actions not provided in request, using config default: {enable_custom_actions}"
-                )
-            else:
-                logger.info(
-                    f"🔧 enable_custom_actions provided in request: {enable_custom_actions}"
-                )
 
             # Log parent_workflow_id if provided
             if parent_workflow_id:

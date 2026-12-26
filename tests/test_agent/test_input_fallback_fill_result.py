@@ -195,8 +195,9 @@ async def test_a_readonly_field_is_set_without_a_click(browser):
     assert await page.locator("#cal").is_hidden()
 
 
-def test_the_agent_is_told_the_typing_tiers_that_exist():
-    assert (
-        "input/type: auto-filled using layered strategies (fill → JS)"
-        in SEQUENTIAL_PROCESSING_RULES
-    )
+def test_the_agent_is_told_of_no_typing_tier():
+    """It once read of a key tier that never ran. How a step is performed is not its business: it is told
+    that the step is performed, and when it is not."""
+    assert "found, and its action is done" in SEQUENTIAL_PROCESSING_RULES
+    for tier in ("layered", "fill →", "JS", "key events"):
+        assert tier not in SEQUENTIAL_PROCESSING_RULES

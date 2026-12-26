@@ -427,3 +427,25 @@ class TestDispatchBrowserUseEvent:
             session_dispatching(event), MagicMock(), "click", "", "elem_8", performed
         ) == (None, None)
         assert performed == set()
+
+    @pytest.mark.parametrize("action", ["click", "submit", "select"])
+    async def test_an_event_that_ran_out_of_time_is_not_tried_again(self, dispatch, action):
+        """It may have landed: on a real page the tiers after it sent two more orders for a click and one
+        for a select (24 Dec 2026)."""
+        performed = set()
+        event = FakeEvent(error=TimeoutError("Event handler timed out after 15.0s"))
+
+        _, status = await dispatch(
+            session_dispatching(event), MagicMock(), action, "India", "elem_9", performed
+        )
+        assert (status, performed) == ("auto_ok", {"elem_9"})
+
+    async def test_a_typing_event_that_ran_out_of_time_falls_through(self, dispatch):
+        """A second fill() replaces the text: nothing is done twice."""
+        performed = set()
+        event = FakeEvent(error=TimeoutError("Event handler timed out after 60.0s"))
+
+        assert await dispatch(
+            session_dispatching(event), MagicMock(), "input", "shoes", "elem_9", performed
+        ) == (None, None)
+        assert performed == set()

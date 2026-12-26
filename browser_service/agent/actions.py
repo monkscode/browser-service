@@ -35,32 +35,56 @@ import time
 from typing import Any, Dict, Optional, Tuple
 
 from browser_service.agent.read_step_identity import read_identity_facts, read_step_verdict
-from browser_service.locators.action_fit import IDENTITY_ACTIONS, READ_ACTIONS, check_action_fit
-from browser_service.locators.classifier import classify_element_type
-from browser_service.locators.click_target import find_inner_control
-from browser_service.locators.css_tokens import robot_safe
+from browser_service.locators.action_fit import (
+    IDENTITY_ACTIONS,
+    PERFORMED_ACTIONS,
+    READ_ACTIONS,
+    check_action_fit,
+)
+from browser_service.locators.classifier import ElementTypeInfo, classify_element_type
+from browser_service.locators.click_target import ELEMENT_DATA_JS, find_inner_control
+from browser_service.locators.css_tokens import quote_value, robot_safe
 from browser_service.locators.frame_locator import ensure_frame_on_result, strip_frame
+from browser_service.locators.handlers import file_upload
 from browser_service.locators.hidden_value import HIDES_VALUE_JS
+from browser_service.locators.list_read import whole_read
 from browser_service.locators.pointed_identity import (
     empty_named_target,
+    empty_point_address,
     point_only,
     pointed_target,
     pointed_target_or_raise,
+    pointer_lands_on,
     proven,
+    sole_content,
+    text_belongs,
 )
-from browser_service.locators.read_target import apply_read_target_policy, carries_value
+from browser_service.locators.read_target import (
+    apply_read_target_policy,
+    carries_value,
+    displayed_literals,
+)
 from browser_service.locators.smart_locator import (
     NO_EVIDENCE_ERROR,
     _derive_row_anchor_text_from_description,
-    _returned_string_matches,
     carries_row_anchor,
+    many_matches_error,
     unanchored_row_datum,
 )
 from browser_service.locators.stability import (
     STABLE,
     VOLATILE,
     classify_locator,
+    is_positional_locator,
     stability_rank,
+)
+from browser_service.locators.step_target import (
+    BOX_ACTIONS,
+    box_state,
+    file_input_of,
+    hidden_input_of,
+    names_a_box,
+    row_holds_box,
 )
 from browser_service.locators.validation import convert_to_playwright_locator
 
@@ -78,11 +102,17 @@ COLLECTION_NOT_FOUND_ERROR = (
     "is_collection was true but no locator matching the group was found; "
     "a one-element locator was refused"
 )
+# The same for an empty flag on a step NLRF marks as a group: the agent did not say true.
+MARKED_GROUP_NOT_FOUND_ERROR = (
+    "the step names a group but no locator matching the group was found; a one-element locator "
+    "was refused. Send is_collection=false if the step means this one element"
+)
 
-# bs #64: the reason a found locator is withheld (it counts other than one where the test applies it).
+# bs #64: the reason a found locator is withheld (it counts none where the test applies it; for
+# several see many_matches_error).
 RETURNED_COUNT_ERROR = (
-    "The only locator found matches more than one element, or none, where the generated Robot "
-    "Framework test would use it; it was not used."
+    "The only locator found matches no element where the generated Robot Framework test would use "
+    "it; it was not used."
 )
 
 
@@ -382,7 +412,7 @@ async def _refresh_read_address_info(result: Dict[str, Any], search_root) -> Non
     """#31: a read-address swap can return a different node than the locator it
     replaced (the text found one element, the agent pointed at another), so
     element_info must describe the node now returned. Unknown → keep the old."""
-    if not result.get("read_target_rewritten_from"):
+    if not result.get("read_address_source"):
         return
     resolved = await _read_resolved_element(
         search_root, strip_frame(result.get("best_locator") or "", result.get("iframe_context"))
@@ -763,8 +793,8 @@ def _through_frame_gate(action):
     ``best_locator`` None, ``error`` ``ROBOT_UNSAFE_ERROR``. A safe result
     still comes back as the same object. A third check (bs #64) counts the
     returned string where the test applies it — frame hop stripped, counted
-    inside the frame — and withholds it (``RETURNED_COUNT_ERROR``) unless it
-    matches exactly one element (at least one for a collection).
+    inside the frame — and withholds it unless it matches exactly one element
+    (at least one for a group: ``_withhold_uncounted``).
     """
     signature = inspect.signature(action)
 
@@ -794,13 +824,85 @@ def _through_frame_gate(action):
     return gated
 
 
+def _through_whole_read(action):
+    """A step that reads the text of ONE element may name a whole list: ``list_read.whole_read`` gets the
+    finder's answer, found or not. Collections, group-marked steps and locate-only steps (a wait, a count)
+    pass untouched, and so does everything when ENABLE_ACTION_FIT is off (no action). Stacked inside the
+    frame gate, so what it ships is framed and counted like any other answer."""
+    signature = inspect.signature(action)
+
+    @functools.wraps(action)
+    async def read(*args, **kwargs):
+        result = await action(*args, **kwargs)
+        bound = signature.bind(*args, **kwargs).arguments
+        page, frame = bound.get("page"), bound.get("iframe_context")
+        if (
+            page is None
+            or bound.get("action") != "get_text"
+            or bound.get("locate_only")
+            or bound.get("is_collection") is True  # NLRF's group mark on a read ends here too
+            or bound.get("step_description") == ""
+            or not isinstance(result, dict)
+            or result.get("error_type") not in (None, "NoElementEvidence")
+        ):
+            return result
+        from browser_service.config import config
+
+        try:
+            settled = await asyncio.wait_for(
+                whole_read(
+                    page,
+                    frame,
+                    result,
+                    words=bound.get("step_description") or bound["element_description"],
+                    text=(bound.get("expected_text") or "").strip(),
+                    element_data=bound.get("element_data"),
+                    by_index=bool(bound.get("pointed_by_index")),
+                    point=bound.get("agent_point") or (bound["x"], bound["y"]),
+                ),
+                timeout=config.locator.custom_action_timeout,
+            )
+        except Exception as e:
+            logger.info(
+                f"   The list around the point could not be read: {type(e).__name__} "
+                f"(signal: read-whole-list-unreadable)"
+            )
+            return result
+        if settled.get("best_locator") != result.get("best_locator"):
+            root = page.frame_locator(frame) if frame else page
+            await _refresh_read_address_info(settled, root)
+            await _stamp_resolved_tag(settled, root, bound.get("element_data"), frame)
+        return settled
+
+    return read
+
+
 # The point is on nothing the gate can judge: the reason, and the sentence the agent reads.
 _NO_TARGET = "no element at the point"
 _UNREADABLE = "unreadable"
+_NO_BOX = "it is no checkbox, radio button or switch, and no label of one"
+_ROW_BOX = f"{_NO_BOX}, and its row holds a real one"
+_NO_FILE_INPUT = "the element leads to no file field of the page, or to more than one"
 _REFUSAL_ERRORS = {
+    _ROW_BOX: f"This is not the box itself: {_NO_BOX}. But its row holds a real one: point at that "
+    "box, not at the words beside it.",
     _NO_TARGET: "Your point is on no element.",
     _UNREADABLE: "The element you pointed at could not be read; the page may have changed.",
+    _NO_BOX: f"This element cannot be ticked: {_NO_BOX}.",
+    _NO_FILE_INPUT: f"No file can be given here: {_NO_FILE_INPUT}.",
 }
+
+
+def _refused_pick(result: Dict[str, Any], why: str) -> Dict[str, Any]:
+    """``result`` not found, with what registration's one retry tells the agent."""
+    return {
+        **result,
+        "found": False,
+        "best_locator": None,
+        "error": _REFUSAL_ERRORS.get(why, f"Your locator {why}."),
+        "error_type": "NotPointedElement",
+        "identity_unproven": why,
+    }
 
 
 async def _gate_target(page, frame: Optional[str], bound: Dict[str, Any]) -> Tuple[Any, str]:
@@ -818,13 +920,76 @@ async def _gate_target(page, frame: Optional[str], bound: Dict[str, Any]) -> Tup
     return target, "" if target is not None else _NO_TARGET
 
 
+async def _search_pointed_again(action, bound: Dict[str, Any], target) -> Optional[Dict[str, Any]]:
+    """One more search, for the pointed control itself, after the gate refused a found locator (d24,
+    d25): the text search does not know what the agent pointed at. It starts only when the agent's text
+    belongs to that control (``text_belongs``). own-text: the control's role name, then its tag with the
+    text, whichever lands on it, as the candidate. row-text: the text names the row of a checkbox /
+    radio / switch step. The answer, only when it is the pointed element and STABLE; else None (the
+    refusal stands), any error included."""
+    text = bound.get("expected_text")
+    if not (isinstance(text, str) and text.strip()):
+        return None
+    page, frame = bound["page"], bound.get("iframe_context")
+    how, best = "not started", None
+    try:
+        box_step = bound.get("action") in ("check", "uncheck") or bound.get("vision_type_hint") in (
+            "checkbox",
+            "radio",
+            "switch",
+        )
+        belongs = await text_belongs(target, text, bound.get("row_anchor_text"), box_step)
+        if not belongs:
+            return None
+        how = belongs["how"]
+        call = {**bound, "expected_text": None, "candidate_locator": None}
+        if how == "own-text":
+            name = quote_value(text, collapse=True)
+            role_name = f"role={belongs['role']}[name={name}]"
+            for candidate in (role_name, f"{belongs['tag']}:has-text({name})") if name else ():
+                if await proven(page, frame, candidate, target, False) == (True, "same"):
+                    call["candidate_locator"] = candidate
+                    break
+        else:
+            call["row_anchor_text"] = text
+        if how == "own-text" and not call["candidate_locator"]:
+            flaw = "no locator by its text finds only it"
+        else:
+            result = await action(**call)
+            best = result.get("best_locator") if result.get("found") else None
+            if not best:
+                flaw = "found nothing"
+            elif await proven(page, frame, best, target, False) != (True, "same"):
+                flaw = "not the pointed element"
+            else:
+                tier = classify_locator(strip_frame(best, frame))
+                flaw = "" if tier == STABLE else f"a {tier} locator"
+    except Exception as e:  # a cancellation is not an Exception: it still reaches the caller
+        flaw = f"raised {type(e).__name__}"
+    if flaw:
+        logger.info(
+            f"   ↪ POINTED SECOND SEARCH ({how}): refused {best!r} — {flaw} "
+            f"(signal: pointed-second-search)"
+        )
+        return None
+    if isinstance(result.get("approach_metrics"), dict):
+        result["approach_metrics"]["locator_approach"] = "pointed_second_search"
+    logger.info(
+        f"   ↪ POINTED SECOND SEARCH ({how}): shipped '{best}' (signal: pointed-second-search)"
+    )
+    return result
+
+
 def _through_identity_gate(action):
     """Ship a performed step's locator only when it lands on the pointed element (point-then-prove D3).
 
     For a found result of a step in IDENTITY_ACTIONS (flag on) with a page, the target is the
     indexed node or the element under the call's OWN (x, y) — never ``vision_point``, which a
     re-aimed call keeps on the dead container. The result stands only when ``proven``; else it
-    comes back not found with ``identity_unproven`` (registration's one retry, then NOT FOUND).
+    comes back not found with ``identity_unproven`` (registration's one retry, then NOT FOUND),
+    unless one second search finds the pointed control (``_search_pointed_again``), or, for a click,
+    the pick and the pointed element are each other's sole content (``sole_content``), or, for a
+    hover, the pointer over the pick is over the pointed element too (``pointer_lands_on``).
     Everything else passes as the same object. Stacked inside the inner-control re-aim and
     outside the frame gate, so it sees the framed string every exit ships.
     """
@@ -854,19 +1019,202 @@ def _through_identity_gate(action):
         logger.warning(
             f"   ⛔ POINTED IDENTITY REFUSED: '{best}' — {why} (signal: pointed-identity-refused)"
         )
-        return {
-            **result,
-            "found": False,
-            "best_locator": None,
-            "error": _REFUSAL_ERRORS.get(why, f"Your locator {why}."),
-            "error_type": "NotPointedElement",
-            "identity_unproven": why,
-        }
+        if target is not None and not collection and why != _UNREADABLE:
+            again = await _search_pointed_again(action, bound, target)
+            if again is not None:
+                return again
+            if bound.get("action") in ("click", "submit") and await sole_content(
+                page, frame, best, target, bound.get("agent_point"), bound.get("row_anchor_text")
+            ):
+                logger.info(
+                    f"   ✅ SOLE CONTENT: a click on '{best}' acts on the pointed element: they show "
+                    f"the same text and nothing else (signal: sole-content-proven)"
+                )
+                return result
+            if bound.get("action") == "hover" and await pointer_lands_on(page, frame, best, target):
+                logger.info(
+                    f"   ✅ POINTER LANDS: a hover on '{best}' is a hover on the pointed element "
+                    f"(signal: pointer-lands-proven)"
+                )
+                return result
+        return _refused_pick(result, why)
 
     return identity_gated
 
 
+async def _is_box(result: Dict[str, Any], page, iframe_context: Optional[str]) -> str:
+    """Why the shipped locator of a check / uncheck step leads to no box (``box_state``); "" when it does."""
+    root = page.frame_locator(iframe_context) if iframe_context else page
+
+    def at(locator):
+        selector = convert_to_playwright_locator(strip_frame(locator, iframe_context))[0]
+        return root.locator(selector)
+
+    drawn_for = hidden_input_of(result)
+    try:
+        state = await box_state(at(result["best_locator"]), at(drawn_for) if drawn_for else None)
+    except Exception:
+        return _UNREADABLE
+    return "" if state else _NO_BOX
+
+
+# ``b`` is the earlier pick ``a``, or inside or around it, and no other control: Delete in a row is not the row.
+_SAME_PICK_JS = """
+(a, b) => {
+    const control = b.closest('button, a[href], [role=button], [role=link]');
+    return (a.contains(b) || b.contains(a)) && (!control || control.contains(a));
+}
+"""
+
+
+async def _beside_its_box(result: Dict[str, Any], bound: Dict[str, Any]) -> bool:
+    """True when the row of the shipped element holds a real box (``row_holds_box``) and the agent was not
+    told so before about this element or one inside or around it: a row that ticks on a click anywhere looks
+    like a dead label from outside, so an agent that insists is believed. A page that cannot be read is False."""
+    page, frame = bound["page"], bound.get("iframe_context")
+    root = page.frame_locator(frame) if frame else page
+    best = result["best_locator"]
+    try:
+        pick = root.locator(convert_to_playwright_locator(strip_frame(best, frame))[0])
+        if not await row_holds_box(pick):
+            return False
+        target = await pick.element_handle(timeout=_RESOLVED_READ_TIMEOUT_MS)
+        for earlier in bound.get("row_box_picks") or ():
+            told = root.locator(convert_to_playwright_locator(strip_frame(earlier, frame))[0])
+            if await told.count() == 1 and await told.evaluate(
+                _SAME_PICK_JS,
+                target,
+                timeout=_RESOLVED_READ_TIMEOUT_MS,
+            ):
+                logger.info(
+                    f"   ↪ PICKED AGAIN: '{best}' ships, the agent was told about the box of its row "
+                    f"(signal: step-target-picked-again)"
+                )
+                return False
+        return True
+    except Exception as e:
+        logger.info(f"   The row of '{best}' could not be read: {type(e).__name__}")
+        return False
+
+
+async def _find_file_input(bound: Dict[str, Any]) -> Dict[str, Any]:
+    """The answer of an upload step: the address of the file input the pointed element leads to
+    (``file_input_of``), else a refusal. The search by words is not run: it ends on the button in front
+    of the input, which takes no file."""
+    page, frame = bound["page"], bound.get("iframe_context")
+    root = page.frame_locator(frame) if frame else page
+    target, why = await _gate_target(page, frame, bound)
+    result = None
+    if target is not None:
+        why = _NO_FILE_INPUT
+        try:
+            found = await file_input_of(target)
+            if found is not None:
+                data = await found.evaluate(ELEMENT_DATA_JS)
+                result = await file_upload.find_locator(
+                    page=page,
+                    element_data=data,
+                    type_info=ElementTypeInfo("file-upload", "native", "high", ["upload-step"]),
+                    element_id=bound["element_id"],
+                    element_description=bound["element_description"],
+                    expected_text=None,
+                    search_context=root,
+                    iframe_context=frame,
+                    confirmed_coords=None,
+                    probe_result={"anchor_xpath": f"/{data['xpath']}"},
+                )
+                # a name is read without its outer spaces: the address may be a field beside this one
+                if result is not None and await proven(
+                    page, frame, result["best_locator"], found, False
+                ) != (True, "same"):
+                    result, why = None, _UNREADABLE
+        except Exception as e:
+            logger.warning(f"   ⚠️ The file input could not be read: {type(e).__name__}")
+            why = _UNREADABLE
+    if result is not None:
+        return ensure_frame_on_result(result, frame)
+    logger.warning(f"   ⛔ NO FILE INPUT: {why} (signal: step-target-no-file-input)")
+    return _refused_pick(
+        {"element_id": bound["element_id"], "description": bound["element_description"]}, why
+    )
+
+
+def _through_step_target(action):
+    """A check / uncheck step ships only a locator that leads to a box, an upload step only the address
+    of a file input (plan 2026-12-23, C2 and C3).
+
+    The identity gate proves that the pick is the element the agent pointed at; the agent may point at a
+    <label> that belongs to nothing (d19), and a click on it ticks nothing. Refused like a pick that
+    missed the pointed element: one retry, then NOT FOUND. Stacked outside the identity gate, so its
+    second search passes here too. A click step that names the box in its words is refused only when the
+    pick's own row holds a real box (``_beside_its_box``). Every other step passes untouched."""
+    signature = inspect.signature(action)
+
+    @functools.wraps(action)
+    async def targeted(*args, **kwargs):
+        bound = signature.bind(*args, **kwargs).arguments
+        page = bound.get("page")
+        if bound.get("action") == "upload" and page is not None:
+            return await _find_file_input(bound)
+        result = await action(*args, **kwargs)
+        click = bound.get("action") == "click" and names_a_box(
+            bound.get("step_description") or bound["element_description"]
+        )
+        if not (click or bound.get("action") in BOX_ACTIONS) or page is None:
+            return result
+        if not (isinstance(result, dict) and result.get("found") and result.get("best_locator")):
+            return result
+        if bound.get("is_collection") is True or result.get("unique") is False:
+            return result  # a group of boxes: nothing here to read one state from
+        why = await _is_box(result, page, bound.get("iframe_context"))
+        if not why:
+            return result
+        if click:
+            if why != _NO_BOX or not await _beside_its_box(result, bound):
+                return result
+            logger.warning(
+                f"   ⛔ BESIDE THE BOX: '{result['best_locator']}' — {_ROW_BOX} "
+                f"(signal: step-target-beside-box)"
+            )
+            return {**_refused_pick(result, _ROW_BOX), "row_box_pick": result["best_locator"]}
+        logger.warning(
+            f"   ⛔ NO BOX: '{result['best_locator']}' — {why} (signal: step-target-no-box)"
+        )
+        return _refused_pick(result, why)
+
+    return targeted
+
+
 _SPECIALISED_TYPES = frozenset({"dropdown", "checkbox", "radio", "file-upload", "date-picker"})
+
+
+# An address that names ONE item of a group: its link, or a number in its id / test id.
+_ONE_ITEM_RE = re.compile(
+    r"href|#[\w-]*\d|(?:^|[\[@\s])(?:id|data-test\w*)\s*[~|^$*]?=\s*['\"]?[^'\"\]\s]*\d"
+)
+
+
+def _names_no_item(locator: str) -> bool:
+    """True when ``locator`` could match a whole group: no text, no position, no item's own address."""
+    return not (
+        displayed_literals(locator)
+        or is_positional_locator(locator)
+        or _ONE_ITEM_RE.search(locator)
+    )
+
+
+def _group_of_one(result: Dict[str, Any], iframe_context: Optional[str]) -> Optional[str]:
+    """The address a marked group ships by while it holds one item: the best locator, else the first
+    other one that matches once, that names no item (``_names_no_item``). None when there is none."""
+    listed = [
+        entry.get("locator")
+        for entry in result.get("all_locators") or []
+        if entry.get("unique") and entry.get("valid")
+    ]
+    for locator in [result.get("best_locator"), *listed]:
+        if locator and _names_no_item(strip_frame(locator, iframe_context)):
+            return locator
+    return None
 
 
 def _refuse_one_element_for_group(
@@ -874,8 +1222,16 @@ def _refuse_one_element_for_group(
     is_collection: Optional[bool],
     row_anchor_text: Optional[str],
     element_description: str,
+    group_mark: Optional[bool] = None,
+    iframe_context: Optional[str] = None,
+    sent_flag: Optional[bool] = None,
 ) -> Dict[str, Any]:
-    """bs #86: an explicit is_collection=True (no row anchor) that ended in one unique element is not found."""
+    """bs #86: an explicit is_collection=True (no row anchor) that ended in one unique element is not found.
+
+    With NLRF's ``group: true`` one element may ship by an address that names no item: the mark
+    allows many, it does not demand many (a list may hold one item now). When the agent itself sent
+    False (``sent_flag``) the one element ships by any address: NLRF marks by the words of the
+    description ("order details"), the agent sees the page."""
     if (
         is_collection is not True
         or not isinstance(result, dict)
@@ -887,6 +1243,22 @@ def _refuse_one_element_for_group(
         return result
     element_id = result.get("element_id")
     refused = result.get("best_locator")
+    one = _group_of_one(result, iframe_context) if group_mark is True else None
+    if one:
+        logger.info(
+            f"   📌 GROUP OF ONE for {element_id}: the plan's group holds one element now, shipped "
+            f"as {one!r} (signal: group-of-one-shipped)"
+        )
+        # The only entry: workflow.py's re-ranker would re-promote an address that names the item.
+        entries = [e for e in result.get("all_locators") or [] if e.get("locator") == one]
+        return {**result, "best_locator": one, "all_locators": entries[:1]}
+    if group_mark is True and sent_flag is False:
+        logger.info(
+            f"   📌 ONE ELEMENT for {element_id}: the plan's mark says group, the agent says one, "
+            f"found as {refused!r} (signal: marked-group-shipped-as-one)"
+        )
+        # registration.py then searches once more, as for one element
+        return {**result, "one_of_group": True}
     logger.warning(
         f"   ⛔ COLLECTION NOT FOUND for {element_id}: refused one-element {refused!r} "
         f"(signal: collection-not-found)"
@@ -895,7 +1267,9 @@ def _refuse_one_element_for_group(
         "element_id": element_id,
         "description": result.get("description", element_description),
         "found": False,
-        "error": COLLECTION_NOT_FOUND_ERROR,
+        "error": MARKED_GROUP_NOT_FOUND_ERROR
+        if group_mark is True and sent_flag is None
+        else COLLECTION_NOT_FOUND_ERROR,
         "error_type": "CollectionNotFound",
         "coordinates": result.get("coordinates"),
         "validated": False,
@@ -908,7 +1282,10 @@ def _refuse_one_element_for_group(
 
 
 async def _withhold_uncounted(result: Dict[str, Any], bound: Dict[str, Any]) -> Dict[str, Any]:
-    """bs #64: the result withheld unless its string matches exactly 1 where the test applies it, >= 1 for a collection call or result."""
+    """bs #64: the result withheld unless its string matches exactly 1 where the test applies it.
+
+    Several matches ship only for a group: a collection call (the agent's flag or NLRF's mark), or a
+    collection result when the plan does not say ``group: false``."""
     best = result.get("best_locator") if isinstance(result, dict) else None
     page = bound.get("page")
     if not (best and result.get("found") and page is not None):
@@ -916,14 +1293,22 @@ async def _withhold_uncounted(result: Dict[str, Any], bound: Dict[str, Any]) -> 
     iframe_context = bound.get("iframe_context")
     root = page.frame_locator(iframe_context) if iframe_context else page
     # A collection call keeps its string at count >= 1 even when the candidate path said unique.
-    unique = False if bound.get("is_collection") is True else result.get("unique")
-    if await _returned_string_matches(root, {"locator": best, "unique": unique}, iframe_context):
+    group = bound.get("is_collection") is True or (
+        result.get("unique") is False and bound.get("group_mark") is not False
+    )
+    try:
+        count = await root.locator(strip_frame(best, iframe_context)).count()
+    except Exception:
+        count = 0
+    if count == 1 or (group and count > 1):
         return result
     logger.warning(
-        f"   ⛔ LOCATOR WITHHELD: {best!r} does not match exactly one element where the "
-        f"test applies it (signal: returned-string-count-withheld)"
+        f"   ⛔ LOCATOR WITHHELD: {best!r} matches {count} elements where the test applies it, "
+        f"not one (signal: returned-string-count-withheld)"
     )
-    return {**result, "found": False, "best_locator": None, "error": RETURNED_COUNT_ERROR}
+    performed = bound.get("action") in PERFORMED_ACTIONS
+    error = many_matches_error(count, performed) if count > 1 else RETURNED_COUNT_ERROR
+    return {**result, "found": False, "best_locator": None, "error": error}
 
 
 async def _reaimed(action, call, inner, search_root, frame) -> Optional[Dict[str, Any]]:
@@ -1015,8 +1400,10 @@ def _through_inner_control(action):
 
 
 @_through_inner_control
+@_through_step_target
 @_through_identity_gate
 @_through_frame_gate
+@_through_whole_read
 async def find_unique_locator_action(
     x: float,
     y: float,
@@ -1043,6 +1430,12 @@ async def find_unique_locator_action(
     ] = None,  # Index-less read: raw point read as pixels (#75)
     locate_only: bool = False,  # NLRF #162: a wait / hover / upload / count — reads no value
     pointed_by_index: bool = False,  # point-then-prove: element_data is the node an index found
+    group_mark: Optional[bool] = None,  # NLRF's ``group`` for the step; None = an older NLRF
+    sent_flag: Optional[bool] = None,  # is_collection as the agent sent it; None = empty
+    agent_point: Optional[Tuple[float, float]] = None,  # the agent's own point; the identity gate's
+    step_description: Optional[str] = None,  # the plan's own words; None = element_description,
+    # "" = they name a group and this is the search for one of it
+    row_box_picks: Tuple[str, ...] = (),  # refused before, see _beside_its_box
 ) -> Dict[str, Any]:
     """
     Custom action that agent can call to find and validate unique locator.
@@ -1160,9 +1553,11 @@ async def find_unique_locator_action(
             return create_error_result("InvalidCoordinatesError", error_msg)
 
         if x < 0 or y < 0:
-            error_msg = f"Negative coordinates not allowed: x={x}, y={y}"
+            # A page scrolled past the element puts its centre above or left of the view.
+            error_msg = "The element is outside the visible page: scroll to it, then call again"
             logger.error(f"❌ {error_msg}")
             logger.error(f"   Element ID: {element_id}")
+            logger.error(f"   Coordinates: ({x}, {y})")
             return create_error_result("InvalidCoordinatesError", error_msg)
 
         # Validate element_id
@@ -1177,9 +1572,11 @@ async def find_unique_locator_action(
         # Point-then-prove D4: a pointed target lets the call through only where a later check
         # proves the pick (the identity gate; the verifier for one located element), flag on.
         # The one exception (weekly d21): a value read whose candidate names ONE EMPTY display
-        # element goes on, but may ship only from the candidate block (STEP 2 refuses it).
+        # element goes on, but may ship only from the candidate block (STEP 2 refuses it). When it
+        # names nothing at all, the one EMPTY display under the point is the candidate.
         # shortcut: locate-only steps are left to point-then-prove D4, unchanged.
         _empty_named = False
+        _candidate_matches = 0  # how many elements the agent's own locator names, when several
         if not element_data and not (expected_text or "").strip():
             provable = action in IDENTITY_ACTIONS or point_only(
                 element_data, expected_text, locate_only, action, is_collection
@@ -1188,16 +1585,28 @@ async def find_unique_locator_action(
                 not provable
                 or await pointed_target(page, iframe_context, None, False, (x, y)) is None
             ):
+                _reads_one = (
+                    action in READ_ACTIONS and not locate_only and is_collection is not True
+                )
                 _empty_named = (
-                    action in READ_ACTIONS
-                    and not locate_only
-                    and is_collection is not True
+                    _reads_one
                     and bool(candidate_locator)
                     and await empty_named_target(
                         page.frame_locator(iframe_context) if iframe_context else page,
                         candidate_locator,
                     )
                 )
+                if _reads_one and not _empty_named:
+                    _address = await empty_point_address(
+                        page, iframe_context, candidate_locator, (x, y)
+                    )
+                    if _address:
+                        logger.info(
+                            f"   🎯 AN EMPTY DISPLAY UNDER THE POINT: {element_id} at ({x}, {y}) is "
+                            f"{_address!r}; candidate {candidate_locator!r} names nothing "
+                            f"(signal: no-evidence-empty-point)"
+                        )
+                        candidate_locator, _empty_named = _address, True
                 if not _empty_named:
                     logger.info(
                         f"   ⛔ NO EVIDENCE: {element_id} '{element_description}' at ({x}, {y}), "
@@ -1460,13 +1869,29 @@ async def find_unique_locator_action(
                                     f"finder (signal: candidate-resolves-to-different-element)"
                                 )
 
+                        # A group step whose candidate names one item: the group is searched first.
+                        _names_one_item = (
+                            group_mark is True
+                            and is_collection is True
+                            and not _names_no_item(playwright_locator)
+                        )
+                        if _names_one_item:
+                            logger.info(
+                                f"   ⛔ CANDIDATE NAMES ONE ITEM: '{playwright_locator}' for a step "
+                                f"the plan calls a group — continuing with smart locator finder "
+                                f"(signal: group-candidate-one-item)"
+                            )
+
                         # Close the "unique but semantically wrong" hole (probe 06).
                         # Validate the RESOLVED element — what playwright_locator actually
                         # resolves to on the page — not the intended element from element_data
                         # (audit Issue 2b). Guard with expected_text so we accept on uniqueness
                         # alone when no semantic hint is available (audit Issue 5).
                         _semantic_ok = (
-                            not _anchor_reject and not _identity_reason and not _candidate_unproven
+                            not _anchor_reject
+                            and not _identity_reason
+                            and not _candidate_unproven
+                            and not _names_one_item
                         )
                         if _semantic_ok and expected_text and not _candidate_is_proven:
                             from browser_service.locators import validate_semantic_match
@@ -1786,6 +2211,7 @@ async def find_unique_locator_action(
                             )
                             return _collection_result
                     elif count > 1:
+                        _candidate_matches = count
                         logger.info(f"   ⚠️ Candidate locator NOT UNIQUE (matches {count} elements)")
                         logger.info(
                             "   🔄 Continuing with smart locator finder to find unique locator..."
@@ -1885,6 +2311,8 @@ async def find_unique_locator_action(
                         row_anchor_text=row_anchor_text,  # Row-scoped rescue (G1)
                         action=cascade_action,  # E2 fitness rule; None = today's cascade
                         skip_element_data_step=skip_step0,  # the second pass below
+                        group_mark=group_mark,  # False: the description's words do not vote
+                        performed=action in PERFORMED_ACTIONS,
                     ),
                     timeout=custom_action_timeout,
                 )
@@ -1951,8 +2379,19 @@ async def find_unique_locator_action(
                 )
                 await _refresh_read_address_info(result, search_context)
             result = _refuse_one_element_for_group(
-                result, is_collection, row_anchor_text, element_description
+                result,
+                is_collection,
+                row_anchor_text,
+                element_description,
+                group_mark,
+                iframe_context,
+                sent_flag,
             )
+            if _candidate_matches and not result.get("found"):
+                many = many_matches_error(_candidate_matches, action in PERFORMED_ACTIONS)
+                result["error"] = (
+                    f"Your candidate_locator: {many}. {result.get('error') or ''}"
+                ).strip()
 
             duration_ms = (time.monotonic() - _locator_timer_start) * 1000.0
             logger.info(

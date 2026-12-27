@@ -19,6 +19,7 @@ own point, with the exact text, lies on another.
 
 ``text_belongs`` tells the gate, after a refusal, whether the agent's text is the pointed control's own
 text or the name of the row its checkbox stands in, so that one more search can aim at it (d24, d25).
+``shows_row_text`` tells a group step whether the row text it was sent is the pointed item itself.
 
 ``point_only`` (D4) names a locate-only pick the point alone found; ``count_inner_controls`` (D6)
 tells a single control from a container of controls for the element verifier's silence rule.
@@ -35,6 +36,7 @@ Depends on: locators/smart_locator.py (the open-shadow-aware hit-test helper),
 """
 
 import asyncio
+import re
 
 from browser_service.locators.action_fit import IDENTITY_ACTIONS
 from browser_service.locators.css_tokens import robot_safe
@@ -484,6 +486,17 @@ async def index_or_point(indexed, hit, text: str) -> str | None:
     if not texts or not wanted or wanted not in map(normalize_text, texts["pointed"]):
         return None
     return "both" if own_texts_match(texts["indexed"], text) else "point"
+
+
+async def shows_row_text(target, text: str | None) -> bool:
+    """True when ``target`` itself shows ``text``: as its whole text, or as one line or table cell of it,
+    letter case, spaces and a cut end ("...") aside. A part of a line does not count ("1" in "10").
+    Such a text names no row around ``target``. No target or any read error is False. Never raises."""
+    try:
+        texts = await target.evaluate(OWN_TEXT_JS)
+        return own_texts_match([*texts, *re.split(r"[\n\t]", texts[0])], text)
+    except Exception:
+        return False
 
 
 async def text_belongs(target, text: str, row_anchor: str | None, box_step: bool) -> dict | None:

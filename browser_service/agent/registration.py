@@ -75,6 +75,7 @@ from browser_service.locators.pointed_identity import (
     index_or_point,
     point_only,
     pointed_target,
+    shows_row_text,
 )
 from browser_service.locators.read_change import (
     CAME_BACK,
@@ -84,6 +85,7 @@ from browser_service.locators.read_change import (
     read_changed_since,
     snapshot_html,
 )
+from browser_service.locators.read_target import normalize_text
 from browser_service.locators.smart_locator import (
     _derive_row_anchor_text_from_description,
     _should_treat_as_collection,
@@ -3074,6 +3076,37 @@ def register_custom_actions(
                         final_x, final_y = indexed_centre = _centre
                         _agent_point = None  # it was read off the page as it stood before
 
+                # A row text names the row AROUND the pointed element. For a group the agent also sends the
+                # text of the one item it points at, a sample of the group: with it one item shipped. A row
+                # that the plan's own words name stays a row.
+                _row_text = normalize_text(params.row_anchor_text)
+                _by_number = index_found and not frame_box_swapped
+                if (
+                    _row_text
+                    and _step is not None
+                    and _group_mark is True
+                    and _step["action"] not in _PERFORMED_ACTIONS
+                    and not re.search(
+                        rf"(?<!\w){re.escape(_row_text)}(?!\w)",
+                        normalize_text(_step["description"]),
+                    )
+                    and await shows_row_text(
+                        await pointed_target(
+                            active_page,
+                            iframe_context,
+                            element_data_from_index,
+                            _by_number,
+                            None if _by_number else _agent_point,
+                        ),
+                        params.row_anchor_text,
+                    )
+                ):
+                    logger.info(
+                        f"   📌 {params.element_id}: the row text '{params.row_anchor_text}' is the pointed "
+                        f"item's own, the plan means a group: no row (signal: group-sample-is-no-row)"
+                    )
+                    params = params.model_copy(update={"row_anchor_text": None})
+
                 _locate_only = _element_specs.get(params.element_id, {}).get("locate_only", False)
                 _search = partial(
                     find_unique_locator_action,
@@ -3098,7 +3131,7 @@ def register_custom_actions(
                     # tries it as pixels last. Off-screen or equal to the scaled point = no source.
                     pixel_point=_pixel_point(params, scaled_x, scaled_y, viewport_w, viewport_h),
                     locate_only=_locate_only,
-                    pointed_by_index=index_found and not frame_box_swapped,
+                    pointed_by_index=_by_number,
                     agent_point=_agent_point,  # as sent, also beside an index
                     step_description=(_step or {}).get("description") or None,
                     row_box_picks=tuple(_row_box_picks.get(params.element_id, ())),
@@ -3124,7 +3157,6 @@ def register_custom_actions(
                     and result.get("found")
                     and result.get("element_type") == "collection"
                 ):
-                    _by_number = index_found and not frame_box_swapped
                     _items = result
                     result = await _part_or_items(
                         active_page,

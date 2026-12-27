@@ -1215,7 +1215,7 @@ async def _address_pick_in_row_chain(
     return f"{chain} >> nth={index}"
 
 
-_PLACE = r"\b(?:first|second|third|last|\d+(?:st|nd|rd|th))"
+_PLACE = r"\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|\d+(?:st|nd|rd|th))"
 _PLACE_RE = re.compile(_PLACE + r"\b")  # "the first shirt"
 _TABLE_PLACE_RE = re.compile(_PLACE + r" (?:\w+ )?(?:table|list)\b")  # "in the first table"
 # The parts of the page around ``el``, nearest first: a landmark that is not inside one item of many, and, only

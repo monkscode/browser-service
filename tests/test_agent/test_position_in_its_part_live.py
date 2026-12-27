@@ -156,6 +156,13 @@ PLACES = {
         "Add button of the first shirt",
         'text="Add" >> nth=0',
     ),
+    "a place named by a later number word": (
+        "<footer><a href='#o'>Solutions</a></footer><nav><a href='#n'>Solutions</a></nav>",
+        "nav a",
+        "Solutions",
+        "the fourth Solutions link",
+        'text="Solutions" >> nth=1',
+    ),
     "a newest item with its own id": (
         "".join(
             f"<li><div id='{i}'><h3>{i}</h3><a href='#o'>Open</a></div></li>"

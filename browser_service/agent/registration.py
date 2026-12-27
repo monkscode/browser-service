@@ -53,7 +53,12 @@ from browser_service.agent.record_tier import (
     shows,
 )
 from browser_service.agent.step_effect import EFFECT_ACTIONS, look_before, seen_after
-from browser_service.locators.action_fit import IDENTITY_ACTIONS, PERFORMED_ACTIONS, READ_ACTIONS
+from browser_service.locators.action_fit import (
+    FIT_READ_TIMEOUT_MS,
+    IDENTITY_ACTIONS,
+    PERFORMED_ACTIONS,
+    READ_ACTIONS,
+)
 from browser_service.locators.css_tokens import css_attr
 from browser_service.locators.frame_locator import add_frame, strip_frame
 from browser_service.locators.hidden_value import (
@@ -62,6 +67,7 @@ from browser_service.locators.hidden_value import (
     node_hides_value,
     node_text,
 )
+from browser_service.locators.list_read import part_of_each
 from browser_service.locators.pointed_identity import (
     _hit_at,
     box_is_hit,
@@ -792,6 +798,66 @@ def _step_locator(active_page, locator_str: str, iframe_context: str | None):
     step's frame — the form Browser Library turns ``<frame> >>> <locator>`` into."""
     root = active_page.frame_locator(iframe_context) if iframe_context else active_page
     return root, root.locator(strip_frame(locator_str, iframe_context))
+
+
+async def _part_or_items(
+    active_page,
+    iframe_context: str | None,
+    result: dict,
+    text: str,
+    target,
+    by_number: bool,
+    answers: dict,
+    ask,
+) -> dict:
+    """``result``, a list the finder climbed to from ``text``; or the one part of every item the agent pointed
+    at (``part_of_each``), when the verifier says the step reads just the part (bench q10: "titles" shipped
+    the whole cards). ``answers``: what it said before for this element, ``_part_seen`` → answer; a real
+    answer stands while the parts show the same texts, since a second call may get another one."""
+    try:
+        best = result["best_locator"]
+        root, items = _step_locator(active_page, best, iframe_context)
+        part = await part_of_each(root, strip_frame(best, iframe_context), text, target, by_number)
+        if part is None:
+            return result
+        parts = root.locator(part)
+        shipped = add_frame(part, iframe_context) if iframe_context else part
+        seen = await _part_seen(active_page, iframe_context, shipped)
+        reads = answers.get(seen) or await ask(items, parts)
+        logger.info(
+            f"   📎 '{best}' or its part '{part}': the step reads {reads} (signal: list-part-{reads})"
+        )
+        if not seen or await _part_seen(active_page, iframe_context, shipped) != seen:
+            return result  # the page changed during the question
+        if reads in ("part", "items"):
+            answers[seen] = reads
+        if reads != "part":
+            return result
+        tier = {"stability": classify_locator(shipped)}
+        entry = {**result["all_locators"][0], "locator": shipped, **tier}
+        own = await parts.first.evaluate(
+            "e => ({tagName: e.localName, className: e.getAttribute('class') || ''})",
+            timeout=FIT_READ_TIMEOUT_MS,
+        )
+        return {
+            **result,
+            "best_locator": shipped,
+            **tier,
+            "all_locators": [entry],
+            "element_info": {**(result.get("element_info") or {}), **own},
+        }
+    except Exception as e:  # noqa: BLE001 — the whole items ship, as before
+        logger.info(f"   The part of the list was not judged ({type(e).__name__})")
+        return result
+
+
+async def _part_seen(active_page, iframe_context: str | None, part: str) -> tuple | None:
+    """What the verifier's answer about ``part`` stands for: its address and the texts it shows now."""
+    try:
+        parts = _step_locator(active_page, part, iframe_context)[1]
+        return part, *await parts.all_inner_texts()
+    except Exception:  # noqa: BLE001 — unknown: no earlier answer counts
+        return None
 
 
 async def _scrolled_centre(active_page, iframe_context: str | None, element_data: dict):
@@ -2191,6 +2257,10 @@ def register_custom_actions(
         # element_id → what was answered about its accepted group's number ({} = the expected one), kept from
         # the first group on that held another number than the test expects.
         _page_counts: dict = {}
+        # element_id → {``_part_seen`` of a list's part: "part" or "items", the verifier's answer}.
+        _list_answers: dict = {}
+        # element_id → the result that shipped the part of a list.
+        _list_parts: dict = {}
         # D3 (dialog-clobber): element_id → True when the stored result was
         # fully validated (validated=True and semantic_match not False).
         # A re-query may only replace a fully-validated result with another
@@ -3043,6 +3113,61 @@ def register_custom_actions(
                     # The plan's words name the group, not this one: no words for it.
                     one = await _search(is_collection=False, step_description="")
                     result = one if one.get("found") else result
+
+                if (
+                    verifier_llm is not None
+                    and _step is not None
+                    and _step_action == "get_text"
+                    and not _locate_only
+                    and params.expected_text
+                    and not params.candidate_locator  # its own address says what it means
+                    and result.get("found")
+                    and result.get("element_type") == "collection"
+                ):
+                    _by_number = index_found and not frame_box_swapped
+                    _items = result
+                    result = await _part_or_items(
+                        active_page,
+                        iframe_context,
+                        _items,
+                        params.expected_text.strip(),
+                        await pointed_target(
+                            active_page,
+                            iframe_context,
+                            element_data_from_index,
+                            _by_number,
+                            None if _by_number else _agent_point,
+                        ),
+                        _by_number,
+                        _list_answers.setdefault(params.element_id, {}),
+                        partial(
+                            element_verifier.step_reads,
+                            verifier_llm,
+                            user_query,
+                            _step["description"],
+                        ),
+                    )
+                    if result is not _items:
+                        _list_parts[params.element_id] = result
+
+                # The verifier said that the step reads the part: a later call, pointed elsewhere or without a
+                # text, does not bring the whole items back.
+                _part = _list_parts.get(params.element_id)
+                if (
+                    _part is not None
+                    and result.get("found")
+                    and _completed_elements.get(params.element_id) == _part["best_locator"]
+                    and _part["best_locator"].startswith(result["best_locator"] + " >> ")
+                    and _list_answers[params.element_id].get(
+                        await _part_seen(active_page, iframe_context, _part["best_locator"])
+                    )
+                    == "part"
+                ):
+                    logger.info(
+                        f"   📎 '{result['best_locator']}' holds the part the step reads: "
+                        f"'{_part['best_locator']}' stays (signal: list-part-kept)"
+                    )
+                    result = _part
 
                 # Convert result to ActionResult format
                 action_result = None

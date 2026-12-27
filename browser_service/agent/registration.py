@@ -827,7 +827,9 @@ async def _part_or_items(
         logger.info(
             f"   📎 '{best}' or its part '{part}': the step reads {reads} (signal: list-part-{reads})"
         )
-        if seen and reads in ("part", "items"):
+        if not seen or await _part_seen(active_page, iframe_context, shipped) != seen:
+            return result  # the page changed during the question
+        if reads in ("part", "items"):
             answers[seen] = reads
         if reads != "part":
             return result

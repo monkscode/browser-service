@@ -163,6 +163,13 @@ PLACES = {
         "the fourth Solutions link",
         'text="Solutions" >> nth=1',
     ),
+    "a name that holds a number word": (
+        "<footer><a href='#o'>Fifth Avenue</a></footer><nav><a href='#n'>Fifth Avenue</a></nav>",
+        "nav a",
+        "Fifth Avenue",
+        "Fifth Avenue link in the navigation",
+        'nav >> text="Fifth Avenue"',
+    ),
     "a newest item with its own id": (
         "".join(
             f"<li><div id='{i}'><h3>{i}</h3><a href='#o'>Open</a></div></li>"

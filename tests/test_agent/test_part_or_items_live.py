@@ -362,6 +362,16 @@ async def test_an_answer_counts_only_while_the_parts_show_the_same(serve):
         assert len(ask.model.asked) == 2
 
 
+async def test_a_page_that_changes_during_the_question_gets_no_part(serve):
+    async with open_page(SHOP) as page:
+        badge = "document.querySelectorAll('h3 a')[1].textContent = 'SALE'"
+        ask = serve(page, "h3 a", first=lambda: page.evaluate(badge))
+        assert shipped(await ask(SENT)) == "ol > li"
+        ask.model.reads = "unsure"
+        assert shipped(await ask(SENT)) == "ol > li"
+        assert len(ask.model.asked) == 2  # the first answer was not kept
+
+
 async def test_an_outer_list_is_not_the_items_of_the_part(serve):
     shelves = "".join(
         f"<li class='shelf'><h2>Shelf {s}</h2><ul class='in'>"

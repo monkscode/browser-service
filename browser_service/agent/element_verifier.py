@@ -278,6 +278,7 @@ async def step_reads(llm, user_query: str, step: str, items, parts, timeout_s: f
         "user_request": user_query,
         "step": step,
         "first_items": await items.evaluate_all(texts, 3),
+        # shortcut: an odd text after the 40th is not seen; upgrade on a real case.
         "the_part_in_every_item": await parts.evaluate_all(texts, 40),
     }
     if head := await parts.evaluate_all(_COLUMN_HEAD_JS):

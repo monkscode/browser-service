@@ -203,9 +203,9 @@ async def test_description_step_rejects_a_wrong_expected_text_inside_the_frame(p
     assert out.get("best_locator") != f'{PREFIX}role=button[name="Save draft"]'
 
 
-async def test_candidate_that_names_the_frame_itself_falls_back_and_is_prefixed_once(page):
-    """The agent sometimes writes the frame into its candidate. Counted inside
-    the frame that matches nothing, so the cascade answers — one frame hop."""
+async def test_candidate_that_names_the_frame_itself_ships_and_is_prefixed_once(page):
+    """The agent sometimes writes the frame into its candidate. It is counted
+    inside that frame without the hop, and ships with one frame hop."""
     out = await _in_frame(
         page,
         "p[contenteditable]",
@@ -213,11 +213,8 @@ async def test_candidate_that_names_the_frame_itself_falls_back_and_is_prefixed_
         element_description="the editable paragraph",
         candidate_locator=f"{PREFIX}p[contenteditable='true']",
     )
-    assert out["found"] is True, out.get("error")
-    assert _approach(out) == "element_data"
-    inner = strip_frame(out["best_locator"], FRAME)
-    assert inner != out["best_locator"]
-    assert ">>>" not in inner
+    inner = "p[contenteditable='true']"
+    _assert_carries_the_frame(out, inner, "actions_candidate")
     assert await page.frame_locator(FRAME).locator(inner).inner_text() == "frame paragraph"
 
 

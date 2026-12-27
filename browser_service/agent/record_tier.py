@@ -435,6 +435,23 @@ async def _reads_before(root, loc, cands: list[str]) -> dict[str, str | None]:
     return reads
 
 
+# Playwright's call log, a part of its error text: the first line stands once a click was sent; the second
+# follows when a cover took that click (Playwright holds it back from the page) and it tries again.
+_CLICK_SENT = "performing click action"
+_CLICK_AGAIN = "retrying click action"
+
+
+async def _click_once(loc, **how) -> None:
+    """One click; raises only when none was sent. Playwright also gives up on a click that landed: a script
+    keeps the page busy, or what the click opens is slow."""
+    try:
+        await loc.click(**how)
+    except Exception as e:
+        if _CLICK_SENT not in str(e).rpartition(_CLICK_AGAIN)[2]:
+            raise
+        logger.info(f"   🖱️ the click was sent, then {type(e).__name__} (signal: click-sent-raised)")
+
+
 async def _escape(page) -> None:
     try:
         await page.keyboard.press("Escape")
@@ -514,7 +531,7 @@ async def record_choice(
     )
     handle = None
     try:
-        await loc.click(timeout=CLICK_MS)
+        await _click_once(loc, timeout=CLICK_MS)
         res.clicked = True
         start = time.monotonic()
         st = await _poll(root, value, WINDOW_S, exact_only=True)
@@ -559,11 +576,11 @@ async def record_choice(
             return res
         cand = await _option_locator(root, handle, opener_selector, info, st["text"])
         if cand is None:
-            await handle.click(timeout=CLICK_MS)
+            await _click_once(handle, timeout=CLICK_MS)
             res.outcome = "no_unique_locator"
             return res
         # the node that was proved: a re-render must not redirect the click
-        await handle.click(timeout=CLICK_MS)
+        await _click_once(handle, timeout=CLICK_MS)
         res.option_locator = add_frame(cand, iframe_context)
         res.outcome = "recorded"
         return res

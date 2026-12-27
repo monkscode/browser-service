@@ -56,8 +56,9 @@ async def test_first_unconfirmed_asks_again_with_the_reason_and_a_screenshot():
 @pytest.mark.asyncio
 async def test_second_unconfirmed_is_not_found_and_says_do_not_retry():
     _, second = await _run(["elem_1", "elem_1"])
-    assert "NOT FOUND" in second.error
-    assert "do not retry" in second.error.lower()
+    assert second.error is None  # an error would add to browser-use's five-in-a-row stop
+    assert "NOT FOUND" in second.extracted_content
+    assert "do not retry" in second.extracted_content.lower()
     assert not second.metadata.get("include_screenshot")
 
 

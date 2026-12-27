@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from browser_service.agent.actions import (
+    _names_no_item,
     _refuse_one_element_for_group,
     find_unique_locator_action,
 )
@@ -147,3 +148,89 @@ async def test_action_passes_the_unique_cascade_answer_without_the_flag(page, ca
     result = await _action(page, is_collection=None)
     assert result["found"] is True
     assert result["best_locator"] == "css=.from-cascade"
+
+
+# --- NLRF's own word for the step (``group``): the mark allows many, it does not demand many ---
+
+
+@pytest.mark.parametrize(
+    "locator, names_no_item",
+    [
+        ("div.result-line", True),
+        ("css=ul.results > li", True),
+        ("id=search-results", True),
+        ("role=listitem", True),
+        ("h2.title", True),
+        ('text="Blue shirt"', False),
+        ('li:has-text("Blue shirt")', False),
+        ('[title="Blue shirt"]', False),
+        ("ol > li >> nth=0", False),
+        ("tbody tr:nth-child(1)", False),
+        ("xpath=//li[1]/article/div[1]/a", False),
+        ("id=card-2", False),
+        ("#card-2", False),
+        ('[data-testid="row-3"]', False),
+        ("xpath=//*[@id='row3']/td", False),
+        ("xpath=//a[contains(@href, '/item/blue-shirt')]", False),
+    ],
+)
+def test_an_address_that_names_one_item(locator, names_no_item):
+    assert _names_no_item(locator) is names_no_item
+
+
+def test_a_marked_group_of_one_ships_and_names_only_that_address(caplog):
+    line = {"locator": "div.line", "unique": True, "valid": True}
+    result = {
+        **_plain(),
+        "all_locators": [
+            {"locator": "xpath=//li[1]/article/div[1]/a", "unique": True, "valid": True},
+            {"locator": "div.other", "unique": False, "valid": False},
+            line,
+        ],
+    }
+    with caplog.at_level(logging.INFO):
+        out = _refuse_one_element_for_group(result, True, None, DESCRIPTION, group_mark=True)
+    assert out["found"] is True
+    assert out["best_locator"] == "div.line"
+    assert out["all_locators"] == [line]  # the re-ranker cannot bring the item's own address back
+    assert "signal: group-of-one-shipped" in caplog.text
+
+
+def test_the_frames_own_address_does_not_count_as_the_items():
+    frame = 'iframe[title="Shop 2"]'
+    result = {**_plain(), "best_locator": f"{frame} >>> div.line"}
+    out = _refuse_one_element_for_group(result, True, None, DESCRIPTION, True, frame)
+    assert out["found"] is True
+    assert out["best_locator"] == f"{frame} >>> div.line"
+
+
+@pytest.mark.parametrize("mark", [None, False])
+def test_without_the_mark_the_agents_own_flag_still_demands_a_group(mark):
+    result = {**_plain(), "best_locator": "div.line"}
+    out = _refuse_one_element_for_group(result, True, None, DESCRIPTION, group_mark=mark)
+    assert out["error_type"] == "CollectionNotFound"
+
+
+def test_the_agents_explicit_false_stands_against_the_mark(caplog):
+    result = _plain()
+    with caplog.at_level(logging.INFO):
+        out = _refuse_one_element_for_group(result, True, None, DESCRIPTION, True, sent_flag=False)
+    assert out == {**result, "one_of_group": True}  # registration.py then searches for one element
+    assert "signal: marked-group-shipped-as-one" in caplog.text
+
+
+def test_with_an_explicit_false_a_group_of_one_still_ships_by_the_groups_address():
+    line = {"locator": "div.line", "unique": True, "valid": True}
+    result = {**_plain(), "all_locators": [line]}
+    out = _refuse_one_element_for_group(result, True, None, DESCRIPTION, True, sent_flag=False)
+    assert out["best_locator"] == "div.line"
+
+
+@pytest.mark.parametrize("sent, way_out", [(None, True), (True, False)])
+def test_only_an_empty_flag_is_told_the_way_out(sent, way_out):
+    out = _refuse_one_element_for_group(
+        _plain(), True, None, DESCRIPTION, group_mark=True, sent_flag=sent
+    )
+    assert out["error_type"] == "CollectionNotFound"
+    assert ("is_collection=false if the step means this one element" in out["error"]) is way_out
+    assert ("is_collection was true" in out["error"]) is not way_out  # an empty flag was not true

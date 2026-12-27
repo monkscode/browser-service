@@ -637,3 +637,37 @@ class TestNoCacheGlobals:
             "_store_cdp_port_for_cleanup was re-introduced; it writes to shared "
             "module-level globals in cleanup.py which is unsafe for concurrent tasks."
         )
+
+
+class TestCollectionFlag:
+    """The is_collection the finder gets: many matches are for a group only (plan 2026-12-23, A2)."""
+
+    WORDS, PLAIN = "table rows with data", "the newest entry"
+
+    @pytest.mark.parametrize(
+        "flag, group, action, description, anchor, settled",
+        [
+            # the agent's own True always allows
+            (True, None, "get_text", PLAIN, None, True),
+            (True, False, "get_text", PLAIN, None, True),
+            (True, False, "click", PLAIN, None, True),
+            # the plan's mark allows, a wrong False included (bench q06) ...
+            (None, True, "get_text", PLAIN, None, True),
+            (False, True, "get_attribute", PLAIN, None, True),
+            # ... but a performed step acts on one element
+            (None, True, "click", PLAIN, None, False),
+            (False, True, "input", PLAIN, None, False),
+            # an empty flag means one element
+            (None, False, "get_text", WORDS, None, False),
+            (None, None, "get_text", PLAIN, None, False),
+            (False, None, "get_text", WORDS, None, False),
+            # an older NLRF sends no mark: the description's words keep voting, a named row wins
+            (None, None, "get_text", WORDS, None, None),
+            (None, None, "click", WORDS, None, None),
+            (None, None, "get_text", WORDS, "Smith", False),
+        ],
+    )
+    def test_table(self, flag, group, action, description, anchor, settled):
+        from browser_service.agent.registration import _collection_flag
+
+        assert _collection_flag(flag, group, action, description, anchor) is settled

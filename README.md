@@ -74,12 +74,11 @@ Config is nested, not flat. Import the shared instance:
 ```python
 from browser_service.config import config
 
-config.llm.model_provider      # "vertex" (default) | "gemini"  ("local" is rejected)
+config.llm.model_provider      # "vertex" (default) | "gemini" | "openrouter"  ("local" is rejected)
 config.headless                # bool
 config.batch                   # BatchConfig
 config.locator                 # LocatorConfig
 config.agent_vision_mode
-config.enable_custom_actions
 config.max_concurrent_tasks
 config.robot_library
 ```
@@ -90,7 +89,7 @@ is importable:
 
 | Variable | Resolution | Notes |
 |---|---|---|
-| `MODEL_PROVIDER` | env → NLRF → `vertex` | `gemini` or `vertex`. **`local` is rejected** — this service requires a Google vision model, and `validate()` reports an error for it |
+| `MODEL_PROVIDER` | env → NLRF → `vertex` | `gemini`, `vertex` or `openrouter`. **`local` is rejected** — this service requires a Google vision model, and `validate()` reports an error for it |
 | `GEMINI_API_KEY` | env → NLRF → unset | required when `MODEL_PROVIDER=gemini` |
 | `VERTEXAI_PROJECT` | env → NLRF → unset | required when `MODEL_PROVIDER=vertex` |
 | `VERTEXAI_LOCATION` | env → NLRF → unset | required when `MODEL_PROVIDER=vertex` |
@@ -107,10 +106,13 @@ They never consult NLRF:
 | Variable | Default | Notes |
 |---|---|---|
 | `VERTEXAI_CREDENTIALS` | unset | service-account JSON path; not an NLRF settings field |
+| `OPENROUTER_API_KEY` | unset | required when `MODEL_PROVIDER=openrouter` |
+| `OPENROUTER_MODEL` | unset | required when `MODEL_PROVIDER=openrouter`; the full id, e.g. `qwen/qwen3.8-flash` |
+| `OPENROUTER_MODEL_SETTINGS` | unset | JSON object, read when `MODEL_PROVIDER=openrouter`: `body` (merged into every request), `omit` (request fields never sent), `point_unit` (`grid` = 0-1000, or `pixel`). Unset = `provider.require_parameters` only, `grid`; a bad value raises at construction |
 | `ROBOT_LIBRARY` | `browser` | any other value raises at construction |
 | `BROWSER_HEADLESS` | `true` | run without a visible browser |
 | `AGENT_VISION_MODE` | `auto` | `auto` or `on`; any other value raises at construction |
-| `ENABLE_CUSTOM_ACTIONS` | `true` | enable the custom action set |
+| `ENABLE_CUSTOM_ACTIONS` | `true` | ignored: the custom action set is always on; `false` logs a warning |
 | `ENABLE_ACTION_FIT` | `true` | E2 action-fit, read-target and extended stability rules |
 | `ENABLE_ELEMENT_VERIFIER` | `true` | #62: a model checks each picked element against the step before bs acts (one re-ask, then not found) |
 | `MAX_CONCURRENT_TASKS` | `10` | each task spawns a headless Chrome (~250MB) |
@@ -160,7 +162,9 @@ The action dispatcher in `browser_service/agent/registration.py` handles:
 | `input` | `type` | Type text into a field |
 | `click` | `submit` | Click an element |
 | `select` | — | Choose a dropdown option |
-| `check` | `uncheck` | Toggle a checkbox |
+| `check` | `uncheck` | Tick or untick a checkbox, radio or switch: clicked only when its state differs |
+| `upload` | — | Give the page's file input a small placeholder under the name in `value`; no file on disk is opened |
+| `hover` | — | Rest the pointer on an element |
 
 ## Example
 
@@ -182,9 +186,23 @@ curl -X POST http://localhost:4999/workflow   -H 'Content-Type: application/json
 curl http://localhost:4999/query/<task_id>
 ```
 
-`elements` is required and must be a non-empty list; `url`, `user_query`,
-`session_config` and `enable_custom_actions` are optional. Submission returns
+`elements` is required and must be a non-empty list; `url`, `user_query` and
+`session_config` are optional, `enable_custom_actions` is ignored. Submission returns
 `429` when `MAX_CONCURRENT_TASKS` tasks are already active.
+
+An element may carry `then`, a list of what the test does right after the
+element's own action: `press <Key>`, `click it again`,
+`click it again until <element> shows "<text>"`, `go back`, and a step back to an
+element whose action is done: `type "<text>" into it`, `type "<text>" into elem_1 again`,
+`click elem_1 again` (an id of the request; no `"` in the text). The agent does these,
+browser-service does not; any other text is dropped. A `get_text` element may
+carry `shows`, the text the test expects there: it is named to the agent to tell
+elements apart, and no locator is built from it. One whose elements the test counts
+may carry `expects_count`, that number. The agent is not told it. When the page holds
+another number, the element verifier judges the group, and the result carries
+`page_count` and `page_count_sure`: true only when the verifier confirmed the group
+and the page shows all of it, more than one element, with the same number 2 seconds
+later, not scrolled.
 
 `secrets` is optional: an object of NAME → value; a step whose value is exactly
 `{{NAME}}` is typed with that value, which is never logged or returned.

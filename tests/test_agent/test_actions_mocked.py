@@ -125,6 +125,10 @@ class TestFindUniqueLocatorAction:
         )
         assert result["found"] is False
         assert result["error_type"] == "InvalidCoordinatesError"
+        # above the view after a scroll: the agent is told what to do, in its own terms
+        assert result["error"] == (
+            "The element is outside the visible page: scroll to it, then call again"
+        )
         assert result["coordinates"] == {"x": x, "y": y}
         cascade.assert_not_called()
 

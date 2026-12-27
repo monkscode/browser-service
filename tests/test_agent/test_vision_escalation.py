@@ -221,17 +221,18 @@ class TestNoEscalationOnOtherPaths:
 class TestSchemaContract:
     """The model-facing action schema must match the vision-off prompt contract."""
 
-    def test_element_index_schema_description_says_required(self):
-        """The Field description the LLM sees calls element_index REQUIRED —
-        the old 'HIGHLY RECOMMENDED' soft wording contradicted the prompt
-        contract (templates.py: 'element_index (int, required)')."""
+    def test_element_index_schema_description_asks_for_the_elements_own_number(self):
+        """The Field description the LLM sees matches the prompt contract
+        (templates.py: 'element_index (int, optional)')."""
         agent = FakeAgent()
         assert register_custom_actions(agent, elements=ELEMENTS) is True
         field = agent.tools.registry.registry.actions[
             "find_unique_locator"
         ].param_model.model_fields["element_index"]
-        assert "REQUIRED" in field.description
-        assert "HIGHLY RECOMMENDED" not in field.description
+        assert field.description == (
+            "The [number] the element itself shows in the DOM list. Send it whenever there is "
+            "one. Leave it out for text that shows none."
+        )
 
 
 class FakeAgentWithSettings:

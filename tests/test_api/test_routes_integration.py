@@ -39,12 +39,10 @@ def app_and_processor():
 
     with (
         patch("browser_service.api.routes.config") as mock_config,
-        patch("browser_service.api.routes._nl_settings") as mock_settings,
         patch("browser_service.api.routes.process_workflow_task"),
     ):
         mock_config.llm.google_api_key = "test-key"
         mock_config.max_concurrent_tasks = 10
-        mock_settings.ENABLE_CUSTOM_ACTIONS = True
 
         from browser_service.api.routes import register_routes
 
@@ -135,15 +133,16 @@ class TestWorkflowSubmit:
         args = processor.try_submit_task.call_args.args
         assert args[-1] == {"PW": "x-made-up-1"}
 
-    def test_explicit_enable_custom_actions_is_accepted(self, client):
-        """A request that sets enable_custom_actions is honoured (not just the default)."""
+    @pytest.mark.parametrize("asked", [True, False, None, "no"])
+    def test_an_older_callers_enable_custom_actions_is_accepted(self, client, asked):
+        """The field does nothing any more; a request that sends it is no error."""
         resp = client.post(
             "/workflow",
             json={
                 "elements": [{"id": "e1", "description": "button", "action": "click"}],
                 "url": "https://example.com",
                 "user_query": "click the button",
-                "enable_custom_actions": True,
+                "enable_custom_actions": asked,
             },
         )
         assert resp.status_code == 202
@@ -337,7 +336,6 @@ class TestHealthProviderFields:
 
         with (
             patch("browser_service.api.routes.config", mock_cfg),
-            patch("browser_service.api.routes._nl_settings", None),
             patch("browser_service.api.routes.process_workflow_task"),
         ):
             from browser_service.api.routes import register_routes
@@ -388,9 +386,18 @@ class TestHealthProviderFields:
         assert data["model_provider"] == "local"
         assert data["google_api_configured"] is False
 
+    def test_health_openrouter_provider(self):
+        """openrouter: healthy, and no Google credential is claimed."""
+        with self._make_app_with_config("openrouter", credentials_obj=None) as client:
+            resp = client.get("/health")
+        data = resp.get_json()
+        assert (resp.status_code, data["status"]) == (200, "healthy")
+        assert data["model_provider"] == "openrouter"
+        assert data["google_api_configured"] is False
+
     def test_health_model_provider_key_always_present(self):
         """model_provider key is always present in /health response."""
-        for provider in ("gemini", "vertex", "local"):
+        for provider in ("gemini", "vertex", "openrouter", "local"):
             with self._make_app_with_config(provider, credentials_obj=None) as client:
                 resp = client.get("/health")
             data = resp.get_json()
@@ -463,7 +470,6 @@ class TestHealthHeadlessField:
 
         with (
             patch("browser_service.api.routes.config", mock_cfg),
-            patch("browser_service.api.routes._nl_settings", None),
             patch("browser_service.api.routes.process_workflow_task"),
         ):
             from browser_service.api.routes import register_routes
@@ -538,7 +544,6 @@ class TestErrorResponsesDoNotLeakInternals:
         mock_processor = MagicMock()
         with (
             patch("browser_service.api.routes.config") as mock_config,
-            patch("browser_service.api.routes._nl_settings", None),
             patch("browser_service.api.routes.process_workflow_task"),
         ):
             mock_config.max_concurrent_tasks = 10

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from browser_service.agent.element_verifier import (
+    GROUP_RULE,
     SYSTEM,
     Verdict,
     build_messages,
@@ -67,6 +68,18 @@ async def test_exception_is_skipped():
     assert out.verdict == "skipped"
 
 
+async def test_the_skip_reason_names_the_cause_of_a_wrapped_error():
+    """browser-use wraps every provider error in one class; the log line names what is inside."""
+    wrapped = RuntimeError("wrapped")
+    wrapped.__cause__ = KeyError("host")
+    assert (await verify_pick(FakeLLM(exc=wrapped), "q", "s", "click", FACTS)).reason == "KeyError"
+    plain = FakeLLM(exc=RuntimeError("down"))
+    assert (await verify_pick(plain, "q", "s", "click", FACTS)).reason == "RuntimeError"
+    slow = FakeLLM(Verdict(verdict="match"), _usage(), delay=0.5)
+    out = await verify_pick(slow, "q", "s", "click", FACTS, timeout_s=0.05)
+    assert out.reason == "timeout"
+
+
 async def test_bad_reply_is_skipped():
     llm = FakeLLM(completion=None, usage=_usage())
     assert (await verify_pick(llm, "q", "s", "click", FACTS)).verdict == "skipped"
@@ -90,6 +103,15 @@ def test_messages_hold_no_value_key_and_the_two_lines():
     assert set(body) == {"user_request", "step", "action", "element"}
     assert body["element"] == FACTS
     assert "value" not in body["element"]
+
+
+def test_a_groups_members_bring_the_rule_that_their_number_is_not_the_question():
+    group = {"first": FACTS, "middle": FACTS, "last": FACTS}
+    system, user = build_messages("count the 20 books", "the book cards", "locate", group)
+    assert system.content == SYSTEM + GROUP_RULE
+    assert "How many members there are is not the question" in GROUP_RULE
+    assert 'names another number is no reason for "mismatch"' in GROUP_RULE
+    assert json.loads(user.content)["element"] == group
 
 
 async def test_reason_is_optional():

@@ -4,10 +4,11 @@ An org secret is typed into its own field and never shown (NLRF #131 Part 2).
 NLRF sends ``secrets: {NAME: value}`` beside the steps; a step whose value is
 exactly ``{{NAME}}`` keeps that text, so the agent's task text shows only the
 name. ``_do_interaction`` swaps the name for the value only for the typing call:
-browser-use's ``TypeTextEvent`` is marked sensitive (its log shows ``<NAME>``),
-the field is read once, and when it does not hold the value the existing
-Playwright ``fill()`` tier types it. Every note, log line and the returned value
-show the name — never the value, never the field's read-back.
+Playwright's ``fill()`` first, as the generated test types; when it raises,
+browser-use's ``TypeTextEvent``, marked sensitive (its log shows ``<NAME>``),
+after which the field is read once, and when it does not hold the value ``fill()``
+runs again. Every note, log line and the returned value show the name — never the
+value, never the field's read-back.
 
 Made-up values only. Every test also asserts the value is in no log line and in
 no note.
@@ -84,6 +85,19 @@ def _page(read_values):
     return page, loc
 
 
+def _fill_raises_first(loc, on_call=None):
+    """fill() cannot type yet (a read-only field, say); after the event's click it can."""
+    tries = [Exception(f"bad {V}")]
+
+    async def _fill(value, **kwargs):
+        if on_call:
+            on_call()
+        if tries:
+            raise tries.pop()
+
+    loc.fill.side_effect = _fill
+
+
 def _session(event):
     session = MagicMock()
     session.get_element_by_index = AsyncMock(return_value=MagicMock())
@@ -120,8 +134,34 @@ def test_secret_name_rule_matches_nlrf():
     assert secret_name("{{PW}}", {}) is None
 
 
+async def test_secret_filled_first(type_event, all_logs):
+    page, loc = _page([V])
+
+    note, status, action, value, performed = await _interact("{{PW}}", {"PW": V}, page)
+
+    loc.fill.assert_awaited_once()
+    assert loc.fill.await_args.args[0] == V
+    type_event.assert_not_called()
+    assert (status, action, value) == ("auto_ok", "input", "{{PW}}")
+    assert "<PW>" in note
+    assert performed == {"elem_1"}
+    _never_shown(all_logs, note)
+
+
+async def test_plain_value_filled_first(type_event, all_logs):
+    page, loc = _page(["plain"])
+
+    note, status, _, value, _ = await _interact("plain", None, page)
+
+    assert loc.fill.await_args.args[0] == "plain"
+    type_event.assert_not_called()
+    assert note == "\n✅ AUTO-ACTION COMPLETE: Typed 'plain' (fill, verified)"
+    assert (status, value) == ("auto_ok", "plain")
+
+
 async def test_secret_typed_through_sensitive_event(type_event, all_logs):
     page, loc = _page([V])
+    _fill_raises_first(loc)
 
     note, status, action, value, performed = await _interact("{{PW}}", {"PW": V}, page)
 
@@ -132,12 +172,13 @@ async def test_secret_typed_through_sensitive_event(type_event, all_logs):
     assert (status, action, value) == ("auto_ok", "input", "{{PW}}")
     assert "<PW>" in note
     assert performed == {"elem_1"}
-    loc.fill.assert_not_awaited()
+    loc.fill.assert_awaited_once()  # the one that raised
     _never_shown(all_logs, note)
 
 
-async def test_plain_value_typed_as_today(type_event, all_logs):
+async def test_plain_value_typed_by_the_event_when_fill_raised(type_event, all_logs):
     page, loc = _page([])
+    _fill_raises_first(loc)
 
     note, status, _, value, _ = await _interact("plain", None, page)
 
@@ -151,9 +192,11 @@ async def test_plain_value_typed_as_today(type_event, all_logs):
 
 async def test_unknown_name_typed_literally(type_event, all_logs):
     page, loc = _page([])
+    _fill_raises_first(loc)
 
     note, status, _, value, _ = await _interact("{{OTHER}}", {"PW": V}, page)
 
+    assert loc.fill.await_args.args[0] == "{{OTHER}}"
     kwargs = type_event.call_args.kwargs
     assert kwargs["text"] == "{{OTHER}}"
     assert not kwargs.get("is_sensitive")
@@ -163,10 +206,11 @@ async def test_unknown_name_typed_literally(type_event, all_logs):
 
 async def test_field_wrong_after_event_falls_through_to_fill(type_event, all_logs):
     page, loc = _page(["John" + V, V])  # the event appended to a pre-filled value
+    _fill_raises_first(loc)
 
     note, status, _, value, performed = await _interact("{{PW}}", {"PW": V}, page)
 
-    loc.fill.assert_awaited_once()
+    assert loc.fill.await_count == 2  # the one that raised, then the correction
     assert loc.fill.await_args.args[0] == V
     assert (status, value) == ("auto_ok", "{{PW}}")
     assert "<PW>" in note
@@ -174,22 +218,24 @@ async def test_field_wrong_after_event_falls_through_to_fill(type_event, all_log
     _never_shown(all_logs, note)
 
 
-async def test_field_right_after_event_no_fill(type_event, all_logs):
+async def test_field_right_after_event_no_second_fill(type_event, all_logs):
     page, loc = _page([V])
+    _fill_raises_first(loc)
 
     note, status, _, _, _ = await _interact("{{PW}}", {"PW": V}, page)
 
-    loc.fill.assert_not_awaited()
+    loc.fill.assert_awaited_once()
     assert note == "\n✅ AUTO-ACTION COMPLETE: Typed '<PW>'"
     assert status == "auto_ok"
 
 
 async def test_unreadable_field_keeps_event_result(type_event, all_logs):
     page, loc = _page([Exception(f"cannot read {V}")])
+    _fill_raises_first(loc)
 
     note, status, _, _, performed = await _interact("{{PW}}", {"PW": V}, page)
 
-    loc.fill.assert_not_awaited()
+    loc.fill.assert_awaited_once()
     assert status == "auto_ok"
     assert performed == {"elem_1"}
     _never_shown(all_logs, note)
@@ -209,6 +255,7 @@ async def test_reformatting_field_filled_once(type_event, all_logs):
 
 async def test_check_reads_through_the_frame(type_event, all_logs):
     page, loc = _page([V])
+    _fill_raises_first(loc)
 
     await _interact(
         "{{PW}}",
@@ -255,7 +302,8 @@ async def test_flatpickr_secret_never_logged(type_event, all_logs):
 
 
 async def test_odd_characters_typed_exactly_and_never_printed(type_event, all_logs):
-    page, loc = _page(["", V2])  # wrong after the event, right after fill
+    page, loc = _page(["", V2])  # wrong after the event, right after the second fill
+    _fill_raises_first(loc)
 
     note, status, _, _, _ = await _interact("{{ODD}}", {"ODD": V2}, page)
 
@@ -341,14 +389,14 @@ async def test_secret_field_marked_before_typing(type_event, all_logs):
         order.append(("mark", script))
 
     loc.evaluate.side_effect = _marked
+    _fill_raises_first(loc, on_call=lambda: order.append(("fill", None)))
     type_event.side_effect = lambda **kw: order.append(("type", None)) or MagicMock()
 
     # `_session` hands back a plain event; the dispatch itself is what we order against.
     await _interact("{{PW}}", {"PW": V}, page)
 
     assert order[0] == ("mark", MARK_SCRIPT)
-    assert ("type", None) in order
-    assert order.index(("mark", MARK_SCRIPT)) < order.index(("type", None))
+    assert [name for name, _ in order] == ["mark", "fill", "type"]
 
 
 async def test_plain_value_never_marks(type_event, all_logs):
@@ -365,7 +413,7 @@ async def test_mark_failure_never_prints(type_event, all_logs):
 
     note, status, _, _, performed = await _interact("{{PW}}", {"PW": V}, page)
 
-    assert type_event.call_args.kwargs["text"] == V  # typing still happened
+    assert loc.fill.await_args.args[0] == V  # typing still happened
     assert status == "auto_ok"
     assert performed == {"elem_1"}
     assert "Exception" in all_logs.text
@@ -396,20 +444,31 @@ async def test_prefilled_field_corrected_on_a_real_page(type_event, all_logs):
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True)
         try:
-            # A fake event that leaves the field as it is: the check sees "John", fill() types V.
+            # The field is read-only until the event's click, so the first fill() raises.
+            field = '<input id="u" value="John" readonly>'
+            unlock = "e => e.removeAttribute('readonly')"
+
+            # An event that leaves the text as it is: the check sees "John", fill() types V.
             page = await browser.new_page()
-            await page.set_content('<input id="u" value="John">')
-            note, status, _, _, _ = await _interact("{{PW}}", {"PW": V}, page, locator_str="#u")
+            await page.set_content(field)
+
+            async def _clicks_only():
+                await page.locator("#u").evaluate(unlock)
+
+            note, status, _, _, _ = await _interact(
+                "{{PW}}", {"PW": V}, page, event=FakeEvent(on_await=_clicks_only), locator_str="#u"
+            )
             assert await page.locator("#u").input_value() == V
             assert status == "auto_ok"
             assert "<PW>" in note
             _never_shown(all_logs, note)
 
-            # Negative: an event that leaves V in the field — no fill, the event's own note.
+            # Negative: an event that leaves V in the field — no second fill, the event's own note.
             page2 = await browser.new_page()
-            await page2.set_content('<input id="u" value="John">')
+            await page2.set_content(field)
 
             async def _types_it():
+                await page2.locator("#u").evaluate(unlock)
                 await page2.locator("#u").fill(V)
 
             note2, status2, _, _, _ = await _interact(

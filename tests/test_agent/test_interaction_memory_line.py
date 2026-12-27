@@ -72,6 +72,7 @@ def _fake_playwright():
 
 PASSWORD = {"id": "elem_2", "action": "input", "value": "admin"}
 READ_ONLY = {"id": "elem_3", "action": "get_text", "value": ""}
+THEN_3 = " · DONE · next: elem_3"  # how the line ends since E1 (2026-12-23) while elem_3 is open
 
 STRONG = {
     "found": True,
@@ -163,7 +164,7 @@ class TestOutcomeIsRecorded:
     async def test_auto_ok_says_performed(self):
         (result,), _ = await _run([PASSWORD, READ_ONLY], [STRONG], ["auto_ok"])
         assert result.long_term_memory == (
-            "elem_2 ✅ input performed · validated = input[type='password']"
+            f"elem_2 ✅ input performed · validated = input[type='password']{THEN_3}"
         )
 
     @pytest.mark.asyncio
@@ -179,10 +180,11 @@ class TestOutcomeIsRecorded:
 
     @pytest.mark.asyncio
     async def test_read_only_element_claims_no_interaction(self):
-        """get_text performs nothing. Saying otherwise would be a lie, so the
-        wording stays exactly as it is today."""
+        """get_text performs nothing. Saying otherwise would be a lie."""
         (result,), _ = await _run([PASSWORD, READ_ONLY], [STRONG], [], element_id="elem_3")
-        assert result.long_term_memory == "elem_3 validated = input[type='password']"
+        assert result.long_term_memory == (
+            "elem_3 validated = input[type='password'] · DONE · next: elem_2"
+        )
 
 
 class TestRepeatOfCompletedElement:
@@ -190,7 +192,7 @@ class TestRepeatOfCompletedElement:
     async def test_repeat_after_success_says_already_performed(self):
         results, calls = await _run([PASSWORD, READ_ONLY], [STRONG, STRONG_ALT], ["auto_ok"])
         assert results[1].long_term_memory == (
-            "elem_2 ✅ already performed · validated = input[type='password']"
+            f"elem_2 ✅ already performed · validated = input[type='password']{THEN_3}"
         )
         # Guardrail: the repeat short-circuits before re-running the interaction.
         assert calls == ["elem_2"]
@@ -213,7 +215,9 @@ class TestRepeatOfCompletedElement:
         )
         assert "already performed" not in results[1].long_term_memory
         assert calls == ["elem_2", "elem_2"]
-        assert results[1].long_term_memory == "elem_2 ✅ input performed · validated = id=password"
+        assert results[1].long_term_memory == (
+            f"elem_2 ✅ input performed · validated = id=password{THEN_3}"
+        )
 
 
 class TestGuardrailDoesNotBreakTermination:
@@ -266,5 +270,5 @@ class TestDowngradeBlockCarriesOutcome:
         weak = {**STRONG, "best_locator": "role=dialog", "semantic_match": False}
         results, _ = await _run([PASSWORD, READ_ONLY], [STRONG, weak], ["auto_ok"])
         assert results[1].long_term_memory == (
-            "elem_2 ✅ already performed · validated = input[type='password']"
+            f"elem_2 ✅ already performed · validated = input[type='password']{THEN_3}"
         )

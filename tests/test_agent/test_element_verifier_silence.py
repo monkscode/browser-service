@@ -697,7 +697,8 @@ async def test_registration_asks_the_predicate_with_the_engines_inputs(caplog):
         patch.object(config.locator, "enable_action_fit", True),
     ):
         (first,), m = await _run(["elem_1"], ["unsure"], extra={"expected_text": "Sign in"})
-    po.assert_called_once_with(None, "Sign in", False, "click", None)
+    # an empty is_collection means one element: the engine and the predicate get False
+    po.assert_called_once_with(None, "Sign in", False, "click", False)
     _refused(first)
     assert "(signal: element-verifier-point-only-refused)" in caplog.text
 

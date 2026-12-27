@@ -4,7 +4,7 @@ Element verifier (bs #62 step 3): asks a model whether the element the agent pic
 ``read_element_facts`` reads a few plain facts off the picked element in ONE ``evaluate`` call (tag, short text
 (for a submit / button / reset input: its caption, the value), role, labels, landmark, the row's text, the table
 column, and for a wordless element its picture as text: svg viewBox / path start, or img alt / file name); with ``own`` a second call adds the element's own class and whether its
-own text is empty. ``verify_pick`` sends those facts, the user's request,
+own text is empty. ``read_group_facts`` reads the facts of three members of a group. ``verify_pick`` sends those facts, the user's request,
 the step and its action to the model and returns a verdict. The element's typed value is never read or sent; text
 inside an ``[nlrf-secret]`` element or an ``<input type=password>`` is dropped from every text field. Fail-open:
 a missing fact read, a timeout, an exception or a malformed reply is a "skipped" outcome, never a verdict, and
@@ -191,15 +191,53 @@ OWN_FACTS_JS = """(el) => {
 
 async def read_element_facts(target, timeout_ms: int = 2000, own: bool = False) -> dict | None:
     """The facts of the element ``target`` (a Playwright Locator) points at; None on any failure.
-    ``own`` adds the element's own class and, when its text is empty, ``own_text`` "(empty)"."""
+    ``own`` (a read of one empty display) adds the element's own class and, when its text is empty,
+    ``own_text`` "(empty)"; it drops the item's text and position, which speak of its neighbours."""
     try:
         facts = await target.evaluate(ELEMENT_FACTS_JS, timeout=timeout_ms)
         if own and isinstance(facts, dict) and facts:
             facts = {**facts, **await target.evaluate(OWN_FACTS_JS, timeout=timeout_ms)}
+            for neighbours in ("item_text", "item_position"):
+                facts.pop(neighbours, None)
     except Exception as exc:
         logger.info("element-facts-unavailable: %s", type(exc).__name__)
         return None
     return facts if isinstance(facts, dict) and facts else None
+
+
+# The middle one of a group's rarest kind (tag, classes, number of children), the first and the last left
+# out: a separator or a total row among 55 data rows is seen. A group of one kind gives its middle member.
+_MIDDLE_JS = """(els) => {
+  const inner = els.slice(1, -1), many = {};
+  const kind = (e) => [e.localName, e.getAttribute('class'), e.childElementCount].join('|');
+  for (const e of inner) many[kind(e)] = (many[kind(e)] || 0) + 1;
+  const fewest = Math.min(...Object.values(many)), rare = inner.filter((e) => many[kind(e)] === fewest);
+  return Math.max(0, els.indexOf(rare[rare.length >> 1]));
+}"""
+
+
+async def read_group_facts(target) -> dict | None:
+    """The facts of three members of the group ``target`` finds: the first, one of the middle, the last. No fact
+    says how many there are. None when the group is empty or a member cannot be read."""
+    count = await target.count()
+    if not count:
+        return None
+    places = {"first": 0, "middle": await target.evaluate_all(_MIDDLE_JS), "last": count - 1}
+    facts = {place: await read_element_facts(target.nth(at)) for place, at in places.items()}
+    for member in facts.values():
+        if member is None:
+            return None
+        member.pop("item_position", None)
+    return facts
+
+
+# Added to SYSTEM when the facts are read_group_facts': the number is the page's to say, never the verifier's.
+GROUP_RULE = (
+    ' This step means a group: "element" holds the facts of three of its members, the first, one of the middle '
+    'and the last. Judge only what each member is: "match" when all three are what the step means, "mismatch" '
+    "when one of them is something else. How many members there are is not the question: a request or a step that "
+    'names another number is no reason for "mismatch".'
+)
 
 
 _WORD_FACTS = ("text", "label", "aria_label", "title", "placeholder", "item_text")
@@ -217,7 +255,7 @@ def words_agree(expected_text: str | None, facts: dict | None) -> bool:
 def build_messages(user_query: str, step: str, action: str, facts: dict) -> list:
     body = {"user_request": user_query, "step": step, "action": action, "element": facts}
     return [
-        SystemMessage(content=SYSTEM),
+        SystemMessage(content=SYSTEM + (GROUP_RULE if "middle" in facts else "")),
         UserMessage(content=json.dumps(body, ensure_ascii=False)),
     ]
 
@@ -247,6 +285,7 @@ async def verify_pick(
             seconds=time.monotonic() - start,
         )
     except Exception as exc:
-        reason = "timeout" if isinstance(exc, TimeoutError) else type(exc).__name__
+        # browser-use wraps every provider error in one class: name what is inside
+        reason = "timeout" if isinstance(exc, TimeoutError) else type(exc.__cause__ or exc).__name__
         logger.info("element-verifier-skipped: %s", reason)
         return VerifierOutcome(verdict="skipped", reason=reason, seconds=time.monotonic() - start)

@@ -151,7 +151,9 @@ async def test_the_verifier_is_told_the_screens_class_and_that_its_text_is_empty
     assert plain == await screen.evaluate(ELEMENT_FACTS_JS)  # own=False: the facts as before
     assert "class" not in plain
     assert "own_text" not in plain
-    assert told == {**plain, "class": "screen", "own_text": "(empty)"}
+    # the item's text and position speak of the neighbours (the calculator's buttons), not of the screen
+    kept = {k: v for k, v in plain.items() if k not in ("item_text", "item_position")}
+    assert told == {**kept, "class": "screen", "own_text": "(empty)"}
 
 
 async def test_a_display_that_shows_text_is_not_told_it_is_empty(page):

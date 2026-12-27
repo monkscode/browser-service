@@ -192,6 +192,16 @@ def test_commit_keeps_the_read_change_mark_when_the_locator_is_the_same():
     assert result["changed_by_action"] == "elem_1"
 
 
+@pytest.mark.parametrize("winner, kept", [("css=#new", False), ("css=#old", True)])
+def test_commit_keeps_the_pages_number_only_with_the_address_it_was_counted_at(winner, kept):
+    number = {"page_count": 55, "page_count_sure": True}
+    result = {"best_locator": "css=#old", **number, "all_locators": []}
+    commit_reranked_winner(
+        result, [{"locator": winner, "quality_score": 90, "stability": "stable"}]
+    )
+    assert {key: result[key] for key in number if key in result} == (number if kept else {})
+
+
 def test_commit_flags_came_back_when_the_locator_changes():
     # the came-back check was made for the OLD address only (R16): with no action given
     # (the caller does not know it), any swapped element is flagged, whatever its action kind.

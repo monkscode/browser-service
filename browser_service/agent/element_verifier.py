@@ -32,10 +32,10 @@ logger = logging.getLogger(__name__)
 
 # Facts the verifier sees, one function of the element. Text fields go through safe_text() (a button-type input's caption
 # excepted): a clone of the node minus secret-marked and password descendants (an element that itself hides its value has
-# no text). Omits empty keys.
+# no text). Omits empty keys. ``max``: the cut of the element's own text, 80 when not given.
 # shortcut: closest() stops at a shadow root, so landmark reads empty inside one; column header ignores colspan.
 ELEMENT_FACTS_JS = (
-    """(el) => {
+    """(el, max) => {
   const hides = """
     + HIDES_VALUE_JS
     + """;
@@ -100,7 +100,7 @@ ELEMENT_FACTS_JS = (
   const facts = {
     tag: el.tagName.toLowerCase(),
     id: attr('id').trim(),
-    text: caption ? squash(el.value).slice(0, 80) : safeText(el, 80),
+    text: caption ? squash(el.value).slice(0, 80) : safeText(el, max || 80),
     role: attr('role'),
     aria_label: attr('aria-label').trim(),
     title: attr('title').trim(),
@@ -238,6 +238,60 @@ GROUP_RULE = (
     "when one of them is something else. How many members there are is not the question: a request or a step that "
     'names another number is no reason for "mismatch".'
 )
+
+
+PART_SYSTEM = (
+    "You decide what one step of a web test reads from a list on a page. A user asked for a test in plain words; a "
+    "planner split it into steps. The step can read each item of the list whole, or one part of each item. You get "
+    "the user's request, the step, the whole text of the first items, and the text of that part in every item. "
+    'Answer "part" when the step asks for just that part of each item and every text of the part is of that kind. '
+    'Answer "items" when the step asks for the items themselves (rows, cards, products), for more than that part '
+    '(names and prices) or for another part. Answer "unsure" when the texts cannot tell. Pages and requests may be '
+    'in any language. Reply with JSON only: {"reads": "items|part|unsure"}.'
+)
+
+
+class Reads(BaseModel):
+    reads: Literal["items", "part", "unsure"]
+
+
+# Cut at 80 characters, an item with a long name reads like the name alone.
+# shortcut: a name longer than this still does; upgrade on a real case.
+_LIST_TEXT_MAX = 400
+
+# The header over the first part when it is a table cell: in "Reds 10 4" only the header tells wins from losses. ''
+# unless the last row of <thead> has one plain <th> for each cell: a spanning header names another column.
+_COLUMN_HEAD_JS = f"""([el]) => {{
+  const cell = el && el.closest('td, th'), table = cell && cell.closest('table');
+  const heads = table && table.tHead ? [...([...table.tHead.rows].pop() || {{cells: []}}).cells] : [];
+  const plain = heads.length && heads.length === cell.parentElement.cells.length
+    && heads.every((h) => h.localName === 'th' && h.colSpan === 1);
+  return plain ? ({ELEMENT_FACTS_JS})(heads[cell.cellIndex]).text || '' : '';
+}}"""
+
+
+async def step_reads(llm, user_query: str, step: str, items, parts, timeout_s: float = 15.0) -> str:
+    """What the step reads of a list: "items", "part", or "unsure" for any failure. ``items``, ``parts``:
+    Playwright locators. Raises only when the page cannot be read."""
+    texts = f"(els, n) => els.slice(0, n).map((el) => ({ELEMENT_FACTS_JS})(el, {_LIST_TEXT_MAX}).text || '')"
+    body = {
+        "user_request": user_query,
+        "step": step,
+        "first_items": await items.evaluate_all(texts, 3),
+        "the_part_in_every_item": await parts.evaluate_all(texts, 40),
+    }
+    if head := await parts.evaluate_all(_COLUMN_HEAD_JS):
+        body["column_header_of_the_part"] = head
+    messages = [
+        SystemMessage(content=PART_SYSTEM),
+        UserMessage(content=json.dumps(body, ensure_ascii=False)),
+    ]
+    try:
+        result = await asyncio.wait_for(llm.ainvoke(messages, output_format=Reads), timeout_s)
+        return result.completion.reads
+    except Exception as exc:
+        logger.info("list-part-not-answered: %s", type(exc.__cause__ or exc).__name__)
+        return "unsure"
 
 
 _WORD_FACTS = ("text", "label", "aria_label", "title", "placeholder", "item_text")

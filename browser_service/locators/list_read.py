@@ -19,7 +19,9 @@ finder on a step that reads the text of one element, and only when the step's wo
 An address is never a path by position alone, never on a volatile token and never holds the text read
 (``structural_address``).
 
-Referenced by: agent/actions.py
+``part_of_each``: the one part of every item of a list that the agent pointed at.
+
+Referenced by: agent/actions.py, agent/registration.py
 Depends on: locators/read_target.py, locators/pointed_identity.py, locators/frame_locator.py,
     locators/validation.py
 """
@@ -168,6 +170,57 @@ def _named(result: dict, where: str) -> dict:
     if result.get("read_address_unconfirmed"):
         out["read_address_unconfirmed"] = f"{result['read_address_unconfirmed']}. {hint}"
     return out
+
+
+# A place in the address of a part is allowed for a table column only: in a card "the first link" is a badge or a
+# pinned link in the next card.
+_COLUMN_RE = re.compile(r"t[dh][^ :]*:nth-of-type\(\d+\)( > [^:]+)?")
+# Every item holds exactly one of ``parts``, each with a text and at the same place, ``part`` among them; some item
+# shows more than that. The place: a class can mark the winner, who is at home in one row and away in the next.
+# ``column``: and every row has the same cells, none of them spanning. ``said``: and no item shows that text
+# outside its part.
+_ONE_IN_EACH_JS = """
+(items, {part, parts, column, said}) => {
+    const flat = (s) => (s || '').replace(/\\s+/g, '').toLowerCase();
+    const text = (n) => flat(n.innerText);
+    const times = (n) => text(n).split(flat(said)).length;
+    const cells = (r) => [...r.children].map((c) => [c.localName, c.colSpan, c.rowSpan].join()).join('|');
+    const place = (n, item) => n === item ? '' : place(n.parentElement, item) + '>' + n.localName
+        + [...n.parentElement.children].filter((s) => s.localName === n.localName).indexOf(n);
+    return parts.includes(part) && parts.length === items.length && parts.every(text)
+        && items.every((item) => parts.filter((p) => item.contains(p)).length === 1)
+        && items.every((item, i) => place(parts[i], item) === place(parts[0], items[0]))
+        && items.some((item, i) => text(item) !== text(parts[i]))
+        && (!column || new Set(items.map(cells)).size === 1)
+        && (!said || items.every((item, i) => times(item) === times(parts[i])));
+}
+"""
+
+
+async def part_of_each(root, items: str, text: str, target, by_number: bool) -> str | None:
+    """``items``, the list the finder climbed to from ``text``: the address of the one part of every item that
+    is ``target``, the element the agent pointed at, or the nearest one around it that shows the text. The
+    text alone names no part: in the row "Reds 10 10" the losses read like the wins. None when the target
+    does not show the text, when that is all an item shows, or when no address finds one part in each.
+    ``by_number`` False: the target lies under the agent's point, which can be one cell off or a guess, so no
+    item may show the text a second time."""
+    part = (await _confirmed_node(target, text))[0] if target is not None else None
+    if part is None:
+        return None
+    address = await structural_address(root, part, text)
+    # the way down from its item is the last step of "article >> nth=0 >> h3 > a"
+    inner = address["locator"].rpartition(" >> ")[2] if address else ""
+    column = ":nth-" in inner
+    if not inner or (column and not _COLUMN_RE.fullmatch(inner)):
+        return None
+    parts = f"{items} >> {inner}"
+    args = {
+        "part": part,
+        "parts": await root.locator(parts).element_handles(),
+        "column": column,
+        "said": None if by_number else text.rstrip(".…"),
+    }
+    return parts if await root.locator(items).evaluate_all(_ONE_IN_EACH_JS, args) else None
 
 
 async def whole_read(

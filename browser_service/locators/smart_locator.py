@@ -20,7 +20,7 @@ from browser_service.locators.hidden_value import (
     node_hides_value,
     node_text,
 )
-from browser_service.locators.read_target import OWN_TEXT_JS, own_texts_match
+from browser_service.locators.read_target import OWN_TEXT_JS, _unique_same, own_texts_match
 from browser_service.locators.stability import (
     POSITIONAL,
     STABLE,
@@ -1215,6 +1215,42 @@ async def _address_pick_in_row_chain(
     return f"{chain} >> nth={index}"
 
 
+_PLACE = r"\b(?:first|second|third|last|\d+(?:st|nd|rd|th))"
+_PLACE_RE = re.compile(_PLACE + r"\b")  # "the first shirt"
+_TABLE_PLACE_RE = re.compile(_PLACE + r" (?:\w+ )?(?:table|list)\b")  # "in the first table"
+# The parts of the page around ``el``, nearest first: a landmark that is not inside one item of many, and, only
+# when the step says which table (``table``), the table or list around it by its id. No other id counts: the id of
+# one card or one order's table follows that one when a newer one comes on top.
+# shortcut: "the first table" with an id per item still keeps that item, upgrade if a real page shows it.
+_PARTS_AROUND_JS = """
+(el, table) => {
+    const out = [];
+    for (let n = el.parentElement; n && n.parentElement && n.localName !== 'body'; n = n.parentElement) {
+        if (table && n.id && n.matches('table, tbody, ul, ol')) out.push([true, n.id]);
+        if (n.matches('header, nav, main, footer') && !n.closest('article, section, li, tr')) out.push([false, n.localName]);
+    }
+    return out;
+}
+"""
+
+
+async def _in_its_part(ctx, pick: str, base: str, table: bool) -> Optional[str]:
+    """``pick``, told apart by its position only, as the ONE match of ``base`` in the nearest part of the page
+    that holds one: ``nav >> text="Solutions"``. None: the position stays. Never raises."""
+    try:
+        target = await ctx.locator(pick).element_handle(timeout=1000)
+        for by_id, name in await target.evaluate(_PARTS_AROUND_JS, table):
+            stable = not by_id or score_stability("id", name) == STABLE
+            part = (css_id(name) if by_id else name) if stable else ""
+            for address in (f"{part} >> {base}", f"{part} >> {base} >> visible=true"):
+                if part and robot_safe(address) and await _unique_same(ctx, address, target):
+                    logger.info(f"   📌 IN ITS PART: '{address}' (signal: position-in-its-part)")
+                    return address
+    except Exception as e:
+        logger.debug(f"   In-part address probe failed for {pick!r}: {e}")
+    return None
+
+
 def _classify_result_stability(
     result: dict, final_locator: str, iframe_context: Optional[str]
 ) -> str:
@@ -1553,6 +1589,12 @@ async def _find_element_by_expected_text(
                 # Try to disambiguate using coordinates if available
                 if x is not None and y is not None:
                     result = await _disambiguate_by_coordinates(page, selector, x, y)
+                    _place = not row_ambiguous and _PLACE_RE.search(desc_lower)
+                    if result and not _place and " >> nth=" in result["locator"]:
+                        _by = (row_ambiguous and (row or {}).get("composite")) or selector
+                        _table = row_ambiguous and bool(_TABLE_PLACE_RE.search(desc_lower))
+                        if _in := await _in_its_part(page, result["locator"], _by, _table):
+                            result, row_ambiguous = {**result, "locator": _in}, False
                     if (
                         result
                         and row_ambiguous

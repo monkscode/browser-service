@@ -10,9 +10,9 @@ it ambiguous, so the cascade ships the page-wide index ``text="edit" >> nth=0``
 -- the first edit link on the page, whatever row that is.
 
 The fix never changes WHICH link is picked (the coordinate pick is untouched).
-It only addresses that same link inside the chain's matches
-(``... >> nth=0``) when it is one of them, so the address follows the Smith row
-when the rows move. Guards pin that every other case stays byte for byte
+It only addresses that same link inside its own table, ``#table1 >> ...``, or,
+when no table has an address, inside the chain's matches (``... >> nth=0``), so
+the address follows the Smith row when the rows move. Guards pin that every other case stays byte for byte
 today: a pointer on another row, a single table, a read step.
 """
 
@@ -32,6 +32,7 @@ FIXTURES_DIR = Path(__file__).resolve().parent / "locator_fixtures"
 
 FRAME = 'iframe[id="tables"]'
 SIGNAL = "row-anchor-indexed-in-rows"
+IN_TABLE = "position-in-its-part"
 
 SMITH_EDIT = "#table1 tbody tr:has(td:text-is('Smith')) a[href='#edit']"
 SMITH_EDIT_2 = "#table2 tbody tr:has(td:text-is('Smith')) a[href='#edit']"
@@ -131,17 +132,17 @@ class TestPickIsAddressedInsideItsRows:
         with caplog.at_level(logging.INFO):
             out = await _click_call(page, SMITH_EDIT)
         assert out["found"] is True
-        assert out["best_locator"] == f"{CHAIN} >> nth=0"
-        assert out["row_anchor_ambiguous"] is True
+        assert out["best_locator"] == f"#table1 >> {CHAIN}"
+        assert not out.get("row_anchor_ambiguous")
         assert not out.get("row_anchored")
-        assert out["stability"] == "positional"
-        assert SIGNAL in caplog.text
+        assert out["stability"] == "stable"
+        assert IN_TABLE in caplog.text and SIGNAL not in caplog.text
         assert await page.locator(out["best_locator"]).evaluate(LANDS_JS) == "Smith|table1"
 
     async def test_pointer_on_the_second_table_smith_link(self, page):
         await _open(page)
         out = await _click_call(page, SMITH_EDIT_2)
-        assert out["best_locator"] == f"{CHAIN} >> nth=1"
+        assert out["best_locator"] == f"#table2 >> {CHAIN}"
         assert await page.locator(out["best_locator"]).evaluate(LANDS_JS) == "Smith|table2"
 
     async def test_pointer_on_the_next_link_is_refused(self, page):
@@ -224,7 +225,7 @@ class TestReadStepIsAddressedInRowsFirst:
                 action="get_text",
                 description=DUE_DESC,
             )
-        assert SIGNAL in caplog.text
+        assert IN_TABLE in caplog.text
 
 
 class TestAddressPickInRowChainLive:
@@ -285,7 +286,8 @@ async def _open_in_layout_table(page):
 
 class TestAnchoredRowsThatNestKeepTodaysLocator:
     """A layout table around the data makes the chain match all 8 edit links
-    and scope nothing, so today's page-wide index stays, byte for byte."""
+    and scope nothing, so today's page-wide index stays, byte for byte. Inside
+    #table1 the layout row is out of the way, and the chain finds the one link."""
 
     async def test_the_chain_matches_every_edit_link(self, page):
         await _open_in_layout_table(page)
@@ -299,11 +301,12 @@ class TestAnchoredRowsThatNestKeepTodaysLocator:
         assert out["row_anchor_ambiguous"] is True
         assert SIGNAL not in caplog.text
 
-    async def test_pointer_on_the_smith_link_keeps_the_page_wide_index(self, page, caplog):
+    async def test_pointer_on_the_smith_link_is_addressed_in_its_table(self, page, caplog):
         await _open_in_layout_table(page)
         with caplog.at_level(logging.INFO):
             out = await _click_call(page, SMITH_EDIT)
-        assert out["best_locator"] == 'text="edit" >> nth=0'
+        assert out["best_locator"] == f"#table1 >> {CHAIN}"
+        assert await page.locator(out["best_locator"]).evaluate(LANDS_JS) == "Smith|table1"
         assert SIGNAL not in caplog.text
 
     async def test_the_helper_answers_none(self, page):

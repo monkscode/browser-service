@@ -602,6 +602,21 @@ async def _settle_volatile_step0(
     return new
 
 
+async def _without_its_frame(page, candidate: str, iframe_context: str) -> str:
+    """The agent's own address without the hop into the frame its element is in: it is counted inside that
+    frame. A hop to another frame, or one that cannot be read, stays, and finds nothing there."""
+    try:
+        hop, _, inner = candidate.partition(">>>")
+        named = page.locator(convert_to_playwright_locator(hop.strip())[0])
+        if inner.strip() and await named.count() == 1:
+            frame = await page.locator(iframe_context).element_handle(timeout=1000)
+            if await named.evaluate("(a, b) => a === b", frame, timeout=1000) is True:
+                return inner.strip()
+    except Exception as e:
+        logger.info(f"   The frame of '{candidate}' could not be read: {type(e).__name__}")
+    return candidate
+
+
 async def _candidate_proven(
     page, iframe_context, locator, action, element_data, by_index, point, row_named=False
 ) -> Tuple[bool, str]:
@@ -1565,6 +1580,9 @@ async def find_unique_locator_action(
             error_msg = f"Invalid element_id: {element_id} (type={type(element_id).__name__})"
             logger.error(f"❌ {error_msg}")
             return create_error_result("InvalidElementIdError", error_msg)
+
+        if iframe_context and candidate_locator and ">>>" in candidate_locator:
+            candidate_locator = await _without_its_frame(page, candidate_locator, iframe_context)
 
         # bs #72: a call that names no element ships nothing. Blank text counts as
         # none: a blank needle makes validate_semantic_match accept any empty element.

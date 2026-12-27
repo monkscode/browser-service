@@ -1,7 +1,7 @@
 """Runs in one process keep their own browser events (s1226-7, part B).
 
-Plain bubus buses in threads of their own, as the service runs its plans; the last test does the same with the
-real Agent. After a browser-use or bubus bump a red test here means: read bubus ``EventBus`` again, then change
+Plain bubus buses in threads of their own, as the service runs its plans; test_live_own_events.py does the same
+with the real Agent. After a browser-use or bubus bump a red test here means: read bubus ``EventBus`` again, then change
 ``own_events.py`` or delete it.
 """
 
@@ -10,14 +10,13 @@ import gc
 import logging
 import threading
 import weakref
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from bubus import BaseEvent, EventBus, service
 
 from browser_service.agent import own_events
 from browser_service.tasks import workflow as wf
-from tests.test_agent.test_live_plan_page import ScriptedModel, site  # noqa: F401  (fixture)
 from tests.test_tasks.test_workflow_execution import (  # noqa: F401  (fixture)
     arm,
     run_workflow,
@@ -262,41 +261,3 @@ def test_a_plan_has_it_before_its_browser_session(workflow_harness):  # noqa: F8
         keep.side_effect = lambda: sessions_then.append(len(workflow_harness.sessions))
         run_workflow(workflow_harness)
     assert (sessions_then, len(workflow_harness.sessions)) == ([0], 1)
-
-
-@pytest.mark.integration
-@pytest.mark.live
-def test_three_plans_started_together(site, monkeypatch):  # noqa: F811
-    """Real browsers and the real Agent: each run handles its own events only, and finds its element."""
-    monkeypatch.setenv("ANONYMIZED_TELEMETRY", "false")
-    taken, process = [], EventBus.process_event
-
-    async def counted(self, event, timeout=None):
-        home = self._runloop_task.get_loop() if self._runloop_task else None
-        if home not in (None, asyncio.get_running_loop()):
-            taken.append(event.event_type)
-        return await process(self, event, timeout=timeout)
-
-    monkeypatch.setattr(EventBus, "process_event", counted)
-
-    def plan(name):
-        processor = MagicMock()
-        wf.process_workflow_task(
-            task_id=name,
-            elements=[{"id": "elem_1", "description": "search box", "action": "get_text"}],
-            url=f"{site.url}/{name}",
-            user_query="Read the search box",
-            session_config={"headless": True},
-            task_processor=processor,
-        )
-        return processor.update_task.call_args.args[1]["results"]["success"]
-
-    with (
-        patch("browser_use.llm.google.ChatGoogle", side_effect=lambda **_: ScriptedModel()),
-        patch.object(wf.config.llm, "model_provider", "gemini"),
-        patch.object(wf.config.locator, "enable_element_verifier", False),
-        patch.object(wf, "_nl_settings", None),
-    ):
-        found = in_threads(plan, "a", "b", "c")
-
-    assert (taken, found, sorted(site.asked)) == ([], [True] * 3, ["/a", "/b", "/c"])

@@ -117,3 +117,35 @@ async def test_todo_shape_get_text_reads_the_list_item(page):
     result = await _find_todo_title(page, action="get_text")
     assert result["found"] is True
     assert (await page.locator(result["best_locator"]).inner_text()).strip() == "buy milk"
+
+
+# ---- letcode.in/frame i09: the message repeats what was typed, the agent points at the field
+
+_NAME_FORM = """<input name="lname" placeholder="Enter name" value="Lopez">
+<p class="note" style="width:200px">You have entered Maria Lopez</p>"""
+
+
+async def _find_name_message(page, action):
+    await page.set_content(_NAME_FORM)
+    x, y = await _center(page, "input")
+    return await find_unique_locator_at_coordinates(
+        page=page,
+        x=x,
+        y=y,
+        element_id="elem_3",
+        element_description="confirmation message text",
+        expected_text="You have entered Maria Lopez",
+        element_data=await page.locator("input").evaluate(ELEMENT_DATA_JS),
+        action=action,
+    )
+
+
+async def test_message_shape_without_an_action_reads_the_field(page):
+    result = await _find_name_message(page, action=None)
+    assert await _resolved_tag(page, result["best_locator"]) == "input"
+
+
+async def test_message_shape_get_text_reads_the_message(page):
+    result = await _find_name_message(page, action="get_text")
+    assert result["found"] is True
+    assert await _resolved_tag(page, result["best_locator"]) == "p"

@@ -29,6 +29,7 @@ real contract (registration.py:869 short-circuit, :874 non-interactive
 actions, performed_actions.add only on confirmed success).
 """
 
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -42,6 +43,7 @@ class FakeBrowserSession:
     is_cdp_connected = True
     _original_viewport_size = (1920, 1080)
     agent_focus_target_id = None
+    logger = logging.getLogger(__name__)  # browser-use reads it on a call over 0.25 s
 
     async def get_selector_map(self):
         return {}

@@ -204,6 +204,25 @@ another number, the element verifier judges the group, and the result carries
 and the page shows all of it, more than one element, with the same number 2 seconds
 later, not scrolled.
 
+An element may carry `dialog`, the answer the test gives to the page's own dialogs (alert,
+confirm, prompt, beforeunload) while it is this element's turn: `{"action": "accept"}` or
+`{"action": "dismiss"}`, with a `text` for a prompt. It ends when the agent asks for another
+element: every element it holds for carries it. Without it a dialog is accepted, a prompt
+dismissed, and the result of the element whose turn it was carries `dialogs`, the kinds of
+them (`["confirm"]`): the caller's test may answer otherwise.
+
+The agent sometimes does by itself what the plan misses. When it did ONE such thing after a
+typing step, the page changed by it and the test needs it, that element's result carries
+`own_step`: `{"action": "click", "best_locator": ..., "stability": ..., ...}` for the button
+beside the field, or `{"action": "press Enter"}`, and its place: `instead_of: "press Enter"`
+(the plan's Enter changed nothing on the page) or `before: "elem_3"` (the plan never sent the
+form). `idle_enter: true` says that the plan's Enter changed nothing and nothing took its place.
+
+A finished task's `results` carry `page_status`: the HTTP status the page at `url` answered
+when it was opened, after every redirect, or `null` when it is not known.
+A found element carries `tab`, the browser tab it was found on (1 = the first one looked in),
+and `tab_opened_by`, the element whose click opened that tab, only when that is sure.
+
 `secrets` is optional: an object of NAME → value; a step whose value is exactly
 `{{NAME}}` is typed with that value, which is never logged or returned.
 

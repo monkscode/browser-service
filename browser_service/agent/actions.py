@@ -44,7 +44,12 @@ from browser_service.locators.action_fit import (
 from browser_service.locators.classifier import ElementTypeInfo, classify_element_type
 from browser_service.locators.click_target import ELEMENT_DATA_JS, find_inner_control
 from browser_service.locators.css_tokens import quote_value, robot_safe
-from browser_service.locators.frame_locator import ensure_frame_on_result, strip_frame
+from browser_service.locators.frame_locator import (
+    add_frame,
+    ensure_frame_on_result,
+    frame_root,
+    strip_frame,
+)
 from browser_service.locators.handlers import file_upload
 from browser_service.locators.hidden_value import HIDES_VALUE_JS
 from browser_service.locators.list_read import whole_read
@@ -63,6 +68,8 @@ from browser_service.locators.read_target import (
     apply_read_target_policy,
     carries_value,
     displayed_literals,
+    names_text,
+    normalize_text,
 )
 from browser_service.locators.smart_locator import (
     NO_EVIDENCE_ERROR,
@@ -72,9 +79,12 @@ from browser_service.locators.smart_locator import (
     unanchored_row_datum,
 )
 from browser_service.locators.stability import (
+    PLACE_WORDS,
+    POSITIONAL,
     STABLE,
     VOLATILE,
     classify_locator,
+    is_dynamic_text,
     is_positional_locator,
     stability_rank,
 )
@@ -528,6 +538,40 @@ async def _same_element(
     return same
 
 
+def _named_by_label(words: Optional[str], text: Optional[str]) -> bool:
+    """The step's own ``words`` name the element by ``text``, a plain label, and by no place: "Laptops link in the
+    menu", not "the first article", "Edit in row 3" or a headline that only the page shows."""
+    label = normalize_text(text)
+    if not label or is_dynamic_text(text or "") or not names_text(words, text):
+        return False
+    return not re.search(PLACE_WORDS + r"\b|\d", normalize_text(words).replace(label, " "))
+
+
+async def _by_its_words(step0, text: str, search_root, iframe_context) -> Optional[Dict[str, Any]]:
+    """STEP 0's answer with its element addressed by its tag and the words the step names it by
+    (``a:has-text("Blue Top")``: the text alone is only a part of the card), or None."""
+    try:
+        element = search_root.locator(strip_frame(step0["best_locator"], iframe_context))
+        tag = await element.evaluate("e => e.localName", timeout=1000)
+        words = f"{tag}:has-text({quote_value(text, collapse=True)})"
+        for address in (words, f"{words} >> visible=true"):
+            named = {
+                **step0,
+                "best_locator": add_frame(address, iframe_context),
+                "stability": STABLE,
+            }
+            # _same_element reads one match only: several raise, and are not the same
+            if robot_safe(address) and await _same_element(
+                search_root, named, step0, "", iframe_context, None
+            ):
+                entry = {**(step0.get("all_locators") or [{}])[0], "type": "text-first"}
+                entry.update(locator=named["best_locator"], stability=STABLE)
+                return {**named, "all_locators": [entry]}
+    except Exception as e:
+        logger.info(f"   The element could not be named by its words: {type(e).__name__}")
+    return None
+
+
 async def _second_pass_flaw(new, step0, action, search_root, iframe_context) -> str:
     """Why the second pass's answer cannot replace STEP 0's volatile one; "" = it can."""
     found = f"'{new.get('best_locator')}'"
@@ -548,21 +592,34 @@ async def _second_pass_flaw(new, step0, action, search_root, iframe_context) -> 
 
 
 async def _settle_volatile_step0(
-    step0: Dict[str, Any], search_again, action: str, search_root, iframe_context: Optional[str]
+    step0: Dict[str, Any],
+    search_again,
+    action: str,
+    search_root,
+    iframe_context: Optional[str],
+    label: Optional[str] = None,
+    acts_the_same=None,
 ) -> Dict[str, Any]:
     """d23: STEP 0 ships a volatile address (``#ui-id-6``) only when no stable element-data candidate
     validated. ``search_again`` runs the cascade once more without STEP 0 under its own timeout; its
     answer replaces STEP 0's only when found, not a collection, STABLE, not a semantic mismatch and the
     same element. Anything else — a timeout or an error included — keeps STEP 0's answer, so found
     cannot fall. A row-anchored answer is not searched again: its replacement may not name the row,
-    and the row-datum rule would then prefer a row-skipping candidate (bs #61)."""
-    if not (
-        step0.get("found")
-        and step0.get("step0_volatile")
-        and step0.get("stability") == VOLATILE
-        and not step0.get("row_anchored")
+    and the row-datum rule would then prefer a row-skipping candidate (bs #61).
+    ``label``: the words the step names the element by (``_named_by_label``). With them an address that is only a
+    place (``//div/a[3]``) is searched again too. ``acts_the_same(new, step0)``: whether the identity gate will
+    take an answer inside STEP 0's element; when not (the title in a card), the element with these words is tried."""
+    kind = step0.get("stability")
+    if (
+        not step0.get("found")
+        or step0.get("row_anchored")
+        or not (
+            (step0.get("step0_volatile") and kind == VOLATILE)
+            or (label and step0.get("step0_place") and kind == POSITIONAL)
+        )
     ):
         return step0
+    name = "volatile" if kind == VOLATILE else "place"
     log, err = logger.info, None
     try:
         new = await search_again()
@@ -572,10 +629,14 @@ async def _settle_volatile_step0(
         err, log, reason = e, logger.warning, f"raised {type(e).__name__}: {e}"
     else:
         reason = await _second_pass_flaw(new, step0, action, search_root, iframe_context)
+        if not reason and acts_the_same and not await acts_the_same(new, step0):
+            reason = f"found only a part of the element '{new.get('best_locator')}'"
+            if named := label and await _by_its_words(step0, label, search_root, iframe_context):
+                new, reason = named, ""
     if reason:
         log(
-            f"   ↪ VOLATILE STEP 0 KEPT: '{step0.get('best_locator')}' — the second pass "
-            f"{reason} (signal: volatile-step0-kept)",
+            f"   ↪ {name.upper()} STEP 0 KEPT: '{step0.get('best_locator')}' — the second pass "
+            f"{reason} (signal: {name}-step0-kept)",
             exc_info=err,  # the exception itself: sys.exc_info() is empty once the except ends
         )
         return step0
@@ -596,8 +657,8 @@ async def _settle_volatile_step0(
     if not new.get("element_type") and step0.get("element_type"):
         new["element_type"] = step0["element_type"]
     logger.info(
-        f"   ↪ VOLATILE STEP 0 REPLACED: '{new.get('best_locator')}' (stable, same element) "
-        f"replaces '{step0.get('best_locator')}' (signal: volatile-step0-replaced)"
+        f"   ↪ {name.upper()} STEP 0 REPLACED: '{new.get('best_locator')}' (stable, same element) "
+        f"replaces '{step0.get('best_locator')}' (signal: {name}-step0-replaced)"
     )
     return new
 
@@ -884,7 +945,7 @@ def _through_whole_read(action):
             )
             return result
         if settled.get("best_locator") != result.get("best_locator"):
-            root = page.frame_locator(frame) if frame else page
+            root = frame_root(page, frame)
             await _refresh_read_address_info(settled, root)
             await _stamp_resolved_tag(settled, root, bound.get("element_data"), frame)
         return settled
@@ -1059,7 +1120,7 @@ def _through_identity_gate(action):
 
 async def _is_box(result: Dict[str, Any], page, iframe_context: Optional[str]) -> str:
     """Why the shipped locator of a check / uncheck step leads to no box (``box_state``); "" when it does."""
-    root = page.frame_locator(iframe_context) if iframe_context else page
+    root = frame_root(page, iframe_context)
 
     def at(locator):
         selector = convert_to_playwright_locator(strip_frame(locator, iframe_context))[0]
@@ -1087,7 +1148,7 @@ async def _beside_its_box(result: Dict[str, Any], bound: Dict[str, Any]) -> bool
     told so before about this element or one inside or around it: a row that ticks on a click anywhere looks
     like a dead label from outside, so an agent that insists is believed. A page that cannot be read is False."""
     page, frame = bound["page"], bound.get("iframe_context")
-    root = page.frame_locator(frame) if frame else page
+    root = frame_root(page, frame)
     best = result["best_locator"]
     try:
         pick = root.locator(convert_to_playwright_locator(strip_frame(best, frame))[0])
@@ -1117,7 +1178,7 @@ async def _find_file_input(bound: Dict[str, Any]) -> Dict[str, Any]:
     (``file_input_of``), else a refusal. The search by words is not run: it ends on the button in front
     of the input, which takes no file."""
     page, frame = bound["page"], bound.get("iframe_context")
-    root = page.frame_locator(frame) if frame else page
+    root = frame_root(page, frame)
     target, why = await _gate_target(page, frame, bound)
     result = None
     if target is not None:
@@ -1306,7 +1367,7 @@ async def _withhold_uncounted(result: Dict[str, Any], bound: Dict[str, Any]) -> 
     if not (best and result.get("found") and page is not None):
         return result
     iframe_context = bound.get("iframe_context")
-    root = page.frame_locator(iframe_context) if iframe_context else page
+    root = frame_root(page, iframe_context)
     # A collection call keeps its string at count >= 1 even when the candidate path said unique.
     group = bound.get("is_collection") is True or (
         result.get("unique") is False and bound.get("group_mark") is not False
@@ -1388,7 +1449,7 @@ def _through_inner_control(action):
             return await action(*args, **kwargs)
         try:
             frame = call.get("iframe_context")
-            search_root = page.frame_locator(frame) if frame else page
+            search_root = frame_root(page, frame)
             inner = await asyncio.wait_for(
                 find_inner_control(
                     search_root,
@@ -1610,7 +1671,7 @@ async def find_unique_locator_action(
                     _reads_one
                     and bool(candidate_locator)
                     and await empty_named_target(
-                        page.frame_locator(iframe_context) if iframe_context else page,
+                        frame_root(page, iframe_context),
                         candidate_locator,
                     )
                 )
@@ -1672,6 +1733,7 @@ async def find_unique_locator_action(
         # session counter, is parked here while the cascade runs first.
         _fallback_result: Optional[Dict[str, Any]] = None
         _fallback_row_datum: Optional[str] = None
+        _step_words = element_description if step_description is None else step_description
 
         # ========================================
         # STEP 1: Validate Candidate Locator (if provided)
@@ -1687,7 +1749,7 @@ async def find_unique_locator_action(
             # Without this, page.locator() would search the main frame only,
             # causing silent false-rejection (count==0) or false-acceptance
             # (count==1 matching an unrelated main-frame element with the same selector).
-            search_root = page.frame_locator(iframe_context) if iframe_context else page
+            search_root = frame_root(page, iframe_context)
 
             try:
                 # Validate candidate locator syntax
@@ -2092,6 +2154,8 @@ async def find_unique_locator_action(
                                     point=vision_point or (x, y),
                                     pixel_point=pixel_point,
                                     locate_only=locate_only,
+                                    words=_step_words,
+                                    row_anchor_text=row_anchor_text,
                                 )
                                 await _refresh_read_address_info(_accepted, search_root)
                                 await _stamp_resolved_tag(
@@ -2302,7 +2366,7 @@ async def find_unique_locator_action(
             # If element is inside an iframe, use frame_locator for all searches
             if iframe_context:
                 logger.info(f"🖼️ Creating frame context: page.frame_locator('{iframe_context}')")
-                search_context = page.frame_locator(iframe_context)
+                search_context = frame_root(page, iframe_context)
             else:
                 search_context = page
 
@@ -2335,20 +2399,40 @@ async def find_unique_locator_action(
                     timeout=custom_action_timeout,
                 )
 
+            async def _acts_the_same(new: Dict[str, Any], step0: Dict[str, Any]) -> bool:
+                best, old = new["best_locator"], strip_frame(step0["best_locator"], iframe_context)
+                try:
+                    target = await search_context.locator(old).element_handle(timeout=1000)
+                except Exception:
+                    return False
+                landed, _ = await proven(page, iframe_context, best, target, False)
+                return landed or await sole_content(
+                    page, iframe_context, best, target, agent_point, row_anchor_text
+                )
+
             async def _run_cascade(cascade_action: Optional[str]) -> Dict[str, Any]:
                 result = await _search(cascade_action, False)
                 # d23: a volatile STEP 0 answer gets one more search without STEP 0, under its own
                 # budget. A read's text search would return the value-holding locator (bs #31), and
-                # with action None a read cannot be recognised, so both keep today's answer.
-                if action and action not in READ_ACTIONS and is_collection is not True:
+                # with action None a read cannot be recognised, so both keep today's answer. A step that
+                # only waits for a named element reads no value: what holds the words will do, as for a click.
+                label = expected_text if _named_by_label(_step_words, expected_text) else None
+                if (
+                    action
+                    and is_collection is not True
+                    and (action not in READ_ACTIONS or (locate_only and label))
+                ):
                     result = await _settle_volatile_step0(
                         result,
                         lambda: _search(cascade_action, True),
-                        action,
+                        "click" if locate_only else action,
                         search_context,
                         iframe_context,
+                        label,
+                        _acts_the_same,
                     )
                 result.pop("step0_volatile", None)
+                result.pop("step0_place", None)
                 return result
 
             try:
@@ -2394,6 +2478,8 @@ async def find_unique_locator_action(
                     point=vision_point or (x, y),
                     pixel_point=pixel_point,
                     locate_only=locate_only,
+                    words=_step_words,
+                    row_anchor_text=row_anchor_text,
                 )
                 await _refresh_read_address_info(result, search_context)
             result = _refuse_one_element_for_group(

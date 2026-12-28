@@ -6,7 +6,7 @@ extracted from the monolithic browser_use_service.py file.
 
 Modules:
     - config: Configuration management (BatchConfig, LocatorConfig, LLMConfig)
-    - utils: Shared utility functions (metrics, logging)
+    - utils: Shared utility functions (logging)
     - browser: Browser lifecycle and resource management
     - locators: Locator generation, validation, and extraction
     - prompts: Prompt building for AI agents
@@ -26,7 +26,7 @@ Usage:
     from browser_service.agent import find_unique_locator_action, register_custom_actions
     from browser_service.tasks import process_workflow_task, TaskProcessor
     from browser_service.api import register_routes
-    from browser_service.utils import setup_logging, record_workflow_metrics
+    from browser_service.utils import setup_logging
 """
 
 import logging

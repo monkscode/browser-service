@@ -199,7 +199,7 @@ class TestEverythingElseIsByteForByteToday:
         assert "row_anchor_ambiguous" not in out
         assert SIGNAL not in caplog.text
 
-    async def test_read_step_keeps_its_read_address(self, page, caplog):
+    async def test_read_step_ships_the_named_row(self, page, caplog):
         await _open(page)
         with caplog.at_level(logging.INFO):
             out = await _call(
@@ -209,7 +209,8 @@ class TestEverythingElseIsByteForByteToday:
                 action="get_text",
                 description=DUE_DESC,
             )
-        assert out["best_locator"] == "#table1 >> tbody > tr >> nth=0 >> td:nth-of-type(4)"
+        # It was the row's place, "tbody > tr >> nth=0", until 28 Dec 2026: the step names the row.
+        assert out["best_locator"] == '#table1 >> tr:has-text("Smith") >> td:nth-of-type(4)'
         assert "read-address-rewritten" in caplog.text
         assert not out.get("row_anchored")
 

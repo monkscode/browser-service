@@ -187,7 +187,9 @@ class TestOnThePage:
             service._events = event
             with caplog.at_level(logging.INFO):
                 result = await service.call("#b", element_index=5, expected_text="Go")
-            assert "tab" not in result.long_term_memory  # the finder does not follow it
+            assert (
+                " · a new tab opened" in result.long_term_memory
+            )  # the finder follows the agent there
             assert "page moved" not in result.long_term_memory
             assert _logged(caplog) == ["a new tab opened"]
 
@@ -319,7 +321,7 @@ async def test_a_tab_that_closed_is_no_new_one():
     assert await seen_after(_page("https://a.test/x", ["one"]), before, str) == ("", NOTHING)
     # one closed while another opened: the count alone would miss it
     seen = await seen_after(_page("https://a.test/x", ["one", "new"]), before, str)
-    assert seen == ("", "a new tab opened")
+    assert seen == (" · a new tab opened", "a new tab opened")
 
 
 async def test_a_page_that_cannot_be_read_says_nothing():

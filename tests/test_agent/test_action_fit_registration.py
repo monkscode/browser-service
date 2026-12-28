@@ -13,6 +13,7 @@ class FakeBrowserSession:
     is_cdp_connected = True
     _original_viewport_size = (1920, 1080)
     agent_focus_target_id = None
+    logger = logging.getLogger(__name__)  # browser-use reads it on a call over 0.25 s
 
     async def get_selector_map(self):
         return {}

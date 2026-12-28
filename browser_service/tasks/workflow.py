@@ -195,13 +195,14 @@ from browser_use import Agent
 from browser_service.agent import register_custom_actions
 from browser_service.agent.own_events import keep_runs_apart
 from browser_service.agent.page_list import MAX_LIST_CHARS, show_the_whole_page
+from browser_service.agent.real_click import click_what_is_reachable
 from browser_service.browser import capture_session_pid, cleanup_browser_resources
+from browser_service.browser.extensions import unpack_extensions_one_at_a_time
 
 # Import local modules
 from browser_service.config import config
 from browser_service.prompts import build_system_prompt, build_workflow_prompt
 from browser_service.prompts.workflow import page_address, until_steps
-from browser_service.utils.metrics import record_workflow_metrics
 
 try:
     from src.backend.core.config import settings as _nl_settings
@@ -238,8 +239,8 @@ def _not_found_record(elem: Dict[str, Any], error: str) -> Dict[str, Any]:
             "execution_time": 0,
             "estimated_llm_calls": 0,
             "estimated_cost": 0,
-            # record_workflow_metrics and the NL backend's tool both tally this key to
-            # report how many elements the custom action resolved: this one resolved nothing.
+            # The NL backend's tool tallies this key to report how many elements the custom
+            # action resolved: this one resolved nothing.
             "custom_action_used": False,
         },
     }
@@ -392,14 +393,46 @@ def _is_rate_limit_error(error) -> bool:
     return any(indicator in lowered for indicator in _RATE_LIMIT_INDICATORS)
 
 
-async def _log_opened_page(agent, address: str) -> None:
+async def _opened_page_status(agent) -> Optional[int]:
+    """The HTTP status of the page that is open now, after every redirect; None when it has none.
+
+    The page is asked: browser-use does not say the status.
+    """
+
+    async def read():
+        cdp = await agent.browser_session.get_or_create_cdp_session(focus=False)
+        answer = await cdp.cdp_client.send.Runtime.evaluate(
+            params={
+                "expression": "performance.getEntriesByType('navigation')[0]?.responseStatus",
+                "returnByValue": True,
+            },
+            session_id=cdp.session_id,
+        )
+        return answer["result"].get("value")
+
+    try:
+        status = await asyncio.wait_for(read(), 3)
+        return status if type(status) is int and status > 0 else None  # 0: no server answered
+    except Exception as e:  # a page that cannot be asked must never end a run
+        logger.debug(f"The status of the plan's page is not known: {type(e).__name__}")
+        return None
+
+
+async def _log_opened_page(agent, address: str) -> Optional[int]:
     """One log line before the model's first answer: the plan's page and whether it loaded.
+    Returns the page's HTTP status, None when it is not known.
 
     Host and path only: the other parts of an address can hold a password, a key or a token.
-    An answer of the server counts as loaded, its 404 page too (browser-use does not say the status).
+    An answer of the server counts as loaded, its 404 page too; the line names an error status.
     """
     if agent.state.n_steps != 1:
-        return
+        return None
+    status = await _opened_page_status(agent)
+    for _ in range(6):  # a check page (bot wall) answers 5xx, then opens the real page by itself
+        if not status or status < 500:
+            break
+        await asyncio.sleep(1)
+        status = await _opened_page_status(agent)
     try:
 
         def shown(url: str) -> str:
@@ -411,6 +444,8 @@ async def _log_opened_page(agent, address: str) -> None:
         asked, landed = shown(address), shown(await agent.browser_session.get_current_page_url())
         # The browser writes a bare host with a slash: no redirect.
         now = f" (now at {landed})" if landed.rstrip("/") != asked.rstrip("/") else ""
+        if status and status >= 400:
+            now += f" (answered {status})"
         if error or not landed.startswith("http"):
             logger.warning(
                 f"🌐 The plan's page {asked}: did not load{now}, the model may open it "
@@ -423,6 +458,7 @@ async def _log_opened_page(agent, address: str) -> None:
             f"Whether the plan's page loaded is not known: {type(e).__name__} "
             f"(signal: plan-page-unread)"
         )
+    return status
 
 
 def extract_agent_diagnostics(
@@ -645,6 +681,8 @@ def process_workflow_task(
                     )
 
             keep_runs_apart()
+            unpack_extensions_one_at_a_time()
+            click_what_is_reachable()
             session = BrowserSession(
                 headless=session_config.get("headless", config.headless),
                 viewport={"width": VIEWPORT_WIDTH, "height": VIEWPORT_HEIGHT},
@@ -933,8 +971,11 @@ def process_workflow_task(
                     # indexed elements" rather than "the sampler broke".
                     logger.debug(f"DOM sampling failed for this step (suppressed): {e}")
 
+            page_status = None
+
             async def _on_step_start(_agent):
-                await _log_opened_page(_agent, page_url)
+                nonlocal page_status
+                page_status = page_status or await _log_opened_page(_agent, page_url)
 
             start_time = time.time()
             try:
@@ -1610,7 +1651,7 @@ def process_workflow_task(
                     # this element resolved nothing, so custom_action_used must
                     # stay False. A rejected payload carrying its own metrics
                     # would otherwise ride the overlay in and re-inflate the
-                    # custom-action tally record_workflow_metrics computes.
+                    # custom-action tally the NL backend's tool computes.
                     own_metrics = record["metrics"]
                     record.update(rejected)
                     record["metrics"] = own_metrics
@@ -1631,6 +1672,17 @@ def process_workflow_task(
                     record.pop("approach_metrics", None)
                 logger.warning(f"   ❌ {elem_id}: {record['error']}")
                 results_list.append(record)
+
+            # What the agent did by itself after our typing and the test needs too (own_step.py)
+            own_steps = getattr(agent, "_own_steps", None)
+            for result in results_list:
+                if isinstance(own_steps, dict) and result.get("found"):
+                    result.update(own_steps.get(result.get("element_id")) or {})
+
+            dialogs = getattr(agent, "_dialogs_without_rule", {})
+            for result in results_list:
+                if kinds := dialogs.get(result.get("element_id")):
+                    result["dialogs"] = kinds
 
             # Calculate metrics
             successful = sum(1 for r in results_list if r.get("found", False))
@@ -1808,6 +1860,7 @@ def process_workflow_task(
                 "workflow_mode": True,
                 "workflow_completed": workflow_completed,
                 "results": results_list,
+                "page_status": page_status,
                 "summary": {
                     "total_elements": len(elements),
                     "successful": successful,
@@ -1892,34 +1945,6 @@ def process_workflow_task(
         logger.info(f"🎉 Workflow task {task_id} completed successfully")
         if "summary" in results and "success_rate" in results["summary"]:
             logger.info(f"   Success rate: {results['summary']['success_rate'] * 100:.1f}%")
-
-        # ========================================
-        # RECORD WORKFLOW METRICS
-        # ========================================
-        # Send metrics to the workflow metrics API endpoint for persistence
-        # Skip if parent_workflow_id is provided (main workflow will handle unified metrics)
-        if (
-            _nl_settings
-            and _nl_settings.TRACK_LLM_COSTS
-            and "summary" in results
-            and not parent_workflow_id
-        ):
-            try:
-                record_workflow_metrics(
-                    workflow_id=task_id,
-                    url=url,
-                    results=results,
-                    session_id=results.get("session_id"),
-                    backend_port=_nl_settings.APP_PORT if _nl_settings else 5000,
-                )
-                logger.info(f"📊 Browser-use metrics recorded for task {task_id}")
-            except Exception as metrics_error:
-                # Don't fail the workflow if metrics recording fails
-                logger.warning(f"⚠️ Failed to record workflow metrics: {metrics_error}")
-        elif parent_workflow_id:
-            logger.info(
-                f"⏭️  Skipping browser-use metrics recording (parent workflow {parent_workflow_id} will handle unified metrics)"
-            )
 
     except Exception as e:
         logger.exception(f"❌ Failed to execute workflow task {task_id}: {e}")

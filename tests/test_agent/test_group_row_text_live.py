@@ -44,12 +44,14 @@ def _people(names=("Smith", "Bach", "Conway"), link="edit"):
     return f"<style>td{{padding:12px}}</style><table><thead>{head}</thead><tbody>{rows}</tbody></table>"
 
 
-async def _ask(page, words, at, mark=True, action="get_text", index=True, **params):
-    """One call: (the locator shipped or None, how many elements it matches)."""
+async def _ask(page, words, at, mark=True, action="get_text", index=True, said=None, **params):
+    """One call: (the locator shipped or None, how many elements it matches). ``said``: the agent's own
+    description, else the step's words."""
     element = {"id": "elem_1", "action": action, "description": words}
     if mark != "none":
         element["group"] = mark
     service = Service(page, [element], index={5: at} if isinstance(at, str) else None)
+    params = {"description": said, **params} if said else params
     number = {"element_index": 5} if index else {}
     result = await service.call(at, **number, **params)
     locator = shipped(result) if found(result) else None
@@ -157,6 +159,35 @@ async def test_in_a_frame():
         assert await page.frame_locator(frame).locator(locator).count() == len(NAMES)
 
 
+@pytest.mark.parametrize("row", [LIGHT, None], ids=["row-text", "words-only"])
+@pytest.mark.parametrize(
+    "said",
+    [f"the title link in the item containing '{LIGHT}'", f"the title in the row with '{CUT}'"],
+    ids=["whole", "cut"],
+)
+async def test_the_agents_description_does_not_bring_the_row_back(said, row):
+    async with open_page(_shop()) as page:
+        call = {"expected_text": CUT, "row_anchor_text": row}
+        got = await _ask(page, TITLES, TITLE, said=said, **call)
+        assert got[1] == len(NAMES), got
+        assert got == await _ask(page, TITLES, TITLE, expected_text=CUT)
+
+
+def _as_pixels(box):
+    """The point whose numbers, read on the 0-1000 grid, are the box's centre in page pixels."""
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    return (x * 1.92, y * 1.08)
+
+
+async def test_a_point_sent_in_pixels_tells_too():
+    async with open_page(_shop()) as page:
+        at = _as_pixels(await page.locator(TITLE).first.bounding_box())
+        call = {"index": False, "expected_text": CUT}
+        got = await _ask(page, TITLES, at, row_anchor_text=LIGHT, **call)
+        assert got[1] == len(NAMES), got
+        assert got == await _ask(page, TITLES, at, **call)
+
+
 @pytest.mark.parametrize("flag", [None, False, True])
 async def test_a_group_that_holds_one_item_now(flag):
     html = "<h1>Results</h1><div class='list'><div class='result-line'>Blue shirt</div></div>"
@@ -172,7 +203,16 @@ EDIT = 'tr:has-text("Smith") >> text="edit"'
 FIRST_CELL = "tbody > tr >> nth=0 >> td.ln"
 OF_SMITH = "all links in the row of Smith"
 ROWS = {
-    "a link": (_people(), OF_SMITH, ".ac a", "Smith", "edit", None, (EDIT, 1)),
+    # A read never holds the value it reads ("edit"), also inside the named row (28 Dec 2026; it was EDIT).
+    "a link": (
+        _people(),
+        OF_SMITH,
+        ".ac a",
+        "Smith",
+        "edit",
+        None,
+        ('tr:has-text("Smith") >> td.ac:nth-of-type(3) > a:nth-of-type(1)', 1),
+    ),
     "a link, the step does not say which row": (
         _people(),
         "all links in the first row",
@@ -237,6 +277,37 @@ ROWS = {
         ("tbody > tr >> nth=0 >> td.ac:nth-of-type(3) > a:nth-of-type(1)", 1),
     ),
 }
+
+
+@pytest.mark.parametrize("sent", ["Smith...", "Smith…"])
+@pytest.mark.parametrize("at", [".ln", "tbody tr"], ids=["cell", "row"])
+async def test_a_row_the_step_names_in_full_and_the_page_shows_cut(at, sent):
+    """The page shows "Smith..." for the step's "Smithsonian": one row's element, never all the rows."""
+    async with open_page(_people(("Smith...", "Bach", "Conway"))) as page:
+        words = "all cells in the row of Smithsonian"
+        call = {"expected_text": "Smith..." if at == ".ln" else None}
+        _, count = await _ask(page, words, at, row_anchor_text=sent, **call)
+        assert count == 1
+
+
+async def test_a_real_row_in_the_agents_description_stays():
+    async with open_page(_people()) as page:
+        call = {"said": "the 'edit' link in the row containing 'Smith'", "expected_text": "edit"}
+        assert await _ask(page, "all links in the first row", ".ac a", **call) == (EDIT, 1)
+
+
+async def test_a_link_whose_point_fits_both_ways_keeps_its_row():
+    """The grid point lies on Smith's link; read as pixels it lies on the cell that shows "Smith"."""
+    place = "<style>table{position:absolute;left:0;top:0} .ln{width:900px;height:500px} td{padding:0}</style>"
+    async with open_page(place + _people()) as page:
+        box = await page.locator(".ac a").first.bounding_box()
+        at = (box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        under = await page.evaluate(
+            "([x, y]) => document.elementFromPoint(x, y).className", [at[0] / 1.92, at[1] / 1.08]
+        )
+        assert under == "ln"
+        call = {"index": False, "row_anchor_text": "Smith", "expected_text": "edit"}
+        assert await _ask(page, "all links in the first row", at, **call) == (EDIT, 1)
 
 
 @pytest.mark.parametrize("name", ROWS)

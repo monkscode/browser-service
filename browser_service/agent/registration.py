@@ -39,6 +39,14 @@ import time
 from functools import partial
 from typing import Any, Optional
 
+from browser_service.agent import named_pick
+from browser_service.agent.dialogs import (
+    answer_browser_use,
+    answer_playwright,
+    answer_to,
+    dialog_rule,
+)
+from browser_service.agent.own_step import OwnSteps
 from browser_service.agent.record_tier import (
     OPTION_SELECTORS,
     REFUSAL_ERRORS,
@@ -59,8 +67,12 @@ from browser_service.locators.action_fit import (
     PERFORMED_ACTIONS,
     READ_ACTIONS,
 )
-from browser_service.locators.css_tokens import css_attr
-from browser_service.locators.frame_locator import add_frame, strip_frame
+from browser_service.locators.frame_locator import (
+    add_frame,
+    frame_root,
+    frame_selector,
+    strip_frame,
+)
 from browser_service.locators.hidden_value import (
     HIDES_VALUE_JS,
     SECRET_MARK,
@@ -75,6 +87,7 @@ from browser_service.locators.pointed_identity import (
     index_or_point,
     point_only,
     pointed_target,
+    shown_target,
     shows_row_text,
 )
 from browser_service.locators.read_change import (
@@ -85,18 +98,15 @@ from browser_service.locators.read_change import (
     read_changed_since,
     snapshot_html,
 )
-from browser_service.locators.read_target import normalize_text
+from browser_service.locators.read_target import names_text, normalize_text
 from browser_service.locators.smart_locator import (
     _derive_row_anchor_text_from_description,
     _should_treat_as_collection,
 )
 from browser_service.locators.stability import (
     POSITIONAL,
-    STABLE,
     classify_locator,
-    is_dynamic_text,
     is_positional_locator,
-    score_stability,
 )
 from browser_service.locators.step_target import (
     BOX_ACTIONS,
@@ -123,10 +133,6 @@ _PERFORMED_ACTIONS = PERFORMED_ACTIONS
 # A failed search that says nothing about the agent's pick: our own time limit, or the browser went away.
 _LOST_CALLS = frozenset({"TimeoutError", "CancelledError", "TargetClosedError"})
 
-# Class tokens usable as a bare `.class` selector — anything with CSS meta
-# characters (Tailwind `w-1/2`, `md:flex`) is skipped rather than escaped.
-_CSS_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
-
 
 class _PlaywrightConnectionError(RuntimeError):
     """Raised exclusively by _ensure_playwright when the CDP session is dead or unreachable.
@@ -149,6 +155,56 @@ def _select_best_page(browser):
             if pg.url and pg.url not in ("about:blank", ""):
                 return pg
     return None
+
+
+def _open_tabs(bs) -> list[str]:
+    """The ids of the open tabs, oldest first, from browser-use's own list (no browser call); [] when it has none."""
+    try:
+        targets = bs.session_manager.get_all_page_targets()
+        return [target.target_id for target in targets if target.target_type == "page"]
+    except Exception:  # noqa: BLE001 — a session that is closing keeps no list
+        return []
+
+
+async def _tab_id(page) -> Optional[str]:
+    """The page's own tab id, None when the browser does not say."""
+
+    async def ask():
+        cdp = await page.context.new_cdp_session(page)
+        try:
+            return (await cdp.send("Target.getTargetInfo"))["targetInfo"]["targetId"]
+        finally:
+            await cdp.detach()
+
+    try:
+        return await asyncio.wait_for(ask(), timeout=2)
+    except Exception as e:  # noqa: BLE001 — the tab closed meanwhile
+        logger.debug(f"The id of a tab could not be read ({type(e).__name__})")
+        return None
+
+
+async def _agent_page(bs, browser, current, tab_ids: dict):
+    """The page of the tab the agent is on, told by the tab's own id: two tabs can show one address.
+
+    With one tab open there is nothing to tell and no browser call. When it cannot be told: ``current``, or the
+    newest page once that one is closed or blank. ``tab_ids`` (page -> id) is kept by the caller."""
+    pages, tabs = [page for ctx in browser.contexts for page in ctx.pages], _open_tabs(bs)
+    if len(pages) == 1 and len(tabs) < 2:
+        tab_ids.update(zip(pages, tabs))
+        return pages[0]
+    agent_tab = getattr(bs, "agent_focus_target_id", None)
+    for page in pages if agent_tab else ():
+        if tab_ids.get(page) is None:
+            tab_ids[page] = await _tab_id(page)
+        if tab_ids[page] == agent_tab:
+            return page
+    if current not in pages or current.url in ("about:blank", ""):
+        current = _select_best_page(browser) or current
+    logger.info(
+        f"The agent's tab is not among the {len(pages)} pages the finder sees: it goes on with the page "
+        f"it knows (signal: agent-tab-not-told)"
+    )
+    return current
 
 
 def _collection_flag(
@@ -330,52 +386,12 @@ def _detect_iframe_context(selector_map, coords: tuple) -> tuple:
             continue
 
         attrs = _attrs_of(elem)
-        iframe_id = attrs.get("id", "")
-        iframe_name = attrs.get("name", "")
-        iframe_title = (attrs.get("title", "") or "").strip()
-        iframe_classes = (attrs.get("class", "") or "").split()
-        others = [o for o in iframes if o is not elem]
-
-        # Generate locator for the iframe using attribute selectors.
-        # Cascade (G6): id → name → title → unique stable class → ordinal.
-        # The ordinal is last because async third-party iframes (ASTPP:
-        # #jsd-widget) shift iframe order between discovery and RF
-        # runtime — `iframe >> nth=N` then points at a DIFFERENT frame.
-        # bs #60: a value Robot would change gives "" and the cascade falls through to the
-        # next level — never to "no frame".
-        iframe_locator = None
-        id_css = css_attr("id", iframe_id) if iframe_id else ""
-        name_css = css_attr("name", iframe_name) if iframe_name else ""
-        title_css = css_attr("title", iframe_title) if iframe_title else ""
-        if id_css:
-            iframe_locator = f"iframe{id_css}"
-        elif name_css:
-            iframe_locator = f"iframe{name_css}"
-        else:
-            title_taken_by_other = any(
-                (_attrs_of(o).get("title", "") or "").strip() == iframe_title for o in others
-            )
-            if title_css and not is_dynamic_text(iframe_title) and not title_taken_by_other:
-                # CKEditor 4 body: title="Rich Text Editor, {field}" —
-                # deterministic per editor instance, no id/name.
-                iframe_locator = f"iframe{title_css}"
-            else:
-                for cls in iframe_classes:
-                    if not _CSS_IDENTIFIER_RE.match(cls):
-                        continue  # CSS meta chars — not a bare .class token
-                    if score_stability("class", cls) != STABLE:
-                        continue  # init-order counters (cke_1) die next session
-                    if any(cls in (_attrs_of(o).get("class", "") or "").split() for o in others):
-                        continue  # shared with another iframe — ambiguous
-                    iframe_locator = f"iframe.{cls}"
-                    break
-            if iframe_locator is None:
-                # Last resort: ordinal (0-indexed count of iframes).
-                # Downstream marks the whole composite positional (B2).
-                iframe_locator = f"iframe >> nth={iframe_ordinal}"
-
+        iframe_locator = frame_selector(
+            attrs, [_attrs_of(o) for o in iframes if o is not elem], iframe_ordinal
+        )
         logger.info(f"🖼️ IFRAME DETECTED: Element at ({x}, {y}) is inside {iframe_locator}")
-        identifier = iframe_id or iframe_name or iframe_title or str(iframe_ordinal)
+        names = (attrs.get("id"), attrs.get("name"), (attrs.get("title") or "").strip())
+        identifier = next(filter(None, names), str(iframe_ordinal))
         return iframe_locator, identifier
 
     return None, None
@@ -526,7 +542,7 @@ async def _index_against_point(
         frame = _detect_iframe_context(selector_map, point)[0]
         if frame != _detect_iframe_context(selector_map, centre)[0]:
             return None, None
-        root = active_page.frame_locator(frame) if frame else active_page
+        root = frame_root(active_page, frame)
         numbered = root.locator(f"xpath={indexed_data['xpath']}")
         hit = await _hit_at(active_page, frame, point)
         if hit is None or await numbered.count() != 1:  # count first: no wait on a dead xpath
@@ -798,7 +814,7 @@ async def _dispatch_browser_use_event(
 def _step_locator(active_page, locator_str: str, iframe_context: str | None):
     """(root, locator) for a step: the page, or Playwright's own frame locator for the
     step's frame — the form Browser Library turns ``<frame> >>> <locator>`` into."""
-    root = active_page.frame_locator(iframe_context) if iframe_context else active_page
+    root = frame_root(active_page, iframe_context)
     return root, root.locator(strip_frame(locator_str, iframe_context))
 
 
@@ -2108,6 +2124,8 @@ def register_custom_actions(
                     or _elem.get("action") == "upload",
                     # NLRF's word: does the step mean several elements? None = an older NLRF.
                     "group": _elem["group"] if isinstance(_elem.get("group"), bool) else None,
+                    # The answer the test gives to a page's dialog; None = the plan says nothing.
+                    "dialog": dialog_rule(_elem),
                     # What the test does right after this action. The agent does it, never bs.
                     "then": then_steps(_elem, elements),
                     # How many elements the test counts there; None = it counts none, or an older NLRF.
@@ -2254,7 +2272,8 @@ def register_custom_actions(
 
         # bs #62: element_id → picks the verifier judged a different element; the second is NOT FOUND.
         _verifier_rejections: dict = {}
-        # bs #114: element_id → the locators the verifier answered "mismatch" for.
+        # bs #114: (element_id, tab) → the locators the verifier answered "mismatch" for. Another tab shows
+        # another element under the same locator.
         _verifier_mismatches: dict = {}
         # element_id → what was answered about its accepted group's number ({} = the expected one), kept from
         # the first group on that held another number than the test expects.
@@ -2270,6 +2289,8 @@ def register_custom_actions(
         # In locator with a semantically-mismatched dialog found at the
         # WRONG page state (announcement modal up, 43s after validation).
         _completed_quality: dict = {}
+        # element_id → the tab its accepted locator is on: the same address on another tab is another element.
+        _completed_tabs: dict = {}
         _performed_actions: set = (
             set()
         )  # idempotency guard — per register_custom_actions() call = per workflow
@@ -2278,12 +2299,40 @@ def register_custom_actions(
         # F1: the page as it was right before the latest action bs performed —
         # {"element_id": ..., "html": ...}. A later read compares its OWN locator
         # against it (read_change.read_changed_since).
-        _last_action_snapshot: dict = {"element_id": None, "html": None}
-        # F1 (came back): the page before EVERY action bs performed, in order (None = an action
+        _last_action_snapshot: dict = {"element_id": None, "html": None, "tab": None}
+        # F1 (came back): (tab, the page before) for EVERY action bs performed, in order (None = an action
         # was performed and no page was kept), and the reads flagged so far. A re-query of a
         # read REPLACES its earlier result, so a flag must live here, not only in the result.
         _kept_pages: list = []
         _came_back_flagged: set = set()
+
+        # The element of the latest call: its step may open a dialog, and so may what the agent does after it.
+        _at: dict = {"element": None}
+        # element_id → the kinds of dialog that got an answer the plan does not give; the workflow puts them into
+        # its result. One before the first call, while the page loads, stands with the first element. One the
+        # agent's own click opened counts too: that is nearly always the step, done or tried again by the agent.
+        _without_rule: dict = {}
+        agent._dialogs_without_rule = _without_rule
+
+        # What the agent does by itself after our typing, for the test (own_step.py).
+        _own = OwnSteps(_element_specs, lambda text: _without_secret(text, _secrets))
+
+        def _dialog_answer(kind: str):
+            _own.dialog()
+            rule = _element_specs.get(_at["element"], {}).get("dialog")
+            # before the first call: the first element, whose rule the plan may hold
+            element = _at["element"] or next(iter(_element_specs), None)
+            if element and _element_specs.get(element, {}).get("dialog") is None:
+                kinds = _without_rule.setdefault(element, [])
+                if kind not in kinds:  # both connections ask
+                    kinds.append(kind)
+            return answer_to(kind, rule)
+
+        def _dialog_message(message: str) -> str:
+            return _without_secret(message, _secrets)
+
+        if getattr(getattr(agent, "browser_session", None), "_cdp_client_root", None):
+            answer_browser_use(agent.browser_session, _dialog_answer, _dialog_message)
 
         # ========================================
         # PER-RUN PLAYWRIGHT CACHE (Change A — Day 04)
@@ -2292,6 +2341,31 @@ def register_custom_actions(
         # first find_unique_locator call and reused for every subsequent call in the same
         # run. Torn down by _teardown_playwright() in the workflow finally block.
         pw_cache: dict = {"instance": None, "browser": None, "page": None}
+        _tab_ids: dict = {}  # page -> its tab's id, asked once, and only while several tabs are open
+        _tab_numbers: dict = {}  # a tab's id, and its page while the id is not known -> its number
+        _tab_openers: dict = {}  # tab id -> the element whose action opened it, when that is sure
+
+        def _tab_number(page) -> int:
+            """1 = the tab the first element was looked for in, 2 = the next one, ... By the tab's own id: when
+            Playwright connects again (only it died), every page is a new object."""
+            keys = [key for key in (_tab_ids.get(page), page) if key is not None]
+            new = len(set(_tab_numbers.values())) + 1
+            number = next((_tab_numbers[key] for key in keys if key in _tab_numbers), new)
+            _tab_numbers.update(dict.fromkeys(keys, number))
+            return number
+
+        def _name_the_tab(result: dict, page) -> None:
+            """``tab``: its number; ``tab_opened_by``: the element of ours that opened it, only when that is sure."""
+            result["tab"] = _tab_number(page)
+            if opener := _tab_openers.get(_tab_ids.get(page)):
+                result["tab_opened_by"] = opener
+
+        def _note_the_opener(bs, page, before: list[str], element_id: str) -> None:
+            """Our action on ``page`` opened one tab: keep whose it was. Not when two opened, nor when a tab
+            newer than ``page`` was open: the test's switch to the newest tab might take that one."""
+            opened = [tab for tab in _open_tabs(bs) if tab not in before]
+            if len(opened) == 1 and before[-1:] == [_tab_ids.get(page)]:
+                _tab_openers[opened[0]] = element_id
 
         async def _ensure_playwright(bs):
             """
@@ -2310,6 +2384,9 @@ def register_custom_actions(
                 try:
                     if bs is not None and not bs.is_cdp_connected:
                         raise _PlaywrightConnectionError("session.is_cdp_connected is False")
+                    pw_cache["page"] = await _agent_page(
+                        bs, pw_cache["browser"], pw_cache["page"], _tab_ids
+                    )
                     await pw_cache["page"].evaluate("1")  # minimal CDP round-trip
                 except Exception as exc:
                     logger.warning(f"Stale Playwright connection ({exc}); tearing down.")
@@ -2330,24 +2407,16 @@ def register_custom_actions(
                             f"instance.stop() failed during stale-connection cleanup: {cleanup_exc}"
                         )
                     pw_cache.update({"instance": None, "browser": None, "page": None})
+                    if bs is not None and bs.is_cdp_connected:
+                        return await _ensure_playwright(
+                            bs
+                        )  # only Playwright died, the browser lives
                     raise _PlaywrightConnectionError(
                         f"Playwright connection became stale mid-run ({exc}). "
                         "Probe 20 confirmed reconnect() cannot recover from "
                         "BrowserStopEvent teardown — surfacing error to agent."
                     ) from exc
 
-                # Connection is alive. Re-select if the cached page became blank
-                # (e.g. Chrome exposed an empty leading context on connect, or a new
-                # tab was opened and the original page navigated away to about:blank).
-                _cached_url = pw_cache["page"].url
-                if not _cached_url or _cached_url == "about:blank":
-                    _better = _select_best_page(pw_cache["browser"])
-                    if _better is not None:
-                        logger.info(
-                            f"Playwright: re-selected active page "
-                            f"({_cached_url!r} → {_better.url!r})"
-                        )
-                        pw_cache["page"] = _better
                 return pw_cache["page"]
 
             # Fresh connect (first call this run).
@@ -2361,9 +2430,7 @@ def register_custom_actions(
             instance = await _async_playwright().start()
             try:
                 connected = await instance.chromium.connect_over_cdp(cdp_url)
-                # Select the most recently opened non-blank page. Chrome sometimes
-                # exposes an empty leading context before the real tab is ready.
-                page_obj = _select_best_page(connected)
+                page_obj = await _agent_page(bs, connected, None, _tab_ids)
                 if page_obj is None:
                     # No non-blank page yet — fall back to first available page or fail.
                     contexts = connected.contexts
@@ -2377,6 +2444,7 @@ def register_custom_actions(
                     logger.warning(
                         f"No non-blank page found; using contexts[0].pages[0] ({page_obj.url!r})"
                     )
+                answer_playwright(page_obj, _dialog_answer, _dialog_message)
                 try:
                     await page_obj.wait_for_load_state("domcontentloaded", timeout=5000)
                 except Exception as e:
@@ -2395,6 +2463,7 @@ def register_custom_actions(
 
         async def _teardown_playwright():
             """Called from the workflow finally block when agent.run() returns."""
+            agent._own_steps = await _own.answers()
             try:
                 if pw_cache["browser"] is not None:
                     await pw_cache["browser"].close()
@@ -2510,6 +2579,31 @@ def register_custom_actions(
             logger.info("   Using existing Tools instance from agent")
             tools = agent.tools
 
+        async def _control(index: int, browser_session):
+            """What the finder needs of the element with this number: its data, its centre, its frame."""
+            node = await browser_session.get_element_by_index(index)
+            if node is None or not node.absolute_position:
+                return None
+            box = node.absolute_position
+            centre = (int(box.x + box.width / 2), int(box.y + box.height / 2))
+            data = {**_extract_dom_node_attributes(node), "textContent": _dom_node_text(node)}
+            frame = _detect_iframe_context(await browser_session.get_selector_map(), centre)[0]
+            return data, centre, frame
+
+        _run_action = tools.registry.execute_action
+
+        async def _watched_action(action_name, params, browser_session=None, **context):
+            if action_name != "find_unique_locator":
+                await _own.before(action_name, params, lambda i: _control(i, browser_session))
+            result = await _run_action(
+                action_name=action_name, params=params, browser_session=browser_session, **context
+            )
+            if action_name != "find_unique_locator":
+                await _own.after(action_name)
+            return result
+
+        setattr(tools.registry, "execute_action", _watched_action)
+
         # Register the find_unique_locator action
         @tools.registry.action(
             description="Find the locator of one element, check it in the page and perform the element's action.",
@@ -2552,6 +2646,8 @@ def register_custom_actions(
                         f"(signal: closed-element-not-searched)"
                     )
                     return _closed_reply(params.element_id)
+                _at["element"] = params.element_id
+                await _own.looked_for(params.element_id)
                 logger.info(f"   Coordinates: ({params.x}, {params.y})")
                 if _point_unit() == "pixel":
                     params = _pixels_to_grid(params, browser_session)
@@ -2729,6 +2825,7 @@ def register_custom_actions(
 
                 # Lazy connect: one Playwright connection per agent.run(), reused across all calls.
                 active_page = await _ensure_playwright(browser_session)
+                _tab = _tab_number(active_page)
 
                 from browser_service.config import config as _bs_config
 
@@ -3078,34 +3175,44 @@ def register_custom_actions(
 
                 # A row text names the row AROUND the pointed element. For a group the agent also sends the
                 # text of the one item it points at, a sample of the group: with it one item shipped. A row
-                # that the plan's own words name stays a row.
-                _row_text = normalize_text(params.row_anchor_text)
+                # that the plan's own words name stays a row. Without a row text the finder reads one from the
+                # agent's description, so the same holds there: the plan's words take its place.
                 _by_number = index_found and not frame_box_swapped
+                _pixels = _pixel_point(params, scaled_x, scaled_y, viewport_w, viewport_h)
                 if (
-                    _row_text
-                    and _step is not None
+                    _step is not None
                     and _group_mark is True
                     and _step["action"] not in _PERFORMED_ACTIONS
-                    and not re.search(
-                        rf"(?<!\w){re.escape(_row_text)}(?!\w)",
-                        normalize_text(_step["description"]),
-                    )
-                    and await shows_row_text(
-                        await pointed_target(
+                ):
+                    _item = None
+                    for _field, _row_text, _group_value in (
+                        ("row_anchor_text", params.row_anchor_text, None),
+                        (
+                            "element_description",
+                            _derive_row_anchor_text_from_description(params.element_description),
+                            _step["description"],
+                        ),
+                    ):
+                        if not normalize_text(_row_text):
+                            continue
+                        if names_text(_step["description"], _row_text):
+                            break
+                        _item = _item or await shown_target(
                             active_page,
                             iframe_context,
                             element_data_from_index,
                             _by_number,
                             None if _by_number else _agent_point,
-                        ),
-                        params.row_anchor_text,
-                    )
-                ):
-                    logger.info(
-                        f"   📌 {params.element_id}: the row text '{params.row_anchor_text}' is the pointed "
-                        f"item's own, the plan means a group: no row (signal: group-sample-is-no-row)"
-                    )
-                    params = params.model_copy(update={"row_anchor_text": None})
+                            _pixels,
+                            params.expected_text,
+                        )
+                        if not await shows_row_text(_item, _row_text):
+                            break  # a real row: the finder takes the row text before the description
+                        logger.info(
+                            f"   📌 {params.element_id}: the row text '{_row_text}' is the pointed "
+                            f"item's own, the plan means a group: no row (signal: group-sample-is-no-row)"
+                        )
+                        params = params.model_copy(update={_field: _group_value})
 
                 _locate_only = _element_specs.get(params.element_id, {}).get("locate_only", False)
                 _search = partial(
@@ -3129,7 +3236,7 @@ def register_custom_actions(
                     vision_point=(indexed_centre or (scaled_x, scaled_y)),
                     # bs #75: an index-less point the grid scaling may have mis-read; the read gate
                     # tries it as pixels last. Off-screen or equal to the scaled point = no source.
-                    pixel_point=_pixel_point(params, scaled_x, scaled_y, viewport_w, viewport_h),
+                    pixel_point=_pixels,
                     locate_only=_locate_only,
                     pointed_by_index=_by_number,
                     agent_point=_agent_point,  # as sent, also beside an index
@@ -3200,6 +3307,51 @@ def register_custom_actions(
                         f"'{_part['best_locator']}' stays (signal: list-part-kept)"
                     )
                     result = _part
+
+                # The search ends in "not found", often because the point, which the model guesses while
+                # it has no picture, lies elsewhere. What the model NAMED, its own locator or the text,
+                # decides then, on the verifier's word. Not when it sent the element's own number (a frame's
+                # number says only where), nor when the step names a row.
+                if (
+                    not result.get("found")
+                    and verifier_llm is not None
+                    and _step is not None
+                    and _step_action is not None
+                    and _is_collection is not None
+                    and (indexed is None or indexed["tagName"] in ("iframe", "frame"))
+                    and params.element_id not in _completed_elements
+                    and not (params.row_anchor_text or "").strip()
+                    and not any(
+                        _derive_row_anchor_text_from_description(words)
+                        for words in (params.element_description, _step["description"])
+                    )
+                ):
+                    result, _its_frame = await named_pick.pick(
+                        active_page,
+                        result,
+                        candidate=_without_secret(params.candidate_locator, _secrets).strip(),
+                        text=_without_secret(params.expected_text, _secrets).strip(),
+                        action=_step_action,
+                        group=_is_collection,
+                        search=partial(
+                            _search,
+                            is_collection=_is_collection,
+                            group_mark=_group_mark,
+                            sent_flag=params.is_collection,
+                        ),
+                        ask=partial(
+                            element_verifier.verify_pick,
+                            verifier_llm,
+                            user_query,
+                            _step["description"],
+                            "locate" if _locate_only else _step["action"],
+                        ),
+                        judged=_verifier_mismatches.setdefault((params.element_id, _tab), set()),
+                        clean=lambda words: _without_secret(words, _secrets),
+                    )
+                    if result.get("found"):
+                        iframe_context = _its_frame
+                        params = params.model_copy(update={"element_index": None})
 
                 # Convert result to ActionResult format
                 action_result = None
@@ -3297,7 +3449,8 @@ def register_custom_actions(
                     _v_spec = _element_specs.get(params.element_id) or {}
                     _v_in_scope = _step_action in IDENTITY_ACTIONS
                     _v_empty_named = result.get("empty_named_read") is True
-                    _v_point_only = (
+                    _v_named = result.pop("named_match", False)  # judged a match in named_pick
+                    _v_point_only = not _v_named and (
                         point_only(
                             element_data_from_index,
                             params.expected_text,
@@ -3314,7 +3467,11 @@ def register_custom_actions(
                     _v_verdict = ""
                     _seen, _seen_sure, _differs, _judge_group = None, False, False, False
                     _expects = _v_spec.get("expects_count")
-                    if _expects and best_locator != _prev_locator:
+                    _same_pick = (
+                        best_locator == _prev_locator
+                        and _completed_tabs.get(params.element_id) == _tab
+                    )
+                    if _expects and not _same_pick:
                         _seen, _seen_sure = await _count_shown(
                             active_page, best_locator, iframe_context, _expects
                         )
@@ -3328,8 +3485,8 @@ def register_custom_actions(
                         _v_refused, _v_why, _v_cause, _v_verdict = False, "", "", ""
                         _v_uncounted = False
                         _v_loc = best_locator
-                        _v_accepted = _prev_locator is not None and best_locator == _prev_locator
-                        _v_mismatched = _verifier_mismatches.get(params.element_id, ())
+                        _v_accepted = _same_pick
+                        _v_mismatched = _verifier_mismatches.get((params.element_id, _tab), ())
                         try:
                             _v_type = result.get("element_type")
                             # a hidden input's proxy is judged by the input: every path below compares
@@ -3344,6 +3501,8 @@ def register_custom_actions(
                                 _v_loc = _v_input
                             if verifier_llm is None:
                                 _v_skip = "the verifier is off"
+                            elif _v_named:
+                                _v_skip, _v_verdict = "it just judged this pick a match", "match"
                             elif _v_type in ("collection", "file-upload") and not _judge_group:
                                 _v_skip = f"element type {_v_type}"
                             elif params.is_collection is True and not _judge_group:
@@ -3431,9 +3590,9 @@ def register_custom_actions(
                                         )
                                 _v_verdict = _v.verdict
                                 if _v.verdict == "mismatch":
-                                    _verifier_mismatches.setdefault(params.element_id, set()).add(
-                                        _v_loc
-                                    )
+                                    _verifier_mismatches.setdefault(
+                                        (params.element_id, _tab), set()
+                                    ).add(_v_loc)
                                 # a skip reason (timeout, error name) is no judgement
                                 if _v.verdict == "skipped":
                                     _v_why = ""
@@ -3623,7 +3782,8 @@ def register_custom_actions(
                         _sure = (
                             _seen_sure
                             and _v_verdict == "match"
-                            and best_locator not in _verifier_mismatches.get(params.element_id, ())
+                            and best_locator
+                            not in _verifier_mismatches.get((params.element_id, _tab), ())
                             and (
                                 _prev_locator is None
                                 or _page_counts.get(params.element_id, {}).get("page_count")
@@ -3647,7 +3807,12 @@ def register_custom_actions(
                     # Record this element as done. Use the element_id as the dict key so
                     # repeated calls for the same element overwrite rather than double-count
                     # (downgrades excepted — blocked above).
+                    if params.element_id not in _completed_elements:
+                        await _own.found(
+                            params.element_id, active_page, best_locator, iframe_context
+                        )
                     _completed_elements[params.element_id] = best_locator
+                    _completed_tabs[params.element_id] = _tab
                     _completed_quality[params.element_id] = _new_strong
                     _failed_calls.pop(params.element_id, None)
 
@@ -3677,6 +3842,7 @@ def register_custom_actions(
                                 _last_action_snapshot["html"]
                                 and _snap_id
                                 and _snap_id != params.element_id
+                                and _last_action_snapshot["tab"] == _tab
                                 and not iframe_context
                             ):
                                 _f1_status = await read_changed_since(
@@ -3720,14 +3886,12 @@ def register_custom_actions(
                         try:
                             if params.element_id in _came_back_flagged:
                                 _came_back = UNCHECKED  # flagged earlier: not recomputed
-                            elif not _kept_pages:
+                            elif not (_kept := [html for tab, html in _kept_pages if tab == _tab]):
                                 _came_back = NOT_CAME_BACK
                             elif iframe_context:
                                 _came_back = UNCHECKED  # a read in a frame is not checked
                             else:
-                                _came_back = await read_came_back(
-                                    active_page, best_locator, list(_kept_pages)
-                                )
+                                _came_back = await read_came_back(active_page, best_locator, _kept)
                         except Exception as _cb_err:  # noqa: BLE001 — never break discovery
                             _came_back = UNCHECKED
                             logger.warning(
@@ -3774,14 +3938,19 @@ def register_custom_actions(
                             )
                         )
                     }
+                    _name_the_tab(result, active_page)
                     _watched = _f1_spec_action in EFFECT_ACTIONS
                     if _watched:
+                        _tabs_before = _open_tabs(browser_session)
                         _before = await look_before(
                             active_page,
                             lambda s: _step_locator(active_page, s, iframe_context)[1],
                             best_locator,
                             hidden_input_of(result),
                         )
+                    _types = _f1_acts and _f1_spec_action in ("input", "type")
+                    if _types:
+                        await _own.about_to_type(params.element_id, active_page, iframe_context)
                     interaction_note, interaction_status, _action, _value = await _do_interaction(
                         browser_session,
                         active_page,
@@ -3800,14 +3969,26 @@ def register_custom_actions(
                         hidden_input=hidden_input_of(result),
                     )
                     result["interaction_status"] = interaction_status
+                    if _types and _action in ("input", "type") and interaction_status == "auto_ok":
+                        await _own.typed(
+                            params.element_id, active_page, best_locator, iframe_context
+                        )
                     _effect = ""  # for the model: a change that was seen, never "nothing changed"
                     if _watched and interaction_status in ("auto_ok", "auto_partial"):
+                        # Playwright's click, unlike browser-use's, does not wait for the tab a link opens
+                        for _ in range(6 if _tabs_before and _interaction_index is None else 0):
+                            if _open_tabs(browser_session) != _tabs_before:
+                                break
+                            await asyncio.sleep(0.05)
                         _effect, _effect_log = await seen_after(
                             active_page, _before, lambda text: _without_secret(text, _secrets)
                         )
                         logger.info(
                             f"   👣 {params.element_id}: {_action} performed: {_effect_log} "
                             f"(signal: step-effect)"
+                        )
+                        _note_the_opener(
+                            browser_session, active_page, _tabs_before, params.element_id
                         )
                     if _record_out.get("outcome"):
                         _rt_root, _rt_loc = _step_locator(active_page, best_locator, iframe_context)
@@ -3840,11 +4021,11 @@ def register_custom_actions(
                         )
                         return _closed_reply(params.element_id, result)
                     if _f1_acts and interaction_status != "not_applicable":
-                        _kept_pages.append(_f1_html)  # None = a gap: performed, no page kept
+                        _kept_pages.append((_tab, _f1_html))  # None = a gap: no page kept
                     if _f1_pending is not None and interaction_status != "not_applicable":
                         try:  # F1 must never break discovery
                             _last_action_snapshot.update(
-                                element_id=_f1_pending[0], html=_f1_pending[1]
+                                element_id=_f1_pending[0], html=_f1_pending[1], tab=_tab
                             )
                         except Exception as _f1_err:  # noqa: BLE001
                             logger.warning(

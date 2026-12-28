@@ -736,6 +736,74 @@ async def test_one_line_says_how_the_plans_page_opened(caplog, step, error, land
     assert lines == ([f"🌐 The plan's page {said}"] if said else [])
 
 
+@pytest.mark.parametrize(
+    ("answer", "status", "said"),
+    [
+        ({"result": {"value": 404}}, 404, "loaded (answered 404)"),
+        ({"result": {"value": 200}}, 200, "loaded"),
+        ({"result": {"value": 0}}, None, "loaded"),  # a page no server sent
+        ({"result": {"type": "undefined"}}, None, "loaded"),  # a page without the entry
+        ({"result": {"value": "404"}}, None, "loaded"),  # a page that wrote its own answer
+        (RuntimeError("the tab is gone"), None, "loaded"),
+    ],
+)
+async def test_the_status_of_the_plans_page(caplog, answer, status, said):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from browser_service.tasks import workflow as wf
+
+    evaluate = AsyncMock(side_effect=[answer])
+    cdp = SimpleNamespace(
+        session_id="s",
+        cdp_client=SimpleNamespace(
+            send=SimpleNamespace(Runtime=SimpleNamespace(evaluate=evaluate))
+        ),
+    )
+    agent = SimpleNamespace(
+        state=SimpleNamespace(n_steps=1, last_result=[SimpleNamespace(error=None)]),
+        browser_session=SimpleNamespace(
+            get_current_page_url=AsyncMock(return_value="https://a.test/x"),
+            get_or_create_cdp_session=AsyncMock(return_value=cdp),
+        ),
+    )
+    caplog.set_level("INFO", logger=wf.__name__)
+    assert await wf._log_opened_page(agent, "https://a.test/x") == status
+    assert f"https://a.test/x: {said} (signal: plan-page-opened)" in caplog.text
+    # The page of a later step is not the plan's: not asked.
+    agent.state.n_steps = 2
+    assert await wf._log_opened_page(agent, "https://a.test/x") is None
+    assert evaluate.await_count == 1
+
+
+@pytest.mark.parametrize(
+    ("answers", "status", "asked"),
+    [
+        ([503, 503, 200], 200, 3),  # a bot wall that lets the browser through
+        ([503] * 7, 503, 7),
+        ([503, None], None, 2),
+        ([404], 404, 1),
+    ],
+)
+async def test_a_page_that_answers_5xx_is_asked_again(monkeypatch, answers, status, asked):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from browser_service.tasks import workflow as wf
+
+    read = AsyncMock(side_effect=answers)
+    monkeypatch.setattr(wf, "_opened_page_status", read)
+    monkeypatch.setattr(wf.asyncio, "sleep", AsyncMock())
+    agent = SimpleNamespace(
+        state=SimpleNamespace(n_steps=1, last_result=[SimpleNamespace(error=None)]),
+        browser_session=SimpleNamespace(
+            get_current_page_url=AsyncMock(return_value="https://a.test/")
+        ),
+    )
+    assert await wf._log_opened_page(agent, "https://a.test") == status
+    assert read.await_count == asked
+
+
 async def test_a_bare_host_is_no_redirect(caplog):
     """The browser writes https://a.test as https://a.test/."""
     from types import SimpleNamespace

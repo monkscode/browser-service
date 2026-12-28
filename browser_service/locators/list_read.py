@@ -30,7 +30,7 @@ import logging
 import re
 
 from browser_service.locators.action_fit import FIT_READ_TIMEOUT_MS
-from browser_service.locators.frame_locator import strip_frame
+from browser_service.locators.frame_locator import frame_root, strip_frame
 from browser_service.locators.pointed_identity import pointed_target
 from browser_service.locators.read_target import (
     _confirmed_node,
@@ -239,7 +239,7 @@ async def whole_read(
     cannot be read."""
     if not names_a_list(words):
         return result
-    root = page.frame_locator(frame) if frame else page
+    root = frame_root(page, frame)
     if result.get("found"):
         one = result.get("unique") is not False and not result.get("row_anchored")
         if not one or result.get("element_type") in ("collection", "dropdown"):

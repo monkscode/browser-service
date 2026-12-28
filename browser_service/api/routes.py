@@ -202,8 +202,7 @@ def register_routes(app: Flask, task_processor: Any) -> None:
             # Log parent_workflow_id if provided
             if parent_workflow_id:
                 logger.info(
-                    f"📎 Parent workflow ID provided: {_sanitize_for_log(parent_workflow_id)} "
-                    f"(will skip duplicate metrics)"
+                    f"📎 Parent workflow ID provided: {_sanitize_for_log(parent_workflow_id)}"
                 )
 
             # All tasks are processed as unified workflows
@@ -240,7 +239,7 @@ def register_routes(app: Flask, task_processor: Any) -> None:
                 session_config,
                 enable_custom_actions,
                 task_processor,
-                parent_workflow_id,  # Pass parent_workflow_id to prevent duplicate metrics
+                parent_workflow_id,  # the id the task's log lines carry
                 org_id,
                 user_id,
                 secrets,

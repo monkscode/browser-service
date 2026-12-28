@@ -37,6 +37,10 @@ Scoring rules are deliberately conservative — evidence from the
   start-only (hand-written ``a:b:c`` ids), ``__section2`` and ``user_pr_id_3``
   over-flag, Mojarra's negative-hash ``j_id-123`` and escaped ``#a\\:j_idt1``
   locators are not matched.
+- Ids a machine makes anew (``has_machine_id``): a ULID anywhere in a value
+  (one product was ``product-01MAWAJ82NQ056C5DDQMNRMWM8`` at 00:48 and
+  ``product-01MAWE00ZZY35T0YANFFDH1RQ7`` at 01:22, 2026-12-28) and 8 or more
+  random hex signs after a separator (``search-main-943697de``).
 
 Consumers: STEP-0/STEP-3 candidate ordering in smart_locator.py, the
 PHASE-2 re-ranker and priority forcer in tasks/workflow.py, handler
@@ -122,6 +126,29 @@ _SEGMENT_ID_PATTERNS = tuple(
     )
 )
 
+# An id a machine makes anew, in one letter case: a ULID (26 signs, no I L O U; the first two are "01" until 2039), or
+# after a separator 8+ hex signs that mix digits and letters. "item-12345678", "facade" and a word with a number behind
+# it ("news-feed2020") are none.
+_MACHINE_ID_RE = re.compile(
+    r"(?<![0-9A-Z])01(?=[0-9]*[A-Z])[0-9A-HJKMNP-TV-Z]{24}(?![0-9A-Za-z])"
+    r"|(?<![0-9a-z])01(?=[0-9]*[a-z])[0-9a-hjkmnp-tv-z]{24}(?![0-9A-Za-z])"
+    r"|(?<=[-_:.])(?=[0-9]*[a-fA-F])(?=[a-fA-F]*[0-9])(?![a-fA-F]{4,}[0-9]+(?![0-9A-Za-z]))"
+    r"(?:[0-9a-f]{8,}|[0-9A-F]{8,})(?![0-9A-Za-z])"
+)
+
+
+# A text a locator matches on: an order number that the page shows is a name, not an id made anew.
+_TEXT_PART_RE = re.compile(
+    r"(?:text|normalize-space|contains\(\.|role=\w+\[name)[^\"'\[\]>@]{0,12}(?:\"[^\"]*\"|'[^']*')"
+    r"|(?:^|>>\s*)text=(?![\"'])[^>]*"
+)
+
+
+def has_machine_id(value: str) -> bool:
+    """True when a value, or a whole locator outside the texts it matches on, holds an id a machine makes anew."""
+    return _extended_rules() and bool(_MACHINE_ID_RE.search(_TEXT_PART_RE.sub("", value or "")))
+
+
 # E2c: visible text longer than this is content, not a label (a product
 # name, a headline). Corpus read locators embedding a >=40-char literal
 # passed 0 of 4 (2026-09-15 evaluation).
@@ -152,6 +179,9 @@ def is_volatile_attr_name(name: str) -> bool:
     return bool(_VOLATILE_ATTR_NAME_RE.fullmatch(name or ""))
 
 
+# Words of a step that name a place: "the first shirt", "the 3rd card".
+PLACE_WORDS = r"\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|\d+(?:st|nd|rd|th))"
+
 # --- positional locator shapes -------------------------------------------
 _NTH_ENGINE_RE = re.compile(r">>\s*nth=")  # Playwright nth engine
 _NTH_CSS_RE = re.compile(r":nth-(?:child|of-type)\(")  # CSS structural
@@ -166,7 +196,7 @@ _TRAILING_COUNT_RE = re.compile(r"\(\s*\d+[^)]*\)\s*$")  # "Cart (3 items)"
 _ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _SLASH_DATE_RE = re.compile(r"\d{1,2}/\d{1,2}/\d{2,4}")
 _CLOCK_TIME_RE = re.compile(r"(?<!\d)\d{1,2}:\d{2}(?!\d)")
-_BARE_NUMBER_RE = re.compile(r"[$€£]?\s?\d[\d,.]*\+?$")
+_BARE_NUMBER_RE = re.compile(r"[$€£]?\s?\d[\d,.]*(?:\+|\s?%)?$")
 
 # --- embedded-value extraction for whole-locator classification -----------
 _LOCATOR_ID_VALUE_RES = (
@@ -230,6 +260,8 @@ def score_stability(attr_name: str, value: str, segments: bool = True) -> str:
                 return VOLATILE
         if _segment_counter(value, segments):
             return VOLATILE
+    if has_machine_id(value):
+        return VOLATILE
 
     if _UUID_RE.fullmatch(value) or _HEX_HASH_RE.fullmatch(value):
         return VOLATILE
@@ -269,7 +301,7 @@ def is_dynamic_text(text: str) -> bool:
     """
     True when visible text looks data-bound and likely to differ at RF
     runtime: trailing parenthesised counts ("Cart (3 items)"), dates,
-    clock times, or bare numbers/prices.  Ordinary labels with embedded
+    clock times, or bare numbers/prices/percentages.  Ordinary labels with embedded
     digits ("Q1 2025 report") stay static.
     """
     if not text:
@@ -302,6 +334,9 @@ def classify_locator(locator: str) -> str:
 
     if is_positional_locator(locator):
         return POSITIONAL
+
+    if has_machine_id(locator):
+        return VOLATILE
 
     for pattern in _LOCATOR_ID_VALUE_RES:
         match = pattern.search(locator)

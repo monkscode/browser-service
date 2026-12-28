@@ -508,8 +508,8 @@ class OwnSteps:
             now, before = await self._look(page, iframe), self._before_typing
             showed = not now or not before or now["text"] != before["text"]
         try:
-            field = await self._at(page, locator, iframe).element_handle(timeout=1000)
-        except Exception:  # noqa: BLE001 — the field went away with its own typing
+            field = await self._all_at(page, locator, iframe).element_handle(timeout=1000)
+        except Exception:  # noqa: BLE001 — the field went away with its own typing or is one of several by now
             return
         self._watch = _Watch(element_id, page, iframe, field, asked, showed, locator)
 
@@ -551,16 +551,20 @@ class OwnSteps:
                     watch.asked, watch.dropped = False, "shown"
                     self._answers[watch.id] = {"own_step": {"action": "none", "instead_of": ENTER}}
                     return "shown", ""
-        # a page may draw the field anew, or show the button only now
-        watch.field = await self._at(watch.page, watch.locator, watch.iframe).element_handle(
-            timeout=1000
-        )
+        await self._field(watch)  # a page may draw it anew, or show the button only now
         if await self._plan_clicks(watch, await self._its_button(watch, theirs=True)):
             return "plan", ""
         button = await self._its_button(watch)
         if button is None:
             return "", "no plain button belongs to the field"
         return await self._click(watch, button, text)
+
+    async def _field(self, watch: _Watch):
+        """The field we typed into. Drawn anew it is the one at its address; raises when several are there by now."""
+        if not await watch.field.evaluate("(e) => e.isConnected"):
+            there = self._all_at(watch.page, watch.locator, watch.iframe)
+            watch.field = await there.element_handle(timeout=1000)
+        return watch.field
 
     async def _its_button(self, watch: _Watch, theirs: bool = False):
         after = self._specs.get(self._following(watch) or "", {}).get("action")
@@ -627,7 +631,7 @@ class OwnSteps:
             # no_wait_after: a slow server must not make a click that landed look like one that did not
             await _click_once(button, timeout=_CLICK_MS, no_wait_after=True)
         except Exception as e:  # noqa: BLE001 — nothing was clicked as it is covered or disabled or gone
-            await self._at(page, watch.locator, iframe).focus(timeout=1000)  # it may be drawn anew
+            await (await self._field(watch)).focus()  # it may be drawn anew
             return "", f"its button could not be clicked ({type(e).__name__})"
         end = time.monotonic() + _SENT_S
         while True:
@@ -644,11 +648,13 @@ class OwnSteps:
             if time.monotonic() > end:
                 if now and not restless:
                     watch.sent = (step, now, text)
-                field = self._at(page, watch.locator, iframe)
-                if held and not await watch.field.evaluate(_HOLDS_JS):  # it only emptied the field
+                field = await self._field(watch)
+                if held and not await field.evaluate(_HOLDS_JS):  # it only emptied the field
                     await field.fill(held, timeout=1000)
                     watch.sent = None
-                await field.focus(timeout=1000)  # the click took it, and the Enter goes where it is
+                await (
+                    await self._field(watch)
+                ).focus()  # the click took it, and the Enter goes where it is
                 return "", "a click on its button changed nothing on the page"
             await asyncio.sleep(0.1)
         self._clicked(watch, step)
@@ -679,23 +685,29 @@ class OwnSteps:
                 return False
         except Exception:  # noqa: BLE001 — the document is going away and the next look tells
             return False
+        self._confirm_late(watch, step)
+        return True
+
+    def _confirm_late(self, watch: _Watch, step: dict) -> None:
         self._specs[watch.id]["then"] = []
         self._clicked(watch, step)
         self._late = watch.id
-        return True
 
     def dialog(self) -> None:
         """A page opened a dialog of the browser: the test would need its answer too."""
-        if self._watch:
+        watch = self._watch
+        if watch and watch.sent and not (watch.enter or watch.act):
+            self._confirm_late(watch, watch.sent[0])  # our own click's, as in time
+        elif watch:
             self._unclear("a dialog opened")
-            self._watch.idle = False
+            watch.idle = False
 
     # ---- the agent's own actions ----
 
     def _unclear(self, why: str) -> None:
         watch = self._watch
         if watch and not watch.unclear:
-            watch.unclear, watch.act = why, None
+            watch.unclear, watch.act, watch.sent = why, None, None
             logger.info(
                 f"   own step after {watch.id}: {why}, nothing is added (signal: own-step-unclear)"
             )
@@ -895,9 +907,12 @@ class OwnSteps:
         return "" if stays else "it only closed something"
 
     @staticmethod
-    def _at(page, locator: str, iframe: str | None):
+    def _all_at(page, locator: str, iframe: str | None):
         plain = convert_to_playwright_locator(strip_frame(locator, iframe))[0]
-        return frame_root(page, iframe).locator(plain).first
+        return frame_root(page, iframe).locator(plain)
+
+    def _at(self, page, locator: str, iframe: str | None):
+        return self._all_at(page, locator, iframe).first
 
     async def _same(self, watch: _Watch, act: _Act, page, locator, iframe) -> bool:
         own = (act.step or {}).get("best_locator")

@@ -3,6 +3,7 @@
 Real: the page, the finder, the click. Whole runs: test_live_enter_unasked.py.
 """
 
+import asyncio
 import copy
 import html as markup
 import logging
@@ -587,6 +588,88 @@ async def test_a_form_drawn_anew_before_our_click_keeps_the_focus():
         assert await run.type() == ""
         assert await run.enter() is True
         assert await page.evaluate("window.n") == 1
+
+
+async def test_a_dialog_that_comes_later_still():
+    """Before the agent pressed Enter: it says that our click sent the form, as it does in time."""
+    form = f"<form onsubmit=\"{COUNT} setTimeout(() => alert('Thank you'), 1800); return false\"><input id=q><button id=go>Send</button></form>"
+    async with open_page(around(form)) as page:
+        run = Run(page)
+        opened = asyncio.Event()
+
+        async def answered(dialog):
+            run.own.dialog()
+            await dialog.accept()
+            opened.set()
+
+        page.on("dialog", answered)
+        assert await run.type() == ""
+        await asyncio.wait_for(opened.wait(), 5)
+        assert await run.enter() is False
+        assert (await run.next())["own_step"]["action"] == "click"
+        assert await page.evaluate("window.n") == 1
+
+
+@pytest.mark.parametrize("drawn_anew", [False, True])
+async def test_another_field_at_the_same_address(drawn_anew):
+    """It came with the typing, before ours: its form is not the one to send."""
+    form = "<form onsubmit=\"document.body.dataset.sent = '{}'; return false\"><input class=q><button>Send</button></form>"
+    html = f"""<div id=box>{form.format("ours")}</div><script>const field = document.querySelector('.q');
+        field.oninput = () => setTimeout(() => {{ {"field.outerHTML = field.outerHTML;" if drawn_anew else ""}
+            box.insertAdjacentHTML('afterbegin', `{form.format("other")}`); }}, 250)</script>"""
+    async with open_page(around(html)) as page:
+        await Run(page).type(field=".q")
+        assert await page.evaluate("document.body.dataset.sent") == (None if drawn_anew else "ours")
+
+
+async def test_another_field_that_comes_at_once():
+    """Which of the two we typed into is not known any more: nothing is pressed."""
+    form = "<form onsubmit=\"document.body.dataset.sent = '{}'; return false\"><input class=q><button>Send</button></form>"
+    html = f"""<div id=box>{form.format("ours")}</div><script>document.querySelector('.q').oninput = () =>
+        box.insertAdjacentHTML('afterbegin', `{form.format("other")}`)</script>"""
+    async with open_page(around(html)) as page:
+        assert await Run(page).type(field=".q") == ""
+        assert await page.evaluate("document.body.dataset.sent") is None
+
+
+async def test_a_field_drawn_anew_by_our_typing_it_again():
+    """The button only empties the field. The Enter that comes now still goes to it."""
+    html = around(
+        "<div><span id=s><input id=q></span><button type=button onclick=\"document.getElementById('q').value = ''\">Search</button></div>"
+        "<script>s.oninput = (e) => { const v = e.target.value; s.innerHTML = '<input id=q>'; s.firstChild.value = v; };"
+        "onkeydown = (e) => { if (e.key === 'Enter' && e.target.id === 'q') window.n = 1; }</script>"
+    )
+    async with open_page(html) as page:
+        run = Run(page)
+        assert await run.type() == ""
+        await run.enter()
+        assert await page.evaluate("window.n") == 1
+
+
+@pytest.mark.parametrize("dialog", [False, True])
+async def test_what_the_agent_did_is_no_late_answer(dialog):
+    """Our button is dead. The agent clicked two others, and the second one changed the page or opened a dialog."""
+    does = "alert('Hi')" if dialog else "this.after('Hi')"
+    html = around(f"""<div><input id=q><button type=button>Search</button></div>
+        <button id=a type=button onclick="this.after('Menu')">A</button><button id=b type=button onclick="{does}">B</button>""")
+
+    async def unknown(_index):
+        return None
+
+    async with open_page(html) as page:
+        run = Run(page)
+
+        async def answered(opened):
+            run.own.dialog()
+            await opened.accept()
+
+        page.on("dialog", answered)
+        assert await run.type() == ""
+        for button in ("#a", "#b"):
+            await run.own.before("click", {"index": 1}, unknown)
+            await page.click(button)
+            await run.own.after("click")
+        assert "own_step" not in await run.next()
 
 
 async def test_the_same_words_again():

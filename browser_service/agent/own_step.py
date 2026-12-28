@@ -23,8 +23,9 @@ added. Anything unclear adds nothing: the test is as it was before.
 ``send`` comes before all that, when NLRF marks the plan's Enter as one the request never asked for (``enter_unasked``;
 owner, 28 Dec 2026). Right after our typing WE do what the test will do, so that every later element is looked for on
 the page the test will see: nothing when the plan clicks the button itself next, or when the rows on the page answered
-the typing already (``action: none``); else a click on the field's own button, when the page then shows that it worked
-(``action: click``). No such button, or no proof: the agent is told to press Enter, and all of the above holds.
+the typing already (``action: none``); else a click on the field's own button (``action: click``), when the page then shows
+that it worked, something was sent, or the page cannot be read any more. No such button, or none of these: the agent is
+told to press Enter, and all of the above holds.
 
 The button's address comes from our own finder before the click, and ships only when it lands on the clicked element.
 
@@ -589,7 +590,7 @@ class OwnSteps:
         return await self._mark.evaluate(_CONTENT_JS, [watch.field, keep])
 
     async def _click(self, watch: _Watch, button, first_text: str) -> tuple[str, str]:
-        """Click the button as the test does. It is a step only when the page shows that it worked."""
+        """Click the button as the test does. It is a step only when `_clicked_once` lets the click stand."""
         page, iframe = watch.page, watch.iframe
         data, box = await button.evaluate(ELEMENT_DATA_JS), await button.bounding_box()
         centre = (int(box["x"] + box["width"] / 2), int(box["y"] + box["height"] / 2))
@@ -623,8 +624,9 @@ class OwnSteps:
     async def _clicked_once(
         self, watch: _Watch, step: dict, button, before, posts, text, held, restless
     ) -> tuple[str, str]:
-        """The click and the wait for what it did. Something was sent or a dialog answered it: it stands without any other
-        proof, as an Enter behind it would send the same thing twice."""
+        """The click and the wait for what it did. Something was sent, a dialog answered it or the page cannot be
+        read at the end (frozen or gone): it stands without any other proof, as an Enter behind it would send the same
+        thing twice."""
         page, iframe = watch.page, watch.iframe
         try:
             # the very button that was looked at, never another one its address leads to by now
@@ -639,11 +641,15 @@ class OwnSteps:
             if now and self._went(now, before):
                 break
             try:
-                if now and not restless and await self._content(watch, keep=False) != text:
-                    break
+                if now and not restless:
+                    shown = await asyncio.wait_for(self._content(watch, keep=False), _READ_S)
+                    if shown != text:
+                        break
             except Exception:  # noqa: BLE001 — the document is going away: the next look tells
                 pass
-            if watch.unclear == "a dialog opened" or (posts and time.monotonic() > end):
+            if watch.unclear == "a dialog opened" or (
+                (posts or now is None) and time.monotonic() > end
+            ):
                 break
             if time.monotonic() > end:
                 if now and not restless:

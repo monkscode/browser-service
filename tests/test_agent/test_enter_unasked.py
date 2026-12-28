@@ -387,6 +387,23 @@ async def test_a_click_that_landed_and_then_raised(monkeypatch):
         assert await page.evaluate("window.n") == 1
 
 
+@pytest.mark.parametrize("method", ["POST", "GET"])
+async def test_a_page_that_freezes_after_our_click(monkeypatch, method):
+    """No read comes back while we wait, and the page's own request is not heard of either: nothing is sent again."""
+    monkeypatch.setattr(own_step, "_SENT_S", 2)
+    monkeypatch.setattr(own_step, "_SEND_S", 15)
+    busy = f"fetch('/order', {{method: '{method}'}}); const t = Date.now(); while (Date.now() - t < 20000);"
+    form = f'<form onsubmit="{busy} return false"><input id=q><button id=go>Send</button></form>'
+    async with open_page() as page:
+
+        async def serve(route):
+            await route.fulfill(body=around(form), content_type="text/html")
+
+        await page.route("**/*", serve)
+        await page.goto("http://shop.test/")
+        assert await Run(page).type() == "clicked"
+
+
 async def test_a_button_that_turns_into_another_one_is_not_clicked():
     """Drawn anew between the proof of its address and the click."""
     other = f'<button id=go type=button onclick="{SEND}">Delete all</button>'

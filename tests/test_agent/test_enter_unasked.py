@@ -3,15 +3,17 @@
 Real: the page, the finder, the click. Whole runs: test_live_enter_unasked.py.
 """
 
+import copy
 import html as markup
 import logging
+from unittest.mock import MagicMock
 
 import pytest
 
 from browser_service.agent import own_step
-from browser_service.agent.own_step import OwnSteps, _names_the_button
+from browser_service.agent.own_step import OwnSteps, _names_the_button, _site
 from browser_service.prompts.workflow import build_workflow_prompt
-from tests.test_agent.page_service import Service, open_page
+from tests.test_agent.page_service import Service, found, open_page
 
 pytestmark = [pytest.mark.integration, pytest.mark.fixture]
 
@@ -46,7 +48,8 @@ def short(monkeypatch):
 
 class Run:
     def __init__(self, page, specs=None, hide=lambda text: text, frame=None):
-        self.page, self.frame, self.own = page, frame, OwnSteps(specs or SPECS, hide)
+        self.page, self.frame = page, frame
+        self.own = OwnSteps(copy.deepcopy(specs or SPECS), hide)
         self.root = page.frame_locator(frame) if frame else page
 
     async def type(self, text="dress", field="#q"):
@@ -57,9 +60,12 @@ class Run:
         return await self.own.send("elem_1")
 
     async def enter(self):
-        await self.own.before("send_keys", {"keys": "Enter"}, None)
+        """The agent's Enter, and whether it was pressed: not when our click turns out to have done it."""
+        if await self.own.before("send_keys", {"keys": "Enter"}, None):
+            return False
         await self.page.keyboard.press("Enter")
         await self.own.after("send_keys")
+        return True
 
     async def next(self, locator="#list li >> nth=0", element_id="elem_2"):
         await self.own.looked_for(element_id)
@@ -251,6 +257,16 @@ async def test_nothing_is_saved_or_posted(form):
         assert await page.evaluate("document.body.dataset.sent") is None
 
 
+@pytest.mark.parametrize("name", ["save submit", "publish submit", "post send"])
+async def test_an_icon_that_saves_is_not_pressed(name):
+    """It shows no word: its class tells."""
+    button = f'<button class="{name}" onclick="{SEND}"><i></i>+</button>'
+    for html in (f"{FORM}<input id=q>{button}</form>", f"<div><input id=q>{button}</div>"):
+        async with open_page(around(html)) as page:
+            assert await Run(page).type() == ""
+            assert await page.evaluate("document.body.dataset.sent") is None
+
+
 @pytest.mark.parametrize(
     "word", ["Sign in", "Log in", "Go to cart", "Send feedback", "Submit a ticket", "Find a store"]
 )
@@ -354,16 +370,69 @@ async def test_nothing_is_sent_twice(does, more):
         assert await page.evaluate("window.n") == 1
 
 
-async def test_a_counter_of_somebody_else_is_no_proof():
+async def test_a_click_that_landed_and_then_raised(monkeypatch):
+    """The page is busy with it for longer than the click may take."""
+    monkeypatch.setattr(own_step, "_SENT_S", 6)
+    busy = f"{COUNT} const t = Date.now(); while (Date.now() - t < 4500); {POST}"
+    form = f'<form onsubmit="{busy} return false"><input id=q><button id=go>Send</button></form>'
+    async with open_page() as page:
+
+        async def serve(route):
+            await route.fulfill(body=around(form), content_type="text/html")
+
+        await page.route("**/*", serve)
+        await page.goto("http://shop.test/")
+        assert await Run(page).type() == "clicked"
+        assert await page.evaluate("window.n") == 1
+
+
+async def test_a_button_that_turns_into_another_one_is_not_clicked():
+    """Drawn anew between the proof of its address and the click."""
+    other = f'<button id=go type=button onclick="{SEND}">Delete all</button>'
+    async with open_page(PLAIN) as page:
+        run = Run(page)
+        address = run.own._address
+
+        async def then_drawn_anew(*args):
+            step = await address(*args)
+            await page.evaluate("(html) => { go.outerHTML = html; }", other)
+            return step
+
+        run.own._address = then_drawn_anew
+        assert await run.type() == ""
+        assert await page.evaluate("document.body.dataset.sent") is None
+
+
+@pytest.mark.parametrize(
+    "a, b, one",
+    [
+        ("shop.example.com", "api.example.com", True),
+        ("shop.abc.de", "api.abc.de", True),
+        ("shop.example.co.uk", "api.example.co.uk", True),
+        ("localhost:3000", "localhost:5000", True),
+        ("shop.example.co.uk", "counter.unrelated.co.uk", False),
+        ("192.168.1.5", "10.0.1.5", False),
+        ("[2001:db8::1]", "[2001:db8::2]", False),
+    ],
+)
+def test_one_site(a, b, one):
+    assert (_site(f"http://{a}/") == _site(f"https://{b}/hit?x=1")) is one
+
+
+@pytest.mark.parametrize(
+    "site, counter",
+    [("shop.test", "stats.example"), ("shop.example.co.uk", "counter.unrelated.co.uk")],
+)
+async def test_a_counter_of_somebody_else_is_no_proof(site, counter):
     """A dead button whose click only a statistics service hears: the Enter is still the agent's."""
-    dead = "<div><input id=q><button id=go type=button onclick=\"fetch('http://stats.example/hit', {method: 'POST', mode: 'no-cors'})\">Search</button></div>"
+    dead = f"<div><input id=q><button id=go type=button onclick=\"fetch('http://{counter}/hit', {{method: 'POST', mode: 'no-cors'}})\">Search</button></div>"
     async with open_page() as page:
 
         async def serve(route):
             await route.fulfill(body=around(dead), content_type="text/html")
 
         await page.route("**/*", serve)
-        await page.goto("http://shop.test/")
+        await page.goto(f"http://{site}/")
         assert await Run(page).type() == ""
 
 
@@ -463,8 +532,61 @@ async def test_an_answer_that_comes_later_still():
             assert await run.type() == ""
             await page.get_by_text("Green dress").wait_for()
             if enter:
-                await run.enter()
+                assert await run.enter() is False  # it would send the same thing twice
             assert (await run.next())["own_step"]["action"] == "click"
+
+
+async def test_no_enter_after_a_late_answer_that_another_act_showed():
+    """The agent does something else first, or looks for the next element: the Enter behind it is still our click again."""
+    for look in (False, True):
+        async with open_page(PLAIN.replace(SHOW, f"setTimeout(() => {{ {SHOW} }}, 2000)")) as page:
+            run = Run(page)
+            assert await run.type() == ""
+            await page.get_by_text("Green dress").wait_for()
+            if look:
+                await run.own.looked_for("elem_2")
+            else:
+                assert await run.own.before("click", {"index": 3}, None) == ""
+            assert await run.enter() is False
+            assert (await run.next())["own_step"]["action"] == "click"
+            assert await run.enter() is True  # the next element is found: it is another Enter
+
+
+@pytest.mark.parametrize("wait", [0, 200])
+async def test_suggestions_that_open_again_are_no_late_answer(wait):
+    """The button is dead. The field gets the focus back for the Enter, and with it its list."""
+    dead = "<div><input id=q><button id=go type=button>Search</button></div>"
+    opens = f"""<ul id=sug hidden {BELOW}><li>recent: shoes</li></ul><script>let t;
+        q.onfocus = () => {{ t = setTimeout(() => sug.hidden = false, {wait}) }};
+        q.onblur = () => {{ clearTimeout(t); sug.hidden = true }};
+        q.onkeydown = (e) => {{ if (e.key === 'Enter') {SHOW} }}</script>"""
+    async with open_page(around(dead) + opens) as page:
+        run = Run(page)
+        assert await run.type() == ""
+        await page.locator("#sug").wait_for()
+        assert await run.enter() is True
+        assert "own_step" not in await run.next()
+        assert await page.get_by_text("Green dress").count() == 1
+
+
+async def test_a_form_drawn_anew_before_our_click_keeps_the_focus():
+    """The agent's Enter goes to the field, not to the page."""
+    form = (
+        f'<form id=f onsubmit="{COUNT} return false"><input id=q><button id=go>Send</button></form>'
+    )
+    async with open_page(around(form)) as page:
+        run = Run(page)
+        address = run.own._address
+
+        async def then_drawn_anew(*args):
+            step = await address(*args)
+            await page.evaluate("(html) => { f.outerHTML = html; }", form)
+            return step
+
+        run.own._address = then_drawn_anew
+        assert await run.type() == ""
+        assert await run.enter() is True
+        assert await page.evaluate("window.n") == 1
 
 
 async def test_the_same_words_again():
@@ -698,3 +820,42 @@ async def test_the_reply_to_the_typing():
             assert await page.locator("#list li").first.inner_text() == items
             action = service.agent.tools.registry.registry.actions["find_unique_locator"]
             assert action.terminates_sequence is True  # what the model queued behind it waits
+
+
+async def test_the_enter_is_not_asked_for_again_after_a_late_answer():
+    """The next element is found, then the agent asks for the typed one once more."""
+    form = f'<form onsubmit="{COUNT} setTimeout(() => {{ {THANKS} }}, 1800); return false"><input id=q><button id=go>Send</button></form>'
+    plan = [*PLAN, {"id": "elem_3", **READ}]
+    async with open_page(around(form)) as page:
+        service = Service(page, plan, index={1: "#q", 2: "#list li"})
+        assert "press Enter" in (await service.call("#q", element_index=1)).long_term_memory
+        await page.get_by_text("Thanks").wait_for()
+        assert found(await service.call("#list li", "elem_2", element_index=2))
+        again = await service.call("#q", element_index=1)
+        assert "press Enter" not in again.long_term_memory
+
+
+@pytest.mark.parametrize("key, pressed", [("Enter", False), ("Tab", True)])
+async def test_the_agents_key_after_a_late_answer(key, pressed):
+    """Told to press Enter, it presses when our click has shown its work after all: the form is sent once."""
+    form = f'<form onsubmit="{COUNT} setTimeout(() => {{ {THANKS} }}, 1800); return false"><input id=q><button id=go>Send</button></form>'
+    async with open_page(around(form)) as page:
+        service = Service(page, PLAN, index={1: "#q"})
+        assert "press Enter" in (await service.call("#q", element_index=1)).long_term_memory
+        await page.get_by_text("Thanks").wait_for()
+        keys = []
+
+        async def press(*_args, **_more):
+            keys.append(key)
+            await page.keyboard.press(key)
+
+        registry = service.agent.tools.registry
+        registry.registry.actions["send_keys"].function = press
+        reply = await registry.execute_action(
+            "send_keys", {"keys": key}, browser_session=MagicMock()
+        )
+        assert bool(keys) is pressed and await page.evaluate("window.n") == 1
+        if not pressed:
+            assert "no Enter is needed" in reply.extracted_content
+            again = (await service.call("#q", element_index=1)).long_term_memory
+            assert "press Enter" not in again and "next: elem_2" in again

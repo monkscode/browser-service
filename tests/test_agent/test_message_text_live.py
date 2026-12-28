@@ -6,10 +6,12 @@ page can tell: NLRF writes them into the test, so another text would make a righ
     pytest tests/test_agent/test_message_text_live.py -m integration
 """
 
+import html as markup
 import logging
 
 import pytest
 
+from browser_service.agent.registration import _message_text
 from tests.test_agent.page_service import Service, found, open_page
 
 pytestmark = pytest.mark.integration
@@ -87,6 +89,18 @@ async def test_what_the_test_typed_is_cut_out():
     assert await _read(page, acts=acts) == "Your password is {typed} now"
 
 
+@pytest.mark.parametrize("blank", ["  ", "\u00a0 ", "<br>"], ids=["two", "no-break", "line"])
+async def test_a_typed_text_with_other_blanks_between_its_words(blank):
+    """The page shows them as they are."""
+    js = SHOWS.format(html=f"Thanks anna{blank}berg!").replace(
+        "id=flash", "id=flash style='white-space:pre-wrap'"
+    )
+    page = FORM.format(js=markup.escape(js))
+    assert await _read(page, acts=[typing("Anna Berg"), SEND]) == "Thanks {typed}!"
+    longer = page.replace("berg!", "bergers!")
+    assert await _read(longer, acts=[typing("Anna Berg"), SEND]) is None
+
+
 @pytest.mark.parametrize("html", ["Hello Annabel", "Welcome xAnnax"])
 async def test_a_typed_value_inside_a_longer_word_leaves_nothing_sure(html):
     assert await _read(FORM.format(js=SHOWS.format(html=html)), acts=[typing("Anna"), SEND]) is None
@@ -116,6 +130,22 @@ async def test_a_text_that_stood_there_before_our_click_is_no_answer_to_it(befor
     page = f"<h3 id=flash>{before}</h3>" + FORM.format(js="1")
     assert await _read(page, acts=[SEND]) is None
     assert await _read(page) is not None  # nothing was done before: it is what the page says
+
+
+@pytest.mark.parametrize(
+    "kept, given",
+    [
+        ([(1, "<p>Sent</p>"), (2, "<p>Other</p>")], None),  # our last action was in another tab
+        ([(1, "<p>Form</p>"), (2, "<p>Sent</p>")], "Sent"),
+        ([(1, None), (2, "<p>Other</p>")], None),  # this tab's page was not kept
+        ([(2, "<p>Other</p>")], "Sent"),  # our action opened this tab
+        ([(2, "<p>Sent</p>")], None),
+    ],
+    ids=["old-here", "old-there", "gap", "new-tab", "new-tab-old-words"],
+)
+async def test_the_page_before_is_the_one_of_this_tab(kept, given):
+    async with open_page("<p id=flash>Sent</p>") as page:
+        assert await _message_text(page, 1, "#flash", None, set(), {}, kept) == given
 
 
 async def test_the_heading_the_click_turned_into_the_message():

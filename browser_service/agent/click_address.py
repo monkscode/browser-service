@@ -9,6 +9,7 @@ listed, then its role with its name, then its tag with its text. After the click
 until our next element, the shipped address is counted again. More than one element in the same document, and the clicked
 one still shown: the first kept address that still leads to it alone takes its place. It held on both sides of the click,
 so the test can use it for every one. Nothing better, another document, or the element is gone: the address stays.
+Nothing is counted before a click has reached the kept element itself: ours may have failed, or hit another one.
 
 The finder and its order are not touched, and an address that stays one ships as ever. The result has left for the agent
 by then, so the new address is laid over it at the end of the run, as ``own_step`` is.
@@ -50,6 +51,15 @@ _NAMED_JS = """
 
 _SHOWN_JS = "(e) => e.isConnected && e.checkVisibility()"
 
+# Was the element clicked since? Heard on its way down, before the page's own code can stop it there.
+_HEAR_JS = """
+(e) => {
+    const heard = { click: false };
+    e.addEventListener('click', () => { heard.click = true; }, { capture: true, once: true });
+    return heard;
+}
+"""
+
 
 @dataclass
 class _Clicked:
@@ -59,6 +69,7 @@ class _Clicked:
     address: str  # without its frame, as the others
     element: Any = None
     others: list[dict] = field(default_factory=list)
+    heard: Any = None  # ``_HEAR_JS``
 
 
 class ClickAddresses:
@@ -115,6 +126,14 @@ class ClickAddresses:
                 "same",
             ):
                 clicked.others.append(entry)
+        if clicked.others:
+            clicked.heard = await clicked.element.evaluate_handle(_HEAR_JS)
+
+    def replaced(self, element_id: str) -> None:
+        """Another pick takes the place of the earlier one: what we know of that one's address goes with it."""
+        self.answers.pop(element_id, None)
+        if self._last and self._last.id == element_id:
+            self._last = None
 
     def close(self) -> None:
         """Our next element is found: what the page does from here on is not that click's."""
@@ -130,6 +149,8 @@ class ClickAddresses:
             self._last = None
 
     async def _count_again(self, clicked: _Clicked) -> None:
+        if not await clicked.heard.evaluate("(heard) => heard.click"):
+            return  # the agent may still click it
         shown = await clicked.element.evaluate(_SHOWN_JS)
         if await self._at(clicked).count() < 2:
             return

@@ -1,11 +1,13 @@
 """An address that is one element until our own click on it (click_address.py), on local pages."""
 
 import html as markup
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from browser_service.agent import actions
 from browser_service.agent.click_address import ClickAddresses
-from tests.test_agent.page_service import open_page
+from tests.test_agent.page_service import Service, found, open_page
 
 pytestmark = [pytest.mark.integration, pytest.mark.fixture]
 
@@ -101,6 +103,105 @@ async def test_a_change_that_comes_later_and_one_that_is_not_the_clicks():
             assert ("elem_1" in addresses.answers) is changed
 
 
+async def test_only_a_click_on_the_element_counts():
+    """Ours may have failed, and the page changed by itself."""
+    async with open_page(page_with("")) as page:
+        addresses = ClickAddresses(lambda text: text)
+        await addresses.before_click("elem_1", page, None, shipped())
+        await page.evaluate(DELETE)
+        await addresses.count_again()
+        assert addresses.answers == {}
+        await page.get_by_text("Add Element").click()  # the agent does it
+        await addresses.count_again()
+        assert addresses.answers["elem_1"]["best_locator"] == BY_ROLE
+
+
+async def test_a_click_on_what_took_its_place():
+    moved = """() => { const box = document.querySelector('.example'); document.body.append(box.firstChild);
+        box.innerHTML = '<button id=b>Remove</button>';
+        b.onclick = () => box.insertAdjacentHTML('beforeend', '<button>Delete</button>'); }"""
+    async with open_page(page_with("")) as page:
+        addresses = ClickAddresses(lambda text: text)
+        await addresses.before_click("elem_1", page, None, shipped())
+        await page.evaluate(moved)
+        await page.click(".example button")
+        await addresses.count_again()
+        assert addresses.answers == {}
+
+
+async def test_a_pick_that_is_replaced():
+    """What was laid over the old one's address goes with it, another element's stays."""
+    async with open_page(page_with(DELETE)) as page:
+        addresses = ClickAddresses(lambda text: text)
+        addresses.answers["elem_0"] = {"best_locator": "#other"}
+        await addresses.before_click("elem_1", page, None, shipped())
+        await page.click("button")
+        addresses.replaced("elem_0")
+        await addresses.count_again()
+        assert list(addresses.answers) == ["elem_1"]  # still looked at
+        addresses.replaced("elem_1")
+        assert addresses.answers == {}
+
+        await page.set_content(page_with(DELETE))
+        await addresses.before_click("elem_1", page, None, shipped())
+        await page.click("button")
+        addresses.replaced("elem_1")
+        await addresses.count_again()
+        assert addresses.answers == {}
+
+
+async def test_a_weak_pick_that_is_replaced_in_a_run(monkeypatch):
+    """The second answer for the element ships as it is, without the other address of the first one."""
+    real, weak = actions.find_unique_locator_action, [True]
+
+    async def finder(*args, **more):
+        result = await real(*args, **more)
+        if weak:
+            result |= {"best_locator": ".example button", "semantic_match": False}
+        return result
+
+    monkeypatch.setattr(actions, "find_unique_locator_action", finder)
+    elements = [
+        {"id": "elem_1", "action": "click", "description": "target button"},
+        {"id": "elem_2", "action": "get_text", "description": "names"},
+    ]
+    html = page_with(DELETE).replace("<button", "<button id=a") + "<button id=real>Target</button>"
+    async with open_page(html) as page:
+        service = Service(page, elements, {5: "#a", 6: "#real"})
+        assert found(await service.call("#a", element_index=5))
+        weak.clear()
+        assert found(await service.call("#real", element_index=6))
+        await service.agent._pw_teardown()
+        assert "elem_1" not in service.agent._own_steps
+
+
+async def test_the_same_weak_pick_again_keeps_its_better_address(monkeypatch):
+    """Our click opened a menu, that is closed again when the agent asks once more."""
+    real = actions.find_unique_locator_action
+
+    async def weak(*args, **more):
+        return await real(*args, **more) | {
+            "best_locator": ".example button",
+            "semantic_match": False,
+        }
+
+    monkeypatch.setattr(actions, "find_unique_locator_action", weak)
+    elements = [
+        {"id": "elem_1", "action": "click", "description": "add button"},
+        {"id": "elem_2", "action": "get_text", "description": "names"},
+    ]
+    async with open_page(page_with(DELETE)) as page:
+        service = Service(page, elements, {5: "button"})
+        assert found(await service.call("button", element_index=5))
+        registry = service.agent.tools.registry
+        registry.registry.actions["wait"].function = AsyncMock()
+        await registry.execute_action("wait", {"seconds": 1}, browser_session=MagicMock())
+        await page.get_by_text("Delete").evaluate("(e) => e.remove()")
+        assert found(await service.call("button", element_index=5))
+        await service.agent._pw_teardown()
+        assert service.agent._own_steps["elem_1"]["best_locator"] == BY_ROLE
+
+
 async def test_in_a_frame():
     html = (
         f'<button>Outer</button><iframe id=in srcdoc="{markup.escape(page_with(DELETE))}"></iframe>'
@@ -123,6 +224,7 @@ async def test_a_link_and_an_input():
         async with open_page(html) as page:
             addresses = ClickAddresses(lambda text: text)
             await addresses.before_click("elem_1", page, None, shipped(".example > *"))
+            await page.click(".example > *")
             await page.evaluate(DELETE)
             await addresses.count_again()
             assert addresses.answers["elem_1"]["best_locator"] == name

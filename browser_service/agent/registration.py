@@ -1030,6 +1030,7 @@ def _typed_values(specs: dict[str, dict]) -> set[str]:
 
 async def _message_text(
     active_page,
+    tab: int,
     locator_str: str,
     iframe_context: str | None,
     typed: set[str],
@@ -1039,10 +1040,12 @@ async def _message_text(
     """The words of the message this read found, for a test that was asked to check them and not told which.
 
     None for all that may not be the message's own words: a text that is another one a second later, one of the page
-    before our last action (or that page was not kept), more than one element, a long text, one that shows a stored
-    secret. A typed text is cut out and stands as ``{typed}``: it never leaves by this way, a password neither."""
+    before our last action in this ``tab`` (or that page was not kept), more than one element, a long text, one that shows
+    a stored secret. In a tab without an action of ours it is the last one in any: that opened it. A typed text is cut out and
+    stands as ``{typed}``: it never leaves by this way, a password neither."""
     try:
-        before = kept_pages[-1][1] if kept_pages else ""
+        here = [kept for kept in kept_pages if kept[0] == tab] or kept_pages
+        before = here[-1][1] if here else ""
         if before is None or (kept_pages and iframe_context):  # a frame's own page is not kept
             return None
         loc = _step_locator(active_page, locator_str, iframe_context)[1]
@@ -1057,8 +1060,9 @@ async def _message_text(
         if not _without_secret(text, secrets):
             return None
         for value in sorted(typed, key=len, reverse=True):
-            text = re.sub(rf"(?<!\w){re.escape(value)}(?!\w)", "{typed}", text, flags=re.IGNORECASE)
-            if len(value) > 3 and value.casefold() in text.casefold():
+            words = r"\s+".join(map(re.escape, value.split()))  # the page may show other blanks
+            text = re.sub(rf"(?<!\w){words}(?!\w)", "{typed}", text, flags=re.IGNORECASE)
+            if len(value) > 3 and value.casefold() in " ".join(text.split()).casefold():
                 return None  # inside a longer word: nothing sure is left of it
         return text
     except Exception as e:  # noqa: BLE001 — words that were not read are not given
@@ -2675,7 +2679,17 @@ def register_custom_actions(
         async def _watched_action(action_name, params, browser_session=None, **context):
             await _clicked.count_again()
             if action_name != "find_unique_locator":
-                await _own.before(action_name, params, lambda i: _control(i, browser_session))
+                _sent = await _own.before(
+                    action_name, params, lambda i: _control(i, browser_session)
+                )
+                if _sent:
+                    logger.info(
+                        f"   ↵ {_sent}: our click did it already, no Enter is pressed (signal: enter-held-back)"
+                    )
+                    return ActionResult(
+                        extracted_content=f"The button beside the field of {_sent} was clicked right after the typing and "
+                        "the page has answered it, so no Enter is needed and none was pressed."
+                    )
             result = await _run_action(
                 action_name=action_name, params=params, browser_session=browser_session, **context
             )
@@ -3893,6 +3907,11 @@ def register_custom_actions(
                         await _own.found(
                             params.element_id, active_page, best_locator, iframe_context
                         )
+                    elif (best_locator, _tab) != (
+                        _completed_elements[params.element_id],
+                        _completed_tabs[params.element_id],
+                    ):
+                        _clicked.replaced(params.element_id)
                     _completed_elements[params.element_id] = best_locator
                     _completed_tabs[params.element_id] = _tab
                     _completed_quality[params.element_id] = _new_strong
@@ -3998,6 +4017,7 @@ def register_custom_actions(
                     if _v_spec.get("wants_text"):
                         _said = await _message_text(
                             active_page,
+                            _tab,
                             best_locator,
                             iframe_context,
                             _typed_values(_element_specs),

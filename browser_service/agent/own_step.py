@@ -32,7 +32,8 @@ Limits: when the typed element is the plan's last one the run ends there and Ent
 another frame than its field, a button that opens a tab or a dialog, and a link are not added.
 
 Referenced by: agent/registration.py, tasks/workflow.py (``answers``)
-Depends on: locators/pointed_identity.py, locators/frame_locator.py, agent/actions.py (the finder)
+Depends on: locators/pointed_identity.py, locators/frame_locator.py, agent/actions.py (the finder),
+agent/record_tier.py (``_click_once``)
 """
 
 import asyncio
@@ -44,6 +45,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
+from browser_service.agent.record_tier import _click_once
 from browser_service.locators.action_fit import READ_ACTIONS
 from browser_service.locators.click_target import ELEMENT_DATA_JS, ELEMENT_SAYS_JS
 from browser_service.locators.frame_locator import frame_element, frame_root, strip_frame
@@ -251,7 +253,8 @@ _ITS_BUTTON_JS = (
     const ICON = /(?<!re)search|\\bfind\\b|\\u{1F50D}|\\u{1F50E}/u;
     const finds = (b) => worded(b) ? /^(search\\b.*|find( \\S+)?|go)\\W*$/.test(label(b)) : ICON.test(says(b));
     const logsIn = (b) => field.type === 'password' && /^(log|sign) ?in\\W*$/.test(label(b));
-    const sendsIt = (b) => worded(b) ? /^(submit|send)( message)?\\W*$/.test(label(b)) : /submit|send/.test(says(b));
+    const sendsIt = (b) => !saves(b)
+        && (worded(b) ? /^(submit|send)( message)?\\W*$/.test(label(b)) : /submit|send/.test(says(b)));
     const ours = (b) => !saves(b) && (finds(b) || logsIn(b));
     const maySend = (b) => /search|submit|find|send|\\blog ?in|\\bsign ?in|\\bgo\\b|\\u{1F50D}|\\u{1F50E}/u.test(says(b));
     const OTHER = /\\b(clear|reset|close|cancel|dismiss|remove|delete|voice|mic|speech|speak|camera|photo|image|lens|scan|qr|show|hide|eye|toggle|upload|attach)|[\\u00d7\\u2715\\u2716]/;
@@ -298,9 +301,19 @@ _PLACE_RE = re.compile(
 _NO_NAME = {"the", "a", "an", "button", "submit", "icon", "main", "form"}
 
 
+# What stands before a country's two letters when the name of the site comes before that: "example.co.uk".
+# shortcut: a short list, not the public suffix list ("a.github.io" and "b.github.io" are one site), upgrade on a real case.
+_BEFORE_COUNTRY = frozenset("ac co com edu gob gov go mil ne net or org".split())
+
+
 def _site(url: str) -> str:
-    """``shop.example.com`` and ``api.example.com`` are one site."""
-    return ".".join((urlsplit(url).hostname or "").split(".")[-2:])
+    """``shop.example.com`` and ``api.example.com`` are one site; an address in numbers is one by itself."""
+    host = urlsplit(url).hostname or ""
+    parts = host.split(".")
+    if ":" in host or parts[-1].isdigit():
+        return host
+    country = len(parts[-1]) == 2 and not _BEFORE_COUNTRY.isdisjoint(parts[-2:-1])
+    return ".".join(parts[-3 if country else -2 :])
 
 
 def _names_the_button(description: str, says: str) -> bool:
@@ -344,6 +357,13 @@ _SAME_JS = (
 Control = Callable[[int], Awaitable[tuple[dict, tuple[int, int], str | None] | None]]
 
 
+def _is_enter(name: str, params: dict) -> bool:
+    return name == "send_keys" and str(params.get("keys") or "").strip().lower() in (
+        "enter",
+        "return",
+    )
+
+
 def _words(text: str) -> str:
     return " ".join(text.split())
 
@@ -381,7 +401,8 @@ class _Watch:
     locator: str = ""
     dropped: str = ""  # nobody presses the plan's Enter (``send``): "shown" the typing did it, "plan" the plan clicks next
     button: Any = None  # the one the plan clicks next, as ``send`` saw it
-    sent: tuple[dict, dict] | None = None  # (step, page) of our own click that showed nothing yet
+    # (step, page, its content) of our own click that showed nothing yet
+    sent: tuple[dict, dict, str] | None = None
     enter: dict | None = None  # the page before the plan's Enter
     enter_at: float = 0.0
     idle: bool | None = None  # did that Enter change nothing on the page? None: not known
@@ -401,6 +422,7 @@ class OwnSteps:
         self._before_typing: dict | None = None
         self._mark: Any = None  # the page before our typing, kept in the page itself (``_MARK_JS``)
         self._answers: dict[str, dict] = {}
+        self._late = ""  # the typed element whose click showed its work late: no Enter until the next element
 
     # ---- what the page shows ----
 
@@ -477,7 +499,7 @@ class OwnSteps:
 
     async def typed(self, element_id: str, page, locator: str, iframe: str | None) -> None:
         """We typed into ``element_id``: what the agent does from here to the next element is looked at."""
-        self._watch = None
+        self._watch, self._late = None, ""
         asked = self._enter_asked(element_id)
         if asked is None:
             return
@@ -509,7 +531,7 @@ class OwnSteps:
         except Exception as e:  # noqa: BLE001 — the page moved on, or closed
             why = f"the page could not be read ({type(e).__name__})"
         if watch.unclear == "a dialog opened" and not done:
-            watch.unclear = ""  # it was our click's: the Enter is still to be tried
+            watch.unclear = ""  # no act of the agent's opened it: the Enter is still to be tried
         logger.info(
             f"   ↵ {element_id}: the request asks for no Enter: {done or 'it stays, ' + why} "
             f"(signal: enter-{'dropped' if done else 'stays'})"
@@ -575,8 +597,6 @@ class OwnSteps:
         before = await self._look(page, iframe)
         if before is None:
             return "", "the page could not be read"
-        # no_wait_after: a slow server must not make a click that landed look like one that did not
-        at = self._at(page, step["best_locator"], iframe)
         posts: list[str] = []
         # the page's own site, or the frame's; a counter of somebody else's is no proof
         sites = {_site(page.url), _site((await self._frame(page, iframe)).url)}
@@ -590,22 +610,24 @@ class OwnSteps:
 
         page.on("request", heard)
         try:
-            return await self._clicked_once(watch, step, at, before, posts, text, held, restless)
+            return await self._clicked_once(
+                watch, step, button, before, posts, text, held, restless
+            )
         finally:
             page.remove_listener("request", heard)
 
     async def _clicked_once(
-        self, watch: _Watch, step: dict, at, before, posts, text, held, restless
+        self, watch: _Watch, step: dict, button, before, posts, text, held, restless
     ) -> tuple[str, str]:
         """The click and the wait for what it did. Something was sent or a dialog answered it: it stands without any other
         proof, as an Enter behind it would send the same thing twice."""
         page, iframe = watch.page, watch.iframe
         try:
-            await at.click(timeout=_CLICK_MS, no_wait_after=True)
-        except Exception as e:  # noqa: BLE001 — covered by its suggestions, disabled: Playwright clicked nothing
-            if watch.unclear == "a dialog opened":  # it landed, and its dialog held it up
-                self._clicked(watch, step)
-                return "clicked", ""
+            # the very button that was looked at, never another one its address leads to by now
+            # no_wait_after: a slow server must not make a click that landed look like one that did not
+            await _click_once(button, timeout=_CLICK_MS, no_wait_after=True)
+        except Exception as e:  # noqa: BLE001 — nothing was clicked as it is covered or disabled or gone
+            await self._at(page, watch.locator, iframe).focus(timeout=1000)  # it may be drawn anew
             return "", f"its button could not be clicked ({type(e).__name__})"
         end = time.monotonic() + _SENT_S
         while True:
@@ -621,7 +643,7 @@ class OwnSteps:
                 break
             if time.monotonic() > end:
                 if now and not restless:
-                    watch.sent = (step, now)
+                    watch.sent = (step, now, text)
                 field = self._at(page, watch.locator, iframe)
                 if held and not await watch.field.evaluate(_HOLDS_JS):  # it only emptied the field
                     await field.fill(held, timeout=1000)
@@ -645,14 +667,21 @@ class OwnSteps:
             f"(signal: own-step-added)"
         )
 
-    def _came_late(self, watch: _Watch, now: dict | None) -> bool:
-        """Our own click on the button showed its work only now, before anybody pressed Enter."""
+    async def _came_late(self, watch: _Watch, now: dict | None) -> bool:
+        """Our own click on the button showed its work only now, before anybody pressed Enter: the plan's goes."""
         if not (watch.sent and now) or watch.enter or watch.act:
             return False
-        step, then = watch.sent
-        if not self._went(now, then) and now["text"] == then["text"]:
+        step, then, text = watch.sent
+        try:  # suggestions that open again with the focus are no answer, as right after the click
+            if not self._went(now, then) and text == await asyncio.wait_for(
+                self._content(watch, keep=False), _READ_S
+            ):
+                return False
+        except Exception:  # noqa: BLE001 — the document is going away and the next look tells
             return False
+        self._specs[watch.id]["then"] = []
         self._clicked(watch, step)
+        self._late = watch.id
         return True
 
     def dialog(self) -> None:
@@ -688,19 +717,22 @@ class OwnSteps:
             early = time.monotonic() - watch.enter_at < _SETTLE_S
             watch.idle = False if _moved(now, watch.enter) else None if early else True
 
-    async def before(self, name: str, params: dict, control: Control) -> None:
-        """The agent is about to do ``name`` by itself. Never raises, never stops the action."""
+    async def before(self, name: str, params: dict, control: Control) -> str:
+        """The agent is about to do ``name`` by itself. The id of the typed element when that is an Enter which our own
+        click has done already, as the page showed only later: it must not be pressed. Else "". Never raises."""
         watch = self._watch
         if watch is None or name in _LOOKS:
-            return
+            return self._late if _is_enter(name, params) else ""
         if watch.unclear:
             if watch.idle:
                 self._judge_enter(watch, await self._look(watch.page, watch.iframe))
-            return
+            return ""
         try:
             await self._before(watch, name, params, control)
         except Exception as e:  # noqa: BLE001 — what cannot be read is not added
             self._unclear(f"its action could not be read ({type(e).__name__})")
+            return ""
+        return self._late if _is_enter(name, params) else ""
 
     async def after(self, name: str) -> None:
         """The agent's action is done: what changes from here on is not its doing. Never raises."""
@@ -712,7 +744,7 @@ class OwnSteps:
         if watch.enter and (rest := watch.enter_at + _SETTLE_S - time.monotonic()) > 0:
             await asyncio.sleep(rest + 0.05)  # a timer may wake a little early
         now = await self._look(watch.page, watch.iframe)
-        if self._came_late(watch, now):
+        if await self._came_late(watch, now):
             return None
         self._judge_enter(watch, now)
         if now is None:
@@ -724,8 +756,7 @@ class OwnSteps:
                 return self._unclear("the agent did more than one thing")
             watch.act = None  # that one did nothing
 
-        keys = str(params.get("keys") or "").strip().lower()
-        if name == "send_keys" and keys in ("enter", "return"):
+        if _is_enter(name, params):
             if not await watch.field.evaluate(_FOCUSED_JS):
                 return self._unclear("Enter went to another element")
             if watch.asked:
@@ -800,12 +831,12 @@ class OwnSteps:
         if watch is None or element_id == watch.id:
             return
         watch.now = await self._look(watch.page, watch.iframe)
-        if not self._came_late(watch, watch.now):
+        if not await self._came_late(watch, watch.now):
             self._judge_enter(watch, watch.now)
 
     async def found(self, element_id: str, page, locator: str, iframe: str | None) -> None:
         """``element_id`` is found for the first time, its own action is not done yet. Never raises."""
-        watch = self._watch
+        watch, self._late = self._watch, ""
         if watch is None or element_id == watch.id:
             return
         self._watch = None

@@ -139,7 +139,8 @@ _MACHINE_ID_RE = re.compile(
 
 # A text a locator matches on: an order number that the page shows is a name, not an id made anew.
 _TEXT_PART_RE = re.compile(
-    r"(?:text|normalize-space|contains\(\.)[^\"'\[\]>@]{0,12}(?:\"[^\"]*\"|'[^']*')"
+    r"(?:text|normalize-space|contains\(\.|role=\w+\[name)[^\"'\[\]>@]{0,12}(?:\"[^\"]*\"|'[^']*')"
+    r"|(?:^|>>\s*)text=(?![\"'])[^>]*"
 )
 
 

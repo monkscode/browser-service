@@ -64,9 +64,9 @@ _FORM_CONTROL_TAGS = frozenset({"input", "textarea", "select"})
 
 FIT_FACTS_JS = """el => {
     const tag = typeof el.tagName === 'string' ? el.tagName.toLowerCase() : '';
-    const labels = el.labels
-        ? Array.from(el.labels).map(l => (l.textContent || '').trim()).join(' ')
-        : '';
+    const named = (el.getAttribute('aria-labelledby') || '').split(/\\s+/).filter(Boolean)
+        .map(id => el.getRootNode().getElementById?.(id)).filter(Boolean);
+    const labels = [...(el.labels || []), ...named].map(l => (l.textContent || '').trim()).join(' ');
     return {
         tag: tag,
         type: (el.getAttribute('type') || '').toLowerCase(),

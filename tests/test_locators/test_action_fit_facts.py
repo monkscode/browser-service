@@ -26,6 +26,7 @@ HTML = """<!doctype html><html><body>
 <input id="empty" placeholder="What needs to be done?">
 <input id="filled" value="NewYork">
 <label id="lbl" for="t">Name</label>
+<span id="nm">Your name</span><input id="named" aria-labelledby="nm" value="name">
 </body></html>"""
 
 
@@ -57,6 +58,8 @@ async def page():
         ("#fs", "input", None, "disabled"),
         ("#empty", "get_text", "buy milk", "empty"),
         ("#filled", "get_text", "NewYork", ""),
+        ("#named", "get_text", "Your name", ""),
+        ("#named", "get_text", "The name is missing", "a part"),
         ("#lbl", "input", None, ""),
     ],
 )

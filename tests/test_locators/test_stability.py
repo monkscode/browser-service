@@ -524,6 +524,10 @@ class TestMachineIds:
     [
         ('tr:has-text("ORD-4F7A21B9") >> input[type="checkbox"]', False),
         ("text='release-9f86d081'", False),
+        ("text=ORD-4F7A21B9", False),
+        ("iframe >>> text=ORD-4F7A21B9", False),
+        ('role=button[name="ORD-4F7A21B9"]', False),
+        ('[name="ORD-4F7A21B9"]', True),  # an attribute, not a shown name
         ("//p[text()='ORD-4F7A21B9']", False),
         ("//p[normalize-space(.)='ORD-4F7A21B9']", False),
         ('//tr[contains(., "ORD-4F7A21B9")]//input', False),

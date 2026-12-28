@@ -746,7 +746,9 @@ async def test_the_element_judged_is_the_one_that_ships(action, moves):
         result = await service.call(FAR, expected_text="Chair")
         assert len(service.asked) == 1
         assert found(result) is (action == "click" or not moves), shipped(result)
-        if not found(result):
+        if found(result):
+            assert "Chair" in await _at(page, shipped(result)).inner_text()
+        else:
             assert "the page changed while it was judged" in result.error
 
 
@@ -765,7 +767,9 @@ async def test_a_list_written_anew_with_the_same_words_is_the_same_list(action):
             return await answer(*args)
 
         service._verdict = slow
-        assert found(await service.call(FAR, expected_text="Chair"))
+        result = await service.call(FAR, expected_text="Chair")
+        assert found(result)
+        assert "Chair" in await _at(page, shipped(result)).inner_text()
 
 
 SECRET = "hunter2-very-secret"

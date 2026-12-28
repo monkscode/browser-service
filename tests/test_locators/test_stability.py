@@ -202,6 +202,8 @@ class TestIsDynamicText:
             "3",
             "1,234.56",
             "$4.99",
+            "34%",  # a progress bar at the moment it was looked at
+            "12.5 %",
         ],
     )
     def test_dynamic(self, text):
@@ -216,6 +218,7 @@ class TestIsDynamicText:
             "Save",
             "Q1 2025 report",  # digits, but not a counter/date/price shape
             "Page 2 heading",  # embedded digit without dynamic shape
+            "100% cotton",
             "",
         ],
     )

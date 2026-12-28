@@ -195,7 +195,7 @@ _TRAILING_COUNT_RE = re.compile(r"\(\s*\d+[^)]*\)\s*$")  # "Cart (3 items)"
 _ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _SLASH_DATE_RE = re.compile(r"\d{1,2}/\d{1,2}/\d{2,4}")
 _CLOCK_TIME_RE = re.compile(r"(?<!\d)\d{1,2}:\d{2}(?!\d)")
-_BARE_NUMBER_RE = re.compile(r"[$€£]?\s?\d[\d,.]*\+?$")
+_BARE_NUMBER_RE = re.compile(r"[$€£]?\s?\d[\d,.]*(?:\+|\s?%)?$")
 
 # --- embedded-value extraction for whole-locator classification -----------
 _LOCATOR_ID_VALUE_RES = (
@@ -300,7 +300,7 @@ def is_dynamic_text(text: str) -> bool:
     """
     True when visible text looks data-bound and likely to differ at RF
     runtime: trailing parenthesised counts ("Cart (3 items)"), dates,
-    clock times, or bare numbers/prices.  Ordinary labels with embedded
+    clock times, or bare numbers/prices/percentages.  Ordinary labels with embedded
     digits ("Q1 2025 report") stay static.
     """
     if not text:

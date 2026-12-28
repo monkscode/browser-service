@@ -39,6 +39,19 @@ from browser_service.locators.action_fit import action_misfit, check_action_fit
             "empty",
         ),  # todomvc u10
         ("get_text", {"tag": "input", "value": "NewYork"}, "NewYork", ""),  # parabank u09
+        # the field the message was made from (letcode.in/frame, 2026-12-28)
+        ("get_text", {"tag": "input", "value": "Lopez"}, "You have entered Maria Lopez", "a part"),
+        ("get_text", {"tag": "textarea", "value": "Maria  Lopez"}, "Hello Maria Lopez!", "a part"),
+        ("get_text", {"tag": "input", "value": "Lopez Diaz"}, "You have entered Lopez", ""),
+        ("get_text", {"tag": "input", "value": "ere"}, "You have entered Lopez", ""),
+        (
+            "get_text",
+            {"tag": "input", "value": "name", "labelText": "Your name"},
+            "Your name",
+            "",
+        ),
+        ("get_text", {"tag": "input", "type": "submit", "value": "Send"}, "Send it", ""),
+        ("get_text", {"tag": "select", "value": "all"}, "Show all items", ""),
         ("get_text", {"tag": "input", "value": ""}, None, ""),
         ("get_text", {"tag": "input", "value": "", "placeholder": "Search"}, "Search", ""),
         ("get_text", {"tag": "input", "value": "", "labelText": "Email *"}, "email *", ""),

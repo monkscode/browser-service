@@ -26,9 +26,10 @@ actionability checks, because the generated test runs on Playwright:
   Attribute, and in an older nlrf Upload File By Selector and Hover —
   element_identification.py _ACTION_EXACT), so "must show text" would reject
   legitimate targets. The
-  only misfit is a form control with an EMPTY live value that the agent
-  claims shows expected_text, when that text is not its placeholder,
-  aria-label, title or label.
+  only misfit is a form control that the agent claims shows expected_text,
+  when that text is not its placeholder, aria-label, title or label, and its
+  live value is EMPTY or, in a text field, only some words of that text (the
+  field "Lopez" for the message "You have entered Maria Lopez").
 
 Referenced by: locators/smart_locator.py, agent/actions.py, locators/read_target.py,
     locators/handlers/dropdown.py
@@ -36,6 +37,7 @@ Depends on: (none — Playwright objects are passed in)
 """
 
 import logging
+import re
 from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
@@ -127,11 +129,21 @@ def action_misfit(
 
     if action in READ_ACTIONS:
         needle = _norm(expected_text)
-        if not needle or tag not in _FORM_CONTROL_TAGS or _norm(facts.get("value")):
+        if not needle or tag not in _FORM_CONTROL_TAGS:
+            return ""
+        value = _norm(facts.get("value"))
+        if value and (
+            tag == "select"  # its value is a code, not what it shows
+            or (facts.get("type") or "") in _UNFILLABLE_INPUT_TYPES
+            or value == needle
+            or not re.search(rf"(?<!\w){re.escape(value)}(?!\w)", needle)
+        ):
             return ""
         for field in ("placeholder", "ariaLabel", "title", "labelText"):
             if needle in _norm(facts.get(field)):
                 return ""
+        if value:  # never the value itself: it may be a password
+            return f"<{tag}> holds only a part of {expected_text!r}"
         return f"<{tag}> is empty — nothing to read as {expected_text!r}"
 
     return ""

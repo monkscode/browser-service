@@ -29,11 +29,12 @@ _TRIES = 5
 # ``this``: the node the click hits. Is it the element, something inside it, or the label that hands it the click?
 # A label hands on no click on a link or a control inside it. null: the node is gone.
 _HITS_JS = """function (el) {
-    if (!this.isConnected) return null;
+    const hit = this.nodeType ? this : this.element;  // Chromium 161 gives a ::before as a CSSPseudoElement
+    if (!hit?.isConnected) return null;
     const OWN = 'a[href], button, details, embed, iframe, input:not([type=hidden]), label, select, textarea, '
         + 'img[usemap], object[usemap], audio[controls], video[controls]';
     let taken = false;
-    for (let n = this; n; n = n.assignedSlot || n.parentNode || n.host) {
+    for (let n = hit; n; n = n.assignedSlot || n.parentNode || n.host) {
         if (n === el || (!taken && n.localName === 'label' && n.control === el)) return true;
         taken ||= n.nodeType === 1 && n.matches(OWN);
     }

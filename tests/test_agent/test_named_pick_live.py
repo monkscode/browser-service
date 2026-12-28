@@ -145,6 +145,27 @@ async def test_a_message_that_stands_once_on_the_page(candidate):
         assert len(service.asked) == 1
 
 
+TYPED = _frame(
+    "<style>input,p{display:block;width:900px;height:40px}</style><input name='first' value='Mary'>"
+    "<input name='last' placeholder='Enter name' value='Major'><p>You have entered Mary Major</p>"
+)
+
+
+async def test_the_field_a_message_was_made_from_is_not_the_message():
+    """i09: the point lay on the last field, the checker gave no answer, and the field shipped as the message."""
+    async with open_page(TYPED) as page:
+        field = "iframe.demo >>> input[name='last']"
+        _, text, _ = await _named(
+            page,
+            at=field,
+            index={1: field, 2: "iframe"},
+            element_index=1,
+            verdicts=["skipped", "skipped"],
+            expected_text="You have entered Mary Major",
+        )
+        assert text == "You have entered Mary Major"
+
+
 PANELS = _frame(
     "<style>h3{height:40px;margin:0}</style><div id='acc'>"
     + "".join(

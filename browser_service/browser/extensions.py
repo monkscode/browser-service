@@ -18,9 +18,9 @@ logger = logging.getLogger(__name__)
 _UNPACK = "_ensure_default_extensions_downloaded"
 # All runs are threads of one process. Re-entrant: two first runs may both wrap the method.
 _LOCK = threading.RLock()
-# browser-use downloads without a timeout: a stalled download must not hold up every other run, and a browser
-# start is given up after 30 s.
-_WAIT_S = 20.0
+# browser-use downloads without a timeout, and a browser start is given up after 30 s: a run that waited this long
+# starts without the extensions, as the folder is still being written, and keeps 20 s for the browser itself.
+_WAIT_S = 10.0
 
 
 def unpack_extensions_one_at_a_time() -> None:
@@ -39,15 +39,16 @@ def unpack_extensions_one_at_a_time() -> None:
 
     @functools.wraps(unpack)
     def one_at_a_time(self):
-        global _WAIT_S
-        held = _LOCK.acquire(timeout=_WAIT_S)
-        if not held:
-            _WAIT_S = 0.0  # the download hangs: the runs after this one do not wait for it too
+        if not _LOCK.acquire(timeout=_WAIT_S):
+            logger.warning(
+                f"another run still unpacks the browser extensions after {_WAIT_S:.0f}s, this run starts without "
+                "them (signal: extensions-skipped)"
+            )
+            return []
         try:
             return unpack(self)
         finally:
-            if held:
-                _LOCK.release()
+            _LOCK.release()
 
     setattr(one_at_a_time, "_one_at_a_time", True)
     setattr(BrowserProfile, _UNPACK, one_at_a_time)

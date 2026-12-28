@@ -13,7 +13,7 @@ it would act twice. Two cases, each with ONE act of the agent:
 - The plan names nothing after the typing, and the agent pressed Enter in the field or clicked the button beside it,
   and the plan's next element was not there before: ``own_step`` with ``before``, the id of that element.
 
-``idle_enter`` alone says: Enter changed nothing, and nobody did anything about it.
+``idle_enter`` alone says: Enter changed nothing, in no frame of the page either, and nobody did anything about it.
 
 What the page does decides, never the model's words: the address, the document, the tabs, the text that is shown, the
 values and the pictures, read right before each act and again when the agent does the next thing. It thinks for seconds in between, so a late
@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from browser_service.locators.action_fit import READ_ACTIONS
+from browser_service.locators.click_target import ELEMENT_SAYS_JS
 from browser_service.locators.frame_locator import frame_element, frame_root, strip_frame
 from browser_service.locators.pointed_identity import pointed_target, proven
 from browser_service.locators.read_change import _ENGINE_JS
@@ -53,6 +54,7 @@ _LOOKS = frozenset(
 )
 
 _READ_S = 1.5
+_FRAME_S = 0.7
 # The finder may take its 5 seconds.
 _FIND_S = 8.0
 # How long an Enter gets to change the page, before the agent's next act and before it is called idle.
@@ -131,7 +133,7 @@ _ABSENT_JS = (
 }"""
 )
 
-# Does the next element's address read the same now as on the page kept before the act?
+# Does the next element's address read the same now as on the page kept before the act? null: not an address for this.
 _SAME_JS = (
     "([html, addr]) => {"
     + _ENGINE_JS
@@ -141,7 +143,7 @@ _SAME_JS = (
     const says = (root) => run(root).map((e) => (e.textContent || '').trim()).join('\\n');
     const now = says(document);
     return !!now && now === says(new DOMParser().parseFromString(html, 'text/html'));
-  } catch (e) { return false; }
+  } catch (e) { return null; }
 }"""
 )
 
@@ -151,6 +153,11 @@ Control = Callable[[int], Awaitable[tuple[dict, tuple[int, int], str | None] | N
 
 def _words(text: str) -> str:
     return " ".join(text.split())
+
+
+def _moved(now: dict, then: dict) -> bool:
+    """Is the page, with the field's frame, another one? The other frames aside."""
+    return {**now, "elsewhere": None} != {**then, "elsewhere": None}
 
 
 def _lines(text: str) -> set[str]:
@@ -163,7 +170,7 @@ class _Act:
 
     name: str
     page: dict  # as ``_look`` saw it right before
-    html: str
+    html: dict  # frame -> its document then: the page's own and that of the field's frame
     step: dict | None = None
     target: Any = None
 
@@ -180,7 +187,9 @@ class _Watch:
     typing_showed: bool  # the typing itself changed what is shown
     enter: dict | None = None  # the page before the plan's Enter
     enter_at: float = 0.0
-    idle: bool | None = None  # did that Enter change nothing? None: not known
+    idle: bool | None = None  # did that Enter change nothing on the page? None: not known
+    quiet: bool = True  # nor in any other frame, as far as they can be read
+    left: dict | None = None  # the page right after the agent's latest own act
     act: _Act | None = None  # the agent's own, the last one
     unclear: str = ""  # why nothing is added
     now: dict | None = None  # the page when the next element was looked for
@@ -198,15 +207,12 @@ class OwnSteps:
     # ---- what the page shows ----
 
     async def _look(self, page, iframe: str | None) -> dict | None:
-        """The page and, for a field in a frame, that frame. None when it cannot be read."""
+        """The page and, for a field in a frame, that frame; ``elsewhere``: its other frames. None when it cannot be read."""
 
         async def read():
-            frames = [page.main_frame]
-            if iframe:
-                handle = await frame_element(page, iframe).element_handle(timeout=1000)
-                frames.append(await handle.content_frame())
+            frames = await self._frames(page, iframe)
             seen = [await frame.evaluate(_LOOK_JS) for frame in frames]
-            return {
+            return frames, {
                 "url": page.url,
                 "tabs": len(page.context.pages),
                 "doc": [s["doc"] for s in seen],
@@ -215,10 +221,32 @@ class OwnSteps:
             }
 
         try:
-            return await asyncio.wait_for(read(), _READ_S)
+            frames, seen = await asyncio.wait_for(read(), _READ_S)
+            others = [self._state(frame) for frame in page.frames if frame not in frames]
+            return {**seen, "elsewhere": await asyncio.gather(*others)}
         except Exception as e:  # noqa: BLE001 — the page is moving, or closed
             logger.debug(f"   own step: the page could not be read ({type(e).__name__})")
             return None
+
+    @staticmethod
+    async def _frame(page, iframe: str | None):
+        if not iframe:
+            return page.main_frame
+        handle = await frame_element(page, iframe).element_handle(timeout=1000)
+        return await handle.content_frame()
+
+    async def _frames(self, page, iframe: str | None) -> list:
+        """The page's own document and the frame of the field."""
+        return [page.main_frame] + ([await self._frame(page, iframe)] if iframe else [])
+
+    @staticmethod
+    async def _state(frame) -> tuple:
+        """Any other frame: a form can answer there, and an advert moves there by itself."""
+        try:
+            seen = await asyncio.wait_for(frame.evaluate(_LOOK_JS), _FRAME_S)
+            return frame.url, seen["doc"], hash((seen["text"], seen["rest"]))
+        except Exception:  # noqa: BLE001 — not read: never the same as before
+            return (object(),)
 
     # ---- our own typing ----
 
@@ -266,32 +294,52 @@ class OwnSteps:
 
     @staticmethod
     def _judge_enter(watch: _Watch, now: dict | None) -> None:
-        """Each time the page is read, as a late answer counts, until the agent does something itself."""
-        if now and watch.enter and not watch.act and not watch.unclear:
+        """Each time the page is read, as a late answer counts. After an act of the agent's own a page that is neither
+        as that act left it nor as it was says nothing about the Enter any more."""
+        if not watch.enter:
+            return
+        if not now:
+            watch.idle = None
+            return
+        watch.quiet &= now["elsewhere"] == (watch.left or watch.enter)["elsewhere"]
+        if watch.act or watch.unclear:
+            if watch.idle and all(_moved(now, p) for p in (watch.enter, watch.left) if p):
+                watch.idle = None
+        else:
             early = time.monotonic() - watch.enter_at < _SETTLE_S
-            watch.idle = False if now != watch.enter else None if early else True
+            watch.idle = False if _moved(now, watch.enter) else None if early else True
 
     async def before(self, name: str, params: dict, control: Control) -> None:
         """The agent is about to do ``name`` by itself. Never raises, never stops the action."""
         watch = self._watch
-        if watch is None or watch.unclear or name in _LOOKS:
+        if watch is None or name in _LOOKS:
+            return
+        if watch.unclear:
+            if watch.idle:
+                self._judge_enter(watch, await self._look(watch.page, watch.iframe))
             return
         try:
             await self._before(watch, name, params, control)
         except Exception as e:  # noqa: BLE001 — what cannot be read is not added
             self._unclear(f"its action could not be read ({type(e).__name__})")
 
+    async def after(self, name: str) -> None:
+        """The agent's action is done: what changes from here on is not its doing. Never raises."""
+        watch = self._watch
+        if watch and watch.idle and (watch.act or watch.unclear) and name not in _LOOKS:
+            watch.left = await self._look(watch.page, watch.iframe)
+
     async def _before(self, watch: _Watch, name: str, params: dict, control: Control) -> None:
         if watch.enter and (rest := watch.enter_at + _SETTLE_S - time.monotonic()) > 0:
             await asyncio.sleep(rest + 0.05)  # a timer may wake a little early
         now = await self._look(watch.page, watch.iframe)
+        self._judge_enter(watch, now)
         if now is None:
             return self._unclear("the page could not be read")
-        self._judge_enter(watch, now)
         if watch.enter and not watch.idle:
-            return self._unclear("Enter changed the page")
+            return self._unclear("Enter changed the page, or may have")
         if watch.act:
-            if now != watch.act.page:
+            if _moved(now, watch.act.page):
                 return self._unclear("the agent did more than one thing")
             watch.act = None  # that one did nothing
 
@@ -305,13 +353,16 @@ class OwnSteps:
                     old = self._before_typing
                     watch.typing_showed |= not old or now["text"] != old["text"]
                 return None
-            watch.act = _Act(ENTER, now, await watch.page.content(), {"action": ENTER})
+            watch.act = _Act(ENTER, now, await self._html(watch), {"action": ENTER})
             return None
-        watch.act = act = _Act(name, now, await watch.page.content())
+        watch.act = act = _Act(name, now, await self._html(watch))
         if name == "click" and type(params.get("index")) is int:
             act.target, act.step = await asyncio.wait_for(
                 self._button(watch, await control(params["index"])), _FIND_S
             )
+
+    async def _html(self, watch: _Watch) -> dict:
+        return {f: await f.content() for f in await self._frames(watch.page, watch.iframe)}
 
     async def _button(self, watch: _Watch, given) -> tuple[Any, dict | None]:
         """The clicked element and its address by our own finder; (None, None) when it is not the field's button,
@@ -323,6 +374,10 @@ class OwnSteps:
         data, (x, y), iframe = given
         target = await pointed_target(watch.page, iframe, data, True, None)
         if target is None or not await watch.field.evaluate(_BESIDE_JS, target):
+            return None, None
+        # The finder logs what the button is and shows. The number's own data too: the page may have moved since.
+        said = [*await target.evaluate(ELEMENT_SAYS_JS), *map(str, filter(None, data.values()))]
+        if any(self._hide(text) != text for text in said):
             return None, None
         words = "the button beside the typed field"
         result = await find_unique_locator_action(
@@ -374,7 +429,7 @@ class OwnSteps:
 
     async def _settle(self, watch, element_id, page, locator, iframe) -> None:
         why = ""
-        if watch.enter and watch.idle is not False and not watch.act:
+        if watch.enter and watch.idle is not False:
             self._judge_enter(watch, await self._look(watch.page, watch.iframe))
         if act := watch.act:
             why = await self._no_step(watch, act)
@@ -384,11 +439,7 @@ class OwnSteps:
                 why = "" if watch.asked and self._then_reads(watch) else "a step between was missed"
             elif not why and not reads and await self._same(watch, act, page, locator, iframe):
                 why = "the plan has this click itself"
-            if not why and (not watch.asked or watch.typing_showed):
-                if not await self._came(act, page, locator, iframe, reads):
-                    why = "the next element was there before it"
-            elif not why and not iframe and await page.evaluate(_SAME_JS, [act.html, locator]):
-                why = "what the next step reads is as it was"
+            why = why or await self._nothing_new(watch, act, page, locator, iframe, reads)
         self._answer(watch, why, element_id)
 
     def _following(self, watch: _Watch) -> str | None:
@@ -437,14 +488,24 @@ class OwnSteps:
         except Exception:  # noqa: BLE001 — the button is gone, or in another frame: another element
             return False
 
-    async def _came(self, act: _Act, page, locator, iframe, reads: bool) -> bool:
-        """Was the next element not there before the act, or a read that showed another text?"""
-        if not iframe and await page.evaluate(_ABSENT_JS, [act.html, locator]):
-            return True
-        if not reads:
-            return False
-        shown = _words(await self._at(page, locator, iframe).inner_text(timeout=1000))
-        return bool(shown) and shown not in _words(act.page["text"])
+    async def _nothing_new(self, watch, act, page, locator, iframe, reads: bool) -> str:
+        """Why the act did nothing for the next element, seen in the element's own frame; "" when it did."""
+        frame = await self._frame(page, iframe)
+        if frame not in act.html:
+            return "the frame of the next element was not read before it"
+        kept = [act.html[frame], strip_frame(locator, iframe)]
+
+        async def shows_new():
+            shown = _words(await self._at(page, locator, iframe).inner_text(timeout=1000))
+            return bool(shown) and shown not in _words(act.page["text"])
+
+        if not watch.asked or watch.typing_showed:
+            came = await frame.evaluate(_ABSENT_JS, kept) or (reads and await shows_new())
+            return "" if came else "the next element was there before it"
+        same = await frame.evaluate(_SAME_JS, kept)
+        if same is None and reads:
+            same = not await shows_new()
+        return "what the next step reads is as it was" if same else ""
 
     def _answer(self, watch: _Watch, why: str, next_id: str | None) -> None:
         answer: dict[str, Any] = {}
@@ -460,7 +521,7 @@ class OwnSteps:
                 f"   own step after {watch.id}, {watch.act.name}: {why}, nothing is added "
                 f"(signal: own-step-refused)"
             )
-        if watch.asked and watch.idle and not answer and not watch.typing_showed:
+        if watch.asked and watch.idle and watch.quiet and not answer and not watch.typing_showed:
             answer["idle_enter"] = True
             logger.info(
                 f"   Enter after {watch.id} changed nothing on the page (signal: enter-idle)"

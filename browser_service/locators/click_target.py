@@ -121,6 +121,17 @@ c => {
 """.replace("HIDES(c)", HIDES_VALUE_JS + "(c)")
 
 
+# Every text and attribute value of an element and of what is in it: what the finder may put into a log. A field that
+# hides its value keeps it hidden here too.
+ELEMENT_SAYS_JS = """(top) => {
+    const hides = HIDES;
+    return [top, ...top.querySelectorAll('*')].flatMap((e) => [
+        ...[...e.attributes].filter((a) => !['value', 'href'].includes(a.name) || !hides(e)).map((a) => a.value),
+        ...(e === top && !hides(e) ? [e.innerText, e.textContent] : []),
+    ]).filter(Boolean);
+}""".replace("HIDES", HIDES_VALUE_JS)
+
+
 @dataclass(frozen=True)
 class InnerControl:
     """The control found inside a dead container."""

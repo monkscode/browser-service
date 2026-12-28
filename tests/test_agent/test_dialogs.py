@@ -57,6 +57,27 @@ async def test_the_answer_is_the_plans_and_the_next_element_is_found(js, rule, a
 
 
 @pytest.mark.integration
+async def test_an_answer_holds_for_its_own_element_only():
+    """The caller marks every element an answer holds for; one alert's answer must not last."""
+    dismiss = {"dialog": {"action": "dismiss"}}
+    elements = [
+        {"id": "elem_1", "description": "ask button", "action": "click", **dismiss},
+        {"id": "elem_2", "description": "ask again button", "action": "click"},
+    ]
+    again = (
+        "<button id=again onclick=\"this.textContent = 'Again ' + confirm('Sure?')\">Again</button>"
+    )
+    async with open_page(PAGE.replace("{js}", "confirm('Sure?')") + again) as page:
+        service = Service(page, elements, index={1: "#ask", 2: "#again"})
+        assert found(await service.call("#ask", element_index=1, expected_text="Ask me"))
+        assert await page.locator("#out").text_content() == "Answer false"
+        result = await service.call("#again", "elem_2", element_index=2, expected_text="Again")
+        assert found(result), result.error
+        assert await page.locator("#again").text_content() == "Again true"
+        assert service.agent._dialogs_without_rule == {"elem_2": ["confirm"]}
+
+
+@pytest.mark.integration
 async def test_two_programs_answer():
     """Red without ``answer_playwright``: Playwright's process ends at the first dialog, or the page gets "false"."""
     with socket.socket() as probe:

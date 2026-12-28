@@ -316,19 +316,21 @@ PAY = "<button id='b' onclick=\"this.textContent='Paid'\">Pay</button>"
     "candidate, more",
     [
         ('iframe[id="preview"] >>> button', ""),  # hidden there
-        ('iframe[id="gone"] >>> #b', "<p>Pay</p>"),  # no such frame, and the text stands twice
+        ('iframe[id="gone"] >>> #b', ""),
+        ('iframe[id="gone"] >>> #none', ""),  # nor by its text
     ],
-    ids=["hidden-there", "no-such-frame"],
+    ids=["hidden-there", "no-such-frame", "no-such-frame-text"],
 )
 async def test_a_locator_of_one_frame_is_not_looked_for_in_another(candidate, more):
     small = "width:900px;height:300px"
     hidden = _frame(PAY.replace("<button", "<button hidden"), "id='preview'", small)
     async with open_page(hidden + _frame(PAY + more, "id='sponsor'", small)) as page:
         step = {"action": "click", "description": "the pay button of the preview"}
-        service, _ = await _nothing(
+        service, result = await _nothing(
             page, candidate_locator=candidate, expected_text="Pay", step=step
         )
         assert service.asked == []
+        assert ("no frame of the page is the one" in result.error) is ("gone" in candidate)
         assert await page.frame_locator("#sponsor").locator("#b").inner_text() == "Pay"
 
 
@@ -701,6 +703,50 @@ async def test_thirty_adverts_and_a_frame_that_never_answers():
         assert best == "id=state" and time.monotonic() - start < 20
 
 
+@pytest.mark.parametrize("moves", [False, True])
+@pytest.mark.parametrize("action", ["get_text", "click"])
+async def test_the_element_judged_is_the_one_that_ships(action, moves):
+    """The cards change places while the verifier thinks: a read's place then leads to another card, a click goes by
+    the words, which still lead to the same one."""
+    cards = "".join(f"<li><b>{name}</b><i>new</i></li>" for name in ("Lamp", "Chair", "Desk"))
+    async with open_page(f"<h1>Shop</h1><ul>{cards}</ul>") as page:
+        step = {"id": "elem_1", "action": action, "description": "the second card's name"}
+        service = Service(page, [step, {"id": "elem_2"}], verdicts=["match"])
+        answer = service._verdict
+
+        async def slow(*args):
+            if moves:
+                await page.evaluate(
+                    "() => { const u = document.querySelector('ul'); u.append(u.firstElementChild); }"
+                )
+            return await answer(*args)
+
+        service._verdict = slow
+        result = await service.call(FAR, expected_text="Chair")
+        assert len(service.asked) == 1
+        assert found(result) is (action == "click" or not moves), shipped(result)
+        if not found(result):
+            assert "the page changed while it was judged" in result.error
+
+
+@pytest.mark.parametrize("action", ["get_text", "click"])
+async def test_a_list_written_anew_with_the_same_words_is_the_same_list(action):
+    cards = "".join(f"<li><b>{name}</b><i>new</i></li>" for name in ("Lamp", "Chair", "Desk"))
+    async with open_page(f"<h1>Shop</h1><ul>{cards}</ul>") as page:
+        step = {"id": "elem_1", "action": action, "description": "the second card's name"}
+        service = Service(page, [step, {"id": "elem_2"}], verdicts=["match"])
+        answer = service._verdict
+
+        async def slow(*args):
+            await page.evaluate(
+                "() => { const u = document.querySelector('ul'); u.innerHTML = u.innerHTML; }"
+            )
+            return await answer(*args)
+
+        service._verdict = slow
+        assert found(await service.call(FAR, expected_text="Chair"))
+
+
 SECRET = "hunter2-very-secret"
 
 
@@ -716,9 +762,20 @@ GO = {"candidate_locator": "id=go", "expected_text": "Continue", "step": CLICK}
         (f"<p id='w'>Hi</p><i id='{SECRET}'>Bye</i>", {"expected_text": "Bye"}),
         (f"<h1>x</h1><button id='go'>Continue as {SECRET}</button>", GO),
         (f"<h1>x</h1><button id='go' name='{SECRET}'>Continue</button>", GO),
+        (f"<h1>x</h1><button id='go' data-user='{SECRET}'>Continue</button>", GO),
+        (f"<h1>x</h1><div class='{SECRET}'><button id='go'>Continue</button></div>", GO),
         (_frame("<button id='go'>Continue</button>", f"id='{SECRET}'"), {**GO, "at": (1900, 1000)}),
     ],
-    ids=["sent", "beside", "id", "click-text", "click-name", "click-frame"],
+    ids=[
+        "sent",
+        "beside",
+        "id",
+        "click-text",
+        "click-name",
+        "click-data",
+        "click-parent",
+        "click-frame",
+    ],
 )
 async def test_an_org_secret_never_leaves(page_html, call, caplog):
     """This step gives it to no logger of any module, for a read and for a performed step. What the model

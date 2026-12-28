@@ -76,13 +76,35 @@ def test_a_failed_unpacking_lets_the_next_run_try(unpacked, tmp_path):
     assert unpacked.count(IDS[0]) == 3
 
 
-def test_a_stalled_run_does_not_hold_up_the_others(unpacked, monkeypatch):
+def test_a_run_never_gets_a_half_written_folder(tmp_path, unpacked, monkeypatch, caplog):
+    """The first run writes slowly: manifest.json is there, the rest is not. The next one starts without."""
+    half, go_on = threading.Event(), threading.Event()
+    extract = BrowserProfile._extract_extension
+
+    def slow(self, crx, folder):
+        folder.mkdir()
+        (folder / "manifest.json").write_text(json.dumps({"manifest_version": 3}))
+        half.set()
+        assert go_on.wait(10)
+        extract(self, crx, folder)
+
+    monkeypatch.setattr(BrowserProfile, "_extract_extension", slow)
     monkeypatch.setattr(extensions, "_WAIT_S", 0.05)
     extensions.unpack_extensions_one_at_a_time()
-    with ThreadPoolExecutor(1) as pool, extensions._LOCK:
-        paths = pool.submit(getattr(BrowserProfile(), extensions._UNPACK)).result(10)
-    assert len(paths) == 3
-    assert extensions._WAIT_S == 0  # nor does the next run wait
+    start = getattr(BrowserProfile, extensions._UNPACK)
+    with ThreadPoolExecutor(2) as pool:
+        writer = pool.submit(start, BrowserProfile())
+        try:
+            assert half.wait(10)
+            assert pool.submit(start, BrowserProfile()).result(10) == []
+            assert "(signal: extensions-skipped)" in caplog.text
+            monkeypatch.setattr(extensions, "_WAIT_S", 10)
+            third = pool.submit(start, BrowserProfile())  # the runs after it may wait again
+        finally:
+            go_on.set()
+        folders = [str(tmp_path / "extensions" / name) for name in IDS]
+        assert writer.result(10) == third.result(10) == folders
+    assert unpacked == IDS
 
 
 def test_a_second_call_changes_nothing(unpacked):

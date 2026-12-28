@@ -3,6 +3,9 @@
 Real: the page, the finder, the proof. The agent's actions are Playwright's. Whole runs: test_live_own_step.py.
 """
 
+import html as markup
+import logging
+
 import pytest
 
 from browser_service.agent import own_step
@@ -31,34 +34,37 @@ def no_settling(monkeypatch):
 
 
 class Agent:
-    """One run: our typing into #q, the agent's own acts, the next element."""
+    """One run: our typing into #q, the agent's own acts, the next element. ``frame``: the one #q is in."""
 
-    def __init__(self, page, specs=None, hide=lambda text: text):
-        self.page, self.own = page, OwnSteps(specs or SPECS, hide)
+    def __init__(self, page, specs=None, hide=lambda text: text, frame=None):
+        self.page, self.frame, self.own = page, frame, OwnSteps(specs or SPECS, hide)
+        self.root = page.frame_locator(frame) if frame else page
 
     async def type(self, field="#q"):
-        await self.own.about_to_type("elem_1", self.page, None)
-        await self.page.fill(field, "dress")
-        await self.own.typed("elem_1", self.page, field, None)
+        await self.own.about_to_type("elem_1", self.page, self.frame)
+        await self.root.locator(field).fill("dress")
+        await self.own.typed("elem_1", self.page, field, self.frame)
 
     async def enter(self):
         await self.own.before("send_keys", {"keys": "Enter"}, None)
         await self.page.keyboard.press("Enter")
+        await self.own.after("send_keys")
 
     async def click(self, selector="#go", frame=None):
         async def control(_):
-            element = await self.page.query_selector(selector)
+            element = await self.root.locator(selector).element_handle()
             box = await element.bounding_box()
             centre = (int(box["x"] + box["width"] / 2), int(box["y"] + box["height"] / 2))
-            return await element.evaluate(ELEMENT_DATA_JS), centre, frame
+            return await element.evaluate(ELEMENT_DATA_JS), centre, frame or self.frame
 
         await self.own.before("click", {"index": 5}, control)
-        await self.page.click(selector)
+        await self.root.locator(selector).click()
         await self.page.wait_for_timeout(100)
+        await self.own.after("click")
 
-    async def next(self, locator="#list li >> nth=0", element_id="elem_2"):
+    async def next(self, locator="#list li >> nth=0", element_id="elem_2", frame=None):
         await self.own.looked_for(element_id)
-        await self.own.found(element_id, self.page, locator, None)
+        await self.own.found(element_id, self.page, locator, frame or self.frame)
         return (await self.own.answers()).get("elem_1", {})
 
 
@@ -207,6 +213,105 @@ async def test_a_button_in_a_frame_the_field_is_not_in():
 
 async def test_a_secret_in_the_address():
     assert "own_step" not in await searched(PLAIN, hide=lambda text: text.replace("go", "*"))
+
+
+@pytest.mark.parametrize(
+    "button",
+    [
+        GO.replace("Search", "Search as hunter2-x"),
+        GO.replace("<button", "<button title='Go on as hunter2-x'"),
+        GO.replace("Search", "<i aria-label='hunter2-x'>Go</i>"),
+    ],
+    ids=["text", "title", "inside"],
+)
+async def test_a_button_that_shows_a_secret_is_not_looked_for(button, caplog):
+    """The finder logs the texts it is given."""
+    caplog.set_level(logging.DEBUG)
+    page_html = PLAIN.replace(GO, button)
+    answer = await searched(page_html, hide=lambda text: "" if "hunter2" in text else text)
+    assert answer == {"idle_enter": True}
+    assert "hunter2" not in caplog.text
+
+
+STILL = "<iframe name=box srcdoc='<p>Nothing yet</p>'></iframe>"
+
+
+async def test_a_form_that_answers_in_another_frame():
+    """Its Enter works, and the page around the frame is as it was."""
+    send = "<form action='http://shop.test/answer' target=box><input id=q name=q></form>"
+    async with open_page(around(send) + STILL) as page:
+        await page.route("**/answer*", lambda route: route.fulfill(body="2 dresses"))
+        agent = Agent(page)
+        await agent.type()
+        await agent.enter()
+        await page.frame_locator("iframe").get_by_text("2 dresses").wait_for()
+        assert await agent.next() == {}
+
+
+async def test_a_frame_that_is_still_and_one_that_cannot_be_read(monkeypatch):
+    for seconds, answer in ((0.7, {"idle_enter": True}), (0, {})):
+        monkeypatch.setattr(own_step, "_FRAME_S", seconds)
+        async with open_page(PLAIN + STILL) as page:
+            agent = Agent(page)
+            await agent.type()
+            await agent.enter()
+            assert await agent.next() == answer
+
+
+async def test_an_advert_that_moves_takes_no_step_away():
+    ad = "<iframe srcdoc='<p id=t></p><script>setInterval(() => t.textContent = performance.now(), 5)</script>'></iframe>"
+    assert "own_step" in await searched(PLAIN + ad)
+
+
+@pytest.mark.parametrize("clicks", [1, 2])
+async def test_a_late_answer_after_a_click_elsewhere(clicks):
+    """Nobody knows any more that Enter did nothing."""
+    noise = "<h1 onclick=\"this.textContent += '!'\">Shop</h1>"
+    for late, answer in ((False, {"idle_enter": True}), (True, {})):
+        async with open_page(PLAIN.replace("<div>", f"{noise}<div>")) as page:
+            agent = Agent(page)
+            await agent.type()
+            await agent.enter()
+            for _ in range(clicks):
+                await agent.click("h1")
+            if late:
+                await agent.own.before("wait", {"seconds": 3}, None)
+                await page.evaluate(SHOW)
+                await agent.own.after("wait")
+            assert await agent.next() == answer
+
+
+MIC = "<button id=mic onclick=\"this.after('Listening')\">Mic</button>"
+
+
+@pytest.mark.parametrize(
+    "button, read, added",
+    [
+        ("#go", "#list li >> nth=0", True),
+        ("#mic", "#list li >> nth=0", False),
+        ("#mic", "#list li:visible >> nth=0", False),  # not an address the browser itself knows
+        ("#go", "#list li:visible >> nth=0", True),
+    ],
+)
+async def test_a_read_in_the_frame_of_the_field(button, read, added):
+    inner = around(f"<div><input id=q>{MIC}{GO}</div>")
+    async with open_page(f'<iframe id=inner srcdoc="{markup.escape(inner)}"></iframe>') as page:
+        agent = Agent(page, frame="#inner")
+        await agent.type()
+        await agent.enter()
+        await agent.click(button)
+        assert ("own_step" in await agent.next(f"#inner >>> {read}")) is added
+
+
+@pytest.mark.parametrize("specs, enter", [(SPECS, True), (NO_ENTER, False)])
+async def test_a_read_in_a_frame_nobody_looked_at_before(specs, enter):
+    async with open_page(PLAIN + STILL) as page:
+        agent = Agent(page, specs)
+        await agent.type()
+        if enter:
+            await agent.enter()
+        await agent.click()
+        assert "own_step" not in await agent.next("iframe >>> p", frame="iframe")
 
 
 async def test_enter_that_presses_the_button_itself():

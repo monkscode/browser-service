@@ -205,10 +205,11 @@ and the page shows all of it, more than one element, with the same number 2 seco
 later, not scrolled.
 
 An element may carry `dialog`, the answer the test gives to the page's own dialogs (alert,
-confirm, prompt, beforeunload) from this element on: `{"action": "accept"}` or `"dismiss"`,
-and `text` for a prompt. It holds until the agent asks for an element with another one.
-Without it a dialog is accepted, a prompt dismissed, and the result of the element whose turn it was
-carries `dialogs`, the kinds of them (`["confirm"]`): the caller's test may answer otherwise.
+confirm, prompt, beforeunload) while it is this element's turn: `{"action": "accept"}` or
+`{"action": "dismiss"}`, with a `text` for a prompt. It ends when the agent asks for another
+element: every element it holds for carries it. Without it a dialog is accepted, a prompt
+dismissed, and the result of the element whose turn it was carries `dialogs`, the kinds of
+them (`["confirm"]`): the caller's test may answer otherwise.
 
 The agent sometimes does by itself what the plan misses. When it did ONE such thing after a
 typing step, the page changed by it and the test needs it, that element's result carries

@@ -26,6 +26,10 @@ FRAME = "<div style='height:{top}px'>Top</div><iframe src='{src}' style='margin-
 COVER = "<div style='position:fixed;inset:0;background:#fffc'>A cover</div>"
 SHADOW = """<div id=host></div><script>document.getElementById('host').attachShadow({mode: '%s'}).innerHTML =
 "<p>Top</p><button id=it><span>Choose</span></button>";</script>"""
+LINK_LABEL = """<div id=host></div><script>document.getElementById('host').attachShadow({mode: 'open'}).innerHTML =
+"<input type=checkbox id=it style='width:40px;height:40px'><label for=it style='position:absolute;left:0;top:0'>" +
+"%s</label>";</script>"""
+COVERING = "<%s style='display:block;width:300px;height:80px'>Terms</%s>"
 PLAIN = BOX.format(style="", text="Choose", more="")
 PAGES = {
     "/plain": PLAIN,
@@ -38,6 +42,8 @@ PAGES = {
     + BOX.format(style=";position:relative", text="Choose", more=""),
     "/label": "<style>label{position:absolute;left:0;top:0;width:300px;height:60px}</style>"
     "<input type=checkbox id=it style='width:40px;height:40px'><label for=it>Agree</label>",
+    "/link-label": LINK_LABEL % (COVERING % ("a href='#terms'", "a")),
+    "/text-label": LINK_LABEL % (COVERING % ("span", "span")),
     "/other-label": "<style>label{position:absolute;left:0;top:0;width:300px;height:60px}</style>"
     "<input id=it><label>A word on top</label>",
 } | {
@@ -58,8 +64,9 @@ def own_check(monkeypatch):
     monkeypatch.setattr(DefaultActionWatchdog, real_click._INSTALLED, False, raising=False)
 
 
-async def _covered(url):
-    """What browser-use's check says about the element with id ``it``, asked the way its click asks."""
+async def _covered(url, between=None):
+    """What browser-use's check says about the element with id ``it``, asked the way its click asks. ``between``: a
+    script that runs in the last frame once, right after the browser has named the node at the point."""
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
@@ -93,6 +100,15 @@ async def _covered(url):
             x, y = sum(quad[0::2]) / 4, sum(quad[1::2]) / 4
             own_session = SimpleNamespace(cdp_client=client, session_id=session)
             check = DefaultActionWatchdog._check_element_occlusion
+            named, scripts = client.send.DOM.getNodeForLocation, [between] if between else []
+
+            async def name_then_change(**params):
+                hit = await named(**params)
+                if scripts:
+                    await page.frames[-1].evaluate(scripts.pop())
+                return hit
+
+            client.send.DOM.getNodeForLocation = name_then_change
             return await check(WATCHDOG, backend, x, y, own_session)
         finally:
             await client.stop()
@@ -116,6 +132,8 @@ def _ids(node):
         ("drawn", False, False),
         ("label", False, False),
         ("other-label", True, True),
+        ("link-label", True, True),  # a mouse click would follow the link
+        ("text-label", True, False),
         ("in-frame/plain", True, False),
         ("in-frame/scrolled", True, False),
         ("in-frame/under", True, True),
@@ -136,6 +154,63 @@ async def test_the_mouse_is_used_where_it_reaches_the_element(page, by_script_be
         assert await _covered(url) is by_script_before
         assert real_click.click_what_is_reachable()
         assert await _covered(url) is by_script
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "page, change",
+    [
+        # CI, 28 Dec 2026: "covered" by its own ::before
+        ("drawn", "() => { it.style.display = 'none'; it.offsetTop; it.style.display = ''; }"),
+        (
+            "open",
+            "() => { host.shadowRoot.querySelector('button').innerHTML = '<span>Now</span>'; }",
+        ),
+        ("under", "() => { document.body.lastElementChild.innerHTML = 'Still a cover'; }"),
+    ],
+    ids=["its-before", "its-content", "a-cover"],
+)
+async def test_a_page_that_is_drawn_again_while_it_is_asked(page, change):
+    assert real_click.click_what_is_reachable()
+    with local_site(PAGES) as site:
+        assert await _covered(f"{site.url}/in-frame/{page}", change) is (page == "under")
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "inside",
+    [
+        "Agree",
+        "<b>Agree</b>",
+        "<a>Agree</a>",
+        "<a href='#terms'>Agree</a>",
+        "<a href='#terms'><b>Agree</b></a>",
+        "<button type=button>Agree</button>",
+        "<span tabindex=0>Agree</span>",
+        "<select><option>Agree</select>",
+        "<details><summary>Agree</summary></details>",
+    ],
+)
+async def test_a_label_hands_on_what_the_browser_hands_on(inside):
+    """A link or a control inside the label takes the click itself; the real click says which."""
+    html = f"<input type=checkbox id=it><label for=it><div id=on>{inside}</div></label>"
+    async with async_playwright() as p:
+        browser = await p.chromium.launch()
+        page = await browser.new_page()
+        await page.set_content(html)
+        hit = "(el) => { const b = el.querySelector('b, a, button, span, select, summary') || el;"
+        says = await page.locator("#on").evaluate(
+            f"{hit} return ({real_click._HITS_JS}).call(b, document.getElementById('it')); }}"
+        )
+        await (
+            page.locator("#on")
+            .locator(
+                "xpath=(.//b | .//a | .//button | .//span | .//select | .//summary | .)[last()]"
+            )
+            .click()
+        )
+        assert await page.locator("#it").is_checked() is says
+        await browser.close()
 
 
 def test_a_second_call_changes_nothing():

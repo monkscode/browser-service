@@ -2595,9 +2595,12 @@ def register_custom_actions(
         async def _watched_action(action_name, params, browser_session=None, **context):
             if action_name != "find_unique_locator":
                 await _own.before(action_name, params, lambda i: _control(i, browser_session))
-            return await _run_action(
+            result = await _run_action(
                 action_name=action_name, params=params, browser_session=browser_session, **context
             )
+            if action_name != "find_unique_locator":
+                await _own.after(action_name)
+            return result
 
         setattr(tools.registry, "execute_action", _watched_action)
 

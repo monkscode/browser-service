@@ -36,7 +36,7 @@ from browser_service.agent.actions import (
     _stamp_resolved_tag,
 )
 from browser_service.locators.action_fit import READ_ACTIONS, check_action_fit
-from browser_service.locators.click_target import ELEMENT_DATA_JS
+from browser_service.locators.click_target import ELEMENT_DATA_JS, ELEMENT_SAYS_JS
 from browser_service.locators.css_tokens import robot_safe
 from browser_service.locators.frame_locator import (
     FRAME_SEPARATOR,
@@ -233,8 +233,9 @@ async def _find(page, candidate: str, text: str):
         *(_in_named_frame(frame, hops) for frame in every), return_exceptions=True
     )
     frames = [frame for frame, yes in zip(every, named_ones) if yes is True]
-    if not frames:  # no such frame: the locator names nothing, the text may
-        frames, selector = every, ""
+    if not frames:
+        # not looked for elsewhere: the verifier would not know that another frame was meant
+        return None, None, "no frame of the page is the one your locator names"
     read = await asyncio.gather(
         *(asyncio.wait_for(_named_in(f, selector, text), _FRAME_TIMEOUT_S) for f in frames),
         return_exceptions=True,
@@ -383,6 +384,7 @@ async def _confirmed(page, out, path, ask, judged, clean) -> str | None:
     group = out.get("element_type") == "collection"
     if best in judged or (not group and await _judged_before(page, target, judged)):
         return "the only element that shows it was judged a different one before"
+    judged_one = None if group else await target.element_handle(timeout=2000)
     if group:
         facts = await element_verifier.read_group_facts(target)
         members = list((facts or {}).values())
@@ -408,7 +410,15 @@ async def _confirmed(page, out, path, ask, judged, clean) -> str | None:
         if verdict.verdict != "skipped":
             break
     if verdict.verdict == "match":
-        return None
+        # the page may have moved while the verifier read the facts; a group has no one member to mix up
+        if group or await _unique_same(frame_root(page, path), strip_frame(best, path), judged_one):
+            return None
+        again = await element_verifier.read_element_facts(
+            target
+        )  # written anew with the same words: the same one
+        if again and {**again, **({"in_frame": path} if path else {})} == facts:
+            return None
+        return "the page changed while it was judged"
     if verdict.verdict != "mismatch":
         return ""
     judged.add(best)
@@ -454,8 +464,13 @@ async def pick(
                 handle = (await handle.evaluate_handle(_AROUND_JS)).as_element()
         elif reads:
             out = await _read_result(root, frame, handle, path, text, result)
-        else:
+        # the finder logs what the element is and shows: not one with an org secret
+        elif all(map(clean, await handle.evaluate(ELEMENT_SAYS_JS))):
             out = await _performed_call(handle, path, text)
+            if not all(clean(value) for value in out["element_data"].values() if value):
+                return None, path, ""  # it holds the class of the element around it, too
+        else:
+            return None, path, ""
         logger.info(
             f"   📛 THE MODEL NAMED ONE ELEMENT ({how}) in {path or 'the page'}: "
             f"{'looked at again' if out else 'it has no address of its own'} (signal: named-pick)"
@@ -465,9 +480,6 @@ async def pick(
     try:
         out, path, why = await asyncio.wait_for(look(), config.locator.custom_action_timeout)
         if out is not None and not reads:
-            # the finder logs what the element is and shows: not one with an org secret
-            if not all(clean(value) for value in out["element_data"].values() if value):
-                return result, None
             out = await search(**out)
         if (
             out is None

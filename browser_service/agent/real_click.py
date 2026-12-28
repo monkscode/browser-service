@@ -22,17 +22,28 @@ logger = logging.getLogger(__name__)
 
 _INSTALLED = "_asks_the_browser"
 
+# The node at the point may be gone when it is asked: a ::before is a new node each time its element is drawn anew, and
+# a script may write an element's content again. Then the point is asked once more, this often at most.
+_TRIES = 5
+
 # ``this``: the node the click hits. Is it the element, something inside it, or the label that hands it the click?
+# A label hands on no click on a link or a control inside it. null: the node is gone.
 _HITS_JS = """function (el) {
+    if (!this.isConnected) return null;
+    const OWN = 'a[href], button, details, embed, iframe, input:not([type=hidden]), label, select, textarea, '
+        + 'img[usemap], object[usemap], audio[controls], video[controls]';
+    let taken = false;
     for (let n = this; n; n = n.assignedSlot || n.parentNode || n.host) {
-        if (n === el || (n.localName === 'label' && n.control === el)) return true;
+        if (n === el || (!taken && n.localName === 'label' && n.control === el)) return true;
+        taken ||= n.nodeType === 1 && n.matches(OWN);
     }
     return false;
 }"""
 
 
-async def _reached(backend_node_id, x, y, cdp_session) -> bool:
-    """True when a mouse click at ``x``, ``y`` of the session's page lands on the element. Raises when it cannot be read."""
+async def _reached(backend_node_id, x, y, cdp_session) -> bool | None:
+    """True when a mouse click at ``x``, ``y`` of the session's page lands on the element; None when the page changed in
+    between. Raises when it cannot be read."""
     send, session = cdp_session.cdp_client.send, cdp_session.session_id
     view = (await send.Page.getLayoutMetrics(session_id=session))["cssLayoutViewport"]
     # getNodeForLocation takes whole pixels of the document, not of the window
@@ -52,7 +63,7 @@ async def _reached(backend_node_id, x, y, cdp_session) -> bool:
         },
         session_id=session,
     )
-    return answer["result"].get("value") is True
+    return answer["result"].get("value")
 
 
 def click_what_is_reachable() -> bool:
@@ -81,11 +92,15 @@ def click_what_is_reachable() -> bool:
     async def _check_element_occlusion(self, backend_node_id, x, y, cdp_session):
         if not await covered(self, backend_node_id, x, y, cdp_session):
             return False
-        try:
-            return not await _reached(backend_node_id, x, y, cdp_session)
-        except Exception as e:
-            logger.debug(f"what lies over the element was not read ({type(e).__name__}: {e})")
-            return True
+        for _ in range(_TRIES):
+            try:
+                reached = await _reached(backend_node_id, x, y, cdp_session)
+            except Exception as e:  # a node that is gone cannot be named either
+                logger.debug(f"what lies over the element was not read ({type(e).__name__}: {e})")
+                continue
+            if reached is not None:
+                return not reached
+        return True
 
     DefaultActionWatchdog._check_element_occlusion = _check_element_occlusion  # type: ignore[method-assign]
     setattr(DefaultActionWatchdog, _INSTALLED, True)

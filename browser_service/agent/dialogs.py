@@ -28,7 +28,7 @@ Answer = tuple[bool, str]
 
 
 def dialog_rule(elem: dict[str, Any]) -> Answer | None:
-    """The answer the plan gives to dialogs from this element on (``dialog``: its ``action``, accept or dismiss, and
+    """The answer the plan gives to dialogs at this element's turn (``dialog``: its ``action``, accept or dismiss, and
     for a prompt its ``text``). None: the plan says nothing, or the caller is an older NLRF."""
     given = elem.get("dialog")
     if not isinstance(given, dict) or given.get("action") not in ("accept", "dismiss"):

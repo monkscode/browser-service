@@ -91,7 +91,8 @@ class Model:
         self.seen.append("\n".join(m.text for m in messages if m.role == "user"))
         turn = self.turns.pop(0) if self.turns else {"done": {"text": "end", "success": False}}
         call = turn(messages[-1].text) if callable(turn) else turn
-        answer = {"evaluation_previous_goal": "", "memory": "", "next_goal": "", "action": [call]}
+        calls = call if isinstance(call, list) else [call]  # several: queued in one answer
+        answer = {"evaluation_previous_goal": "", "memory": "", "next_goal": "", "action": calls}
         return ChatInvokeCompletion(
             completion=output_format.model_validate_json(json.dumps(answer)), usage=None
         )

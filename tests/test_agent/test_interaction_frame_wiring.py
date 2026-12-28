@@ -15,6 +15,7 @@ Playwright and ``_do_interaction`` are replaced at their seams; the test reads
 what the closure passed to the interaction.
 """
 
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from browser_service.agent.registration import register_custom_actions
@@ -57,6 +58,7 @@ class FakeBrowserSession:
     is_cdp_connected = True
     _original_viewport_size = (1920, 1080)
     agent_focus_target_id = None
+    logger = logging.getLogger(__name__)  # browser-use reads it on a call over 0.25 s
 
     def __init__(self, selector_map):
         self._selector_map = selector_map

@@ -30,6 +30,7 @@ from browser_service.locators.stability import (
     STABLE,
     VOLATILE,
     classify_locator,
+    has_machine_id,
     is_dynamic_text,
     is_positional_locator,
     score_stability,
@@ -463,3 +464,71 @@ class TestSegmentFrameworkIds:
     def test_escaped_hash_locator_is_a_stated_limit(self, action_fit_on):
         # item 2 of the evaluation: the escaped "#mainForm\:j_idt45" form is not unescaped before scoring
         assert classify_locator(r"#mainForm\:j_idt45") == STABLE
+
+
+# Ids a machine makes anew (demo rehearsal, 28 Dec 2026): a ULID anywhere, 8+ mixed hex signs after a separator.
+MACHINE_IDS = [
+    "product-01MAWAJ82NQ056C5DDQMNRMWM8",  # one product at 00:48 ...
+    "product-01MAWE00ZZY35T0YANFFDH1RQ7",  # ... and at 01:22
+    "01mawaj82nq056c5ddqmnrmwm8",
+    "row_01MAWAJ82NQ056C5DDQMNRMWM8_name",
+    "search-main-943697de",
+    "search-main-7a4bacbb__listbox",
+    "card_9F86D081",
+]
+NO_MACHINE_IDS = [
+    "item-12345678",  # a counter keeps the verdict of the digit rule, see below
+    "building-facade",
+    "last-decade",
+    "news-feed2020",
+    "color-ff00aa",
+    "search-main",
+    "943697de",  # no separator: a name of its own
+    "01-ABCDEFGHJKMNPQRSTVWXYZ",
+    "INTERNATIONALIZATIONOFFICE",
+]
+
+
+class TestMachineIds:
+    @pytest.mark.parametrize("value", MACHINE_IDS)
+    def test_volatile_for_the_finder_and_the_read_gate(self, value, action_fit_on):
+        assert score_stability("id", value) == VOLATILE
+        assert score_stability("data-test", value, segments=False) == VOLATILE
+        assert classify_locator(f'[data-test="{value}"]') == VOLATILE
+
+    @pytest.mark.parametrize("value", NO_MACHINE_IDS)
+    def test_words_and_counters_are_none(self, value, action_fit_on):
+        assert not has_machine_id(value)
+
+    def test_a_counter_keeps_its_verdict(self, action_fit_on):
+        assert score_stability("id", "item-12345678") == VOLATILE  # as before: 4+ digits at the end
+        assert classify_locator('[data-test="item-12345678"]') == STABLE
+
+    def test_flag_off_keeps_todays_verdict(self, action_fit_off):
+        assert score_stability("id", "search-main-943697de") == STABLE
+
+    @pytest.mark.parametrize(
+        "value", ["-1a" * 10000, "-" + "a1" * 15000 + "g", "01" * 15000, "-a" * 15000]
+    )
+    def test_hostile_input_is_linear(self, value, action_fit_on):
+        start = time.perf_counter()
+        has_machine_id(value)
+        assert time.perf_counter() - start < 0.5
+
+
+@pytest.mark.parametrize(
+    "locator, made_anew",
+    [
+        ('tr:has-text("ORD-4F7A21B9") >> input[type="checkbox"]', False),
+        ("text='release-9f86d081'", False),
+        ("//p[text()='ORD-4F7A21B9']", False),
+        ("//p[normalize-space(.)='ORD-4F7A21B9']", False),
+        ('//tr[contains(., "ORD-4F7A21B9")]//input', False),
+        ('tr:has-text("ORD-4F7A21B9") >> #box-4f7a21b9', True),
+        ("//a[contains(@id, 'item-4f7a21b9')]", True),
+        ("//a[normalize-space(@id)='item-4f7a21b9']", True),
+        ('[data-test="item-4f7a21b9"]', True),
+    ],
+)
+def test_a_number_the_page_shows_is_no_machine_id(locator, made_anew):
+    assert has_machine_id(locator) is made_anew

@@ -22,6 +22,7 @@ The registered handler is exercised through the real browser-use Tools registry
 locator engine and Playwright connection mocked — no browser, no LLM.
 """
 
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -38,6 +39,7 @@ class FakeBrowserSession:
     is_cdp_connected = True
     _original_viewport_size = (1920, 1080)
     agent_focus_target_id = None
+    logger = logging.getLogger(__name__)  # browser-use reads it on a call over 0.25 s
 
     async def get_selector_map(self):
         return {}
@@ -53,6 +55,7 @@ class FakeDeadBrowserSession:
     cdp_client = None
     is_cdp_connected = False
     agent_focus_target_id = None
+    logger = logging.getLogger(__name__)  # browser-use reads it on a call over 0.25 s
 
     async def get_selector_map(self):
         return {}

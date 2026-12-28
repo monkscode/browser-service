@@ -3,11 +3,10 @@ What a performed step did to the page, only what was SEEN (roadmap 2026-12-25, s
 
 Read before and after a click, submit, select, check or uncheck: the page's address, the open tabs, and,
 when the step's own element is a box or leads to one, whether it is ticked. The log gets one line per step.
-The model gets a tick or a new address that was seen, else nothing: most real changes of a page show in none of these
+The model gets what was seen, else nothing: most real changes of a page show in none of these
 three, and a model told "nothing happened" clicks again and flips a toggle back.
 
-Limits: what comes after the settling wait is not seen (a slow server, a choice that opens a page, a new tab
-after Playwright's own click: browser-use's click event waits half a second, that one does not), nor an
+Limits: what comes after the settling wait is not seen (a slow server, a choice that opens a page), nor an
 address inside a frame. What the page does by its own timer between the two reads, such as opening a tab, is
 taken for the step's.
 
@@ -97,8 +96,7 @@ async def seen_after(page, before: dict | None, hide: Callable[[str], str]) -> t
             else:
                 logged.append("the address changed, in a part that is not shown")
         if any(tab not in before["tabs"] for tab in page.context.pages):
-            # For the log only: the finder stays on the page it knows, and a model sent to the new tab loses its next element.
-            logged.append("a new tab opened")
+            told.append("a new tab opened")
     except Exception as e:
         logged.append(f"the page could not be read after it ({type(e).__name__})")
     return (

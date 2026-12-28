@@ -40,7 +40,7 @@ import re
 
 from browser_service.locators.action_fit import IDENTITY_ACTIONS
 from browser_service.locators.css_tokens import robot_safe
-from browser_service.locators.frame_locator import strip_frame
+from browser_service.locators.frame_locator import frame_element, frame_root, strip_frame
 from browser_service.locators.hidden_value import HIDES_VALUE_JS
 from browser_service.locators.read_target import (
     OWN_TEXT_JS,
@@ -355,7 +355,7 @@ async def _hit_at(page, iframe_context: str | None, point: tuple[float, float]):
     coordinates; None for nothing, body, html or an iframe. Raises when the page cannot be read."""
     frame, (x, y) = page, point
     if iframe_context:
-        iframe = page.locator(iframe_context)
+        iframe = frame_element(page, iframe_context)
         box = await iframe.bounding_box(timeout=XPATH_TIMEOUT_MS)
         frame = await (await iframe.element_handle(timeout=XPATH_TIMEOUT_MS)).content_frame()
         if box is None or frame is None:
@@ -395,7 +395,7 @@ async def pointed_target_or_raise(
     gate tells "unreadable" from "no element"."""
     xpath = (element_data or {}).get("xpath")
     if by_index and xpath:
-        root = page.frame_locator(iframe_context) if iframe_context else page
+        root = frame_root(page, iframe_context)
         try:
             handle = await root.locator(f"xpath={xpath}").element_handle(timeout=XPATH_TIMEOUT_MS)
             return await _kept(handle)
@@ -415,7 +415,7 @@ async def proven(
     centre; any read error, a detached node included, is ``(False, "unreadable")``. Never raises.
     """
     try:
-        root = page.frame_locator(iframe_context) if iframe_context else page
+        root = frame_root(page, iframe_context)
         selector = convert_to_playwright_locator(strip_frame(locator, iframe_context))[0]
         matches = root.locator(selector)
         count = await matches.count()
@@ -449,7 +449,7 @@ async def sole_content(
     when it is not known. ``row_anchor``: the text that names the step's row. Any read error is False.
     Never raises."""
     try:
-        root = page.frame_locator(iframe_context) if iframe_context else page
+        root = frame_root(page, iframe_context)
         matches = root.locator(
             convert_to_playwright_locator(strip_frame(locator, iframe_context))[0]
         )
@@ -468,7 +468,7 @@ async def pointer_lands_on(page, iframe_context: str | None, locator: str, targe
     there is a hover on ``target``, whichever of the two holds the other. Any read error is False.
     Never raises."""
     try:
-        root = page.frame_locator(iframe_context) if iframe_context else page
+        root = frame_root(page, iframe_context)
         selector = convert_to_playwright_locator(strip_frame(locator, iframe_context))[0]
         element = await root.locator(selector).element_handle(timeout=XPATH_TIMEOUT_MS)
         return bool(await element.evaluate(_POINTER_LANDS_ON_JS, target))
@@ -486,6 +486,18 @@ async def index_or_point(indexed, hit, text: str) -> str | None:
     if not texts or not wanted or wanted not in map(normalize_text, texts["pointed"]):
         return None
     return "both" if own_texts_match(texts["indexed"], text) else "point"
+
+
+async def shown_target(
+    page, iframe_context, element_data, by_index, point, pixel_point, text: str | None
+):
+    """``pointed_target``; of an index-less point (``pixel_point``) read as pixels the element there, when
+    that one shows ``text`` and the one under the scaled point does not. Never raises."""
+    target = await pointed_target(page, iframe_context, element_data, by_index, point)
+    if pixel_point is None or not text or await shows_row_text(target, text):
+        return target
+    other = await pointed_target(page, iframe_context, None, False, pixel_point)
+    return other if await shows_row_text(other, text) else target
 
 
 async def shows_row_text(target, text: str | None) -> bool:
@@ -565,7 +577,7 @@ async def empty_point_address(
     names something: a candidate that matches nothing counts as none, one that cannot be read does
     not. Never raises."""
     try:
-        root = page.frame_locator(iframe_context) if iframe_context else page
+        root = frame_root(page, iframe_context)
         candidate = (candidate_locator or "").strip()
         if candidate and await root.locator(convert_to_playwright_locator(candidate)[0]).count():
             return None

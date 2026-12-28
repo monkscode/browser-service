@@ -5,6 +5,7 @@ The agent's raw point can be on the pixel scale; registration scales every raw p
 (876, 354). An index-less call has no such box and keeps the scaled point.
 """
 
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -31,6 +32,7 @@ class FakeBrowserSession:
     is_cdp_connected = True
     _original_viewport_size = (1920, 1080)
     agent_focus_target_id = None
+    logger = logging.getLogger(__name__)  # browser-use reads it on a call over 0.25 s
 
     def __init__(self, selector_map):
         self._map = selector_map

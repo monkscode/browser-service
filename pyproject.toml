@@ -44,7 +44,6 @@ dependencies = [
     "pydantic-settings>=2.0.0",
     "aiohttp>=3.9.0",
     "flask>=3.0.0",
-    "requests>=2.31.0",
     # Structured logging — REQUIRED: handlers/ and tasks/ import structlog
     # unconditionally, so the package fails to import without it.
     "structlog>=24.1.0",

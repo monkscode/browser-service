@@ -198,7 +198,6 @@ class Harness:
         self.sessions = []
         self.register_result = True
         self.cleanup = AsyncMock()
-        self.record_metrics = MagicMock()
         self.task_processor = MagicMock()
         self.updates = []
 
@@ -307,7 +306,6 @@ def workflow_harness():
         patch.object(wf, "get_client_config", return_value=FakeClientConfig()),
         patch.object(wf, "build_workflow_prompt", return_value="WORKFLOW PROMPT"),
         patch.object(wf, "build_system_prompt", return_value="SYSTEM PROMPT"),
-        patch.object(wf, "record_workflow_metrics", harness.record_metrics),
         patch.object(wf, "_nl_settings", None),
     ):
         harness.config = fake_config
@@ -691,8 +689,8 @@ class TestResultExtraction:
     def test_failed_element_does_not_claim_custom_action_usage(self, workflow_harness):
         """A backfilled failure must not count as a custom-action success.
 
-        metrics.custom_action_used is not decoration: record_workflow_metrics
-        and the NL backend's tool both tally it to report how many elements the
+        metrics.custom_action_used is not decoration: the NL backend's tool
+        tallies it to report how many elements the
         custom-action path resolved. Stamping it from the custom_actions_enabled
         FLAG rather than from what happened made every failure increment that
         tally — a 2-element run resolving 1 reported 2 uses. Same class of bug
@@ -1682,49 +1680,21 @@ class TestCleanupOrdering:
         assert workflow_harness.cleanup.await_args.kwargs["browser_pid"] == 4242
 
 
-class TestMetricsRecording:
-    """Tests for workflow metrics reporting."""
+class TestCostLines:
+    """The cost lines of a run in the log."""
 
-    def test_records_metrics_for_root_workflow(self, workflow_harness):
-        """A root workflow reports its own metrics."""
+    def test_a_run_with_cost_tracking_on(self, workflow_harness, caplog):
         from browser_service.tasks import workflow as wf
 
-        settings = MagicMock()
-        settings.TRACK_LLM_COSTS = True
-        settings.APP_PORT = 5000
         arm(workflow_harness, [FakeStep([FakeActionResult(locator_metadata("elem_1", "id=q"))])])
 
-        with patch.object(wf, "_nl_settings", settings):
+        with (
+            patch.object(wf, "_nl_settings", MagicMock(TRACK_LLM_COSTS=True)),
+            caplog.at_level("INFO"),
+        ):
             run_workflow(workflow_harness)
 
-        assert workflow_harness.record_metrics.call_args.kwargs["workflow_id"] == "task-1"
-
-    def test_child_workflow_defers_to_parent(self, workflow_harness):
-        """A child must not double-count; the parent emits unified metrics."""
-        from browser_service.tasks import workflow as wf
-
-        settings = MagicMock()
-        settings.TRACK_LLM_COSTS = True
-        arm(workflow_harness, [FakeStep([FakeActionResult(locator_metadata("elem_1", "id=q"))])])
-
-        with patch.object(wf, "_nl_settings", settings):
-            run_workflow(workflow_harness, parent_workflow_id="parent-9")
-
-        workflow_harness.record_metrics.assert_not_called()
-
-    def test_metrics_failure_does_not_fail_workflow(self, workflow_harness):
-        """Reporting is best-effort — a metrics outage must not fail a good run."""
-        from browser_service.tasks import workflow as wf
-
-        settings = MagicMock()
-        settings.TRACK_LLM_COSTS = True
-        settings.APP_PORT = 5000
-        workflow_harness.record_metrics.side_effect = RuntimeError("metrics endpoint down")
-        arm(workflow_harness, [FakeStep([FakeActionResult(locator_metadata("elem_1", "id=q"))])])
-
-        with patch.object(wf, "_nl_settings", settings):
-            run_workflow(workflow_harness)
-
+        assert "WORKFLOW COST METRICS" in caplog.text
         assert workflow_harness.statuses() == ["running", "completed"]
 
 
@@ -1957,3 +1927,46 @@ class TestPhaseTimingsPayload:
         assert diag["llm_total_s"] == 0.0  # the fake agent never calls ainvoke
         assert diag["llm_calls_actual"] == 0
         assert diag["llm_coverage_gap"] == 0  # 0 tracked - 0 ours
+
+
+@pytest.mark.parametrize("read", [[404, None], [None, None]])
+def test_the_answer_carries_the_status_of_the_plans_page(workflow_harness, read):
+    """The first step's status stays; a later step reads none."""
+    from browser_service.tasks import workflow as wf
+
+    make = wf.Agent.side_effect
+
+    def make_stepping(**kwargs):
+        agent = make(**kwargs)
+
+        async def run(max_steps=None, on_step_start=None, on_step_end=None):
+            for _ in read:
+                await on_step_start(agent)
+            return agent.result
+
+        agent.run = run
+        return agent
+
+    wf.Agent.side_effect = make_stepping
+    with patch.object(wf, "_log_opened_page", AsyncMock(side_effect=read)):
+        run_workflow(workflow_harness)
+    assert workflow_harness.updates[-1][1]["results"]["page_status"] == read[0]
+
+
+@pytest.mark.parametrize("found", [True, False])
+def test_the_dialogs_nobody_answered_stand_in_their_elements_result(workflow_harness, found):
+    from browser_service.tasks import workflow as wf
+
+    make = wf.Agent.side_effect
+
+    def make_with_dialogs(**kwargs):
+        agent = make(**kwargs)
+        agent._dialogs_without_rule = {"elem_1": ["confirm"], "elem_9": ["alert"]}
+        steps = [FakeStep([FakeActionResult(locator_metadata("elem_1", "id=a"))])] if found else []
+        agent.result = FakeHistory(steps, usage=FakeUsage())
+        return agent
+
+    wf.Agent.side_effect = make_with_dialogs
+    run_workflow(workflow_harness)
+    (result,) = workflow_harness.updates[-1][1]["results"]["results"]
+    assert result["found"] is found and result["dialogs"] == ["confirm"]

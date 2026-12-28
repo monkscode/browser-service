@@ -23,18 +23,82 @@ It lives here once:
   only ever ADDS a missing frame: with no frame, on a not-found result, or
   when nothing is bare, the same object comes back unchanged.
 
-Not handled: a frame inside a frame (the detector returns one frame).
+- frame_root / frame_element: where a locator without its hops is counted, and the frame's own
+  element. ``iframe_context`` may hold several hops, ``<frame> >>> <frame in it>``: Browser Library
+  turns EVERY `` >>> `` into a frame hop. The detector returns one frame; only agent/named_pick.py
+  finds a frame inside a frame.
+- frame_selector: how one frame is named.
 
-Referenced by: locators/smart_locator.py, agent/actions.py, agent/registration.py
-Depends on: locators/stability.py
+Referenced by: locators/smart_locator.py, locators/pointed_identity.py, locators/list_read.py,
+agent/actions.py, agent/named_pick.py, agent/registration.py
+Depends on: locators/stability.py, locators/css_tokens.py
 """
 
+import re
 from typing import Any, Optional
 
-from browser_service.locators.stability import POSITIONAL, is_positional_locator
+from browser_service.locators.css_tokens import css_attr
+from browser_service.locators.stability import (
+    POSITIONAL,
+    STABLE,
+    is_dynamic_text,
+    is_positional_locator,
+    score_stability,
+)
 
 # Browser Library's frame-piercing separator: <frame selector> >>> <locator>.
 FRAME_SEPARATOR = " >>> "
+
+# Class tokens usable as a bare `.class` selector — anything with CSS meta
+# characters (Tailwind `w-1/2`, `md:flex`) is skipped rather than escaped.
+_CSS_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
+
+
+def frame_root(page, iframe_context: Optional[str]):
+    """What a locator without its frame hops is counted in: the page, or its (innermost) frame."""
+    for hop in iframe_context.split(FRAME_SEPARATOR) if iframe_context else ():
+        page = page.frame_locator(hop)
+    return page
+
+
+def frame_element(page, iframe_context: str):
+    """The Locator of the (innermost) frame's own element."""
+    outer, _, own = iframe_context.rpartition(FRAME_SEPARATOR)
+    return frame_root(page, outer).locator(own)
+
+
+def frame_selector(attrs: dict, others: list[dict], ordinal: int, tag: str = "iframe") -> str:
+    """The selector of one frame of a document. ``others``: the attributes of the document's other
+    frames; ``ordinal``: its place among them all."""
+    frame_id = attrs.get("id", "")
+    name = attrs.get("name", "")
+    title = (attrs.get("title", "") or "").strip()
+
+    # Cascade (G6): id → name → title → unique stable class → ordinal.
+    # The ordinal is last because async third-party iframes (ASTPP:
+    # #jsd-widget) shift iframe order between discovery and RF
+    # runtime — `iframe >> nth=N` then points at a DIFFERENT frame.
+    # bs #60: a value Robot would change gives "" and the cascade falls through to the
+    # next level — never to "no frame".
+    for css in (css_attr("id", frame_id), css_attr("name", name)):
+        if css:
+            return f"{tag}{css}"
+    title_css = css_attr("title", title)
+    title_taken = any((o.get("title", "") or "").strip() == title for o in others)
+    if title_css and not is_dynamic_text(title) and not title_taken:
+        # CKEditor 4 body: title="Rich Text Editor, {field}" —
+        # deterministic per editor instance, no id/name.
+        return f"{tag}{title_css}"
+    for cls in (attrs.get("class", "") or "").split():
+        if not _CSS_IDENTIFIER_RE.match(cls):
+            continue  # CSS meta chars — not a bare .class token
+        if score_stability("class", cls) != STABLE:
+            continue  # init-order counters (cke_1) die next session
+        if any(cls in (o.get("class", "") or "").split() for o in others):
+            continue  # shared with another frame — ambiguous
+        return f"{tag}.{cls}"
+    # Last resort: its place. Downstream marks the whole composite positional (B2).
+    return f"{tag} >> nth={ordinal}"
 
 
 def _carries_frame(locator: str, iframe_context: str) -> bool:

@@ -68,7 +68,7 @@ def validate_workflow_request(
     user_query = data.get("user_query", "")
     session_config = data.get("session_config", {})
     enable_custom_actions = data.get("enable_custom_actions")
-    parent_workflow_id = data.get("parent_workflow_id")  # Optional: for unified metrics
+    parent_workflow_id = data.get("parent_workflow_id")  # Optional: correlation/observability
     org_id = data.get("org_id")  # Optional: correlation/observability
     user_id = data.get("user_id")  # Optional: correlation/observability
 

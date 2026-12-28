@@ -44,7 +44,7 @@ ASKED = {
 }
 KEYS = set(
     "all_locators approach_metrics best_locator coordinates count description element_id element_info "
-    "element_type found interaction_status semantic_match stability unique valid validated "
+    "element_type found interaction_status semantic_match stability tab unique valid validated "
     "validation_method validation_summary".split()
 )
 READ_KEYS = KEYS | {"read_address_source", "read_target_rewritten_from"}

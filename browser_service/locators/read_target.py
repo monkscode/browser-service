@@ -31,7 +31,7 @@ frame hop, must match once in the frame and show the observed text itself; its
 address is built as above and the frame is put back (a locate-only step there
 is untouched). Stated limit: a decoy that is the only match in the frame is
 addressed, not refused. Untouched: non-read actions, collections, row-anchored
-results, shadow-root elements, and everything when ENABLE_ACTION_FIT=false.
+results whose row the step does not name, shadow-root elements, and everything when ENABLE_ACTION_FIT=false.
 
 Referenced by: agent/actions.py, locators/smart_locator.py (the own-text rule),
 locators/pointed_identity.py (what counts as drawn), locators/list_read.py (the walk by the whole text)
@@ -45,12 +45,14 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from browser_service.locators.action_fit import FIT_READ_TIMEOUT_MS, READ_ACTIONS
-from browser_service.locators.css_tokens import robot_safe
+from browser_service.locators.css_tokens import quote_value, robot_safe
 from browser_service.locators.frame_locator import add_frame, apply_frame_to_result, strip_frame
 from browser_service.locators.hidden_value import HIDES_VALUE_JS
 from browser_service.locators.stability import (
+    PLACE_WORDS,
     STABLE,
     classify_locator,
+    has_machine_id,
     is_positional_locator,
     is_volatile_attr_name,
     score_stability,
@@ -83,6 +85,12 @@ _VALUE_PARTS = (
 def normalize_text(text: Any) -> str:
     """Casefold, collapse whitespace (NBSP included), drop a trailing ellipsis."""
     return " ".join(str(text or "").split()).casefold().rstrip(".…").rstrip()
+
+
+def names_text(words: Optional[str], text: Optional[str]) -> bool:
+    """True when ``words`` hold ``text`` as whole words; a text cut inside a word ("Smith...") names "Smithsonian"."""
+    end = "" if re.search(r"\w(?:\.\.\.|…)$", str(text or "").rstrip()) else r"(?!\w)"
+    return bool(re.search(rf"(?<!\w){re.escape(normalize_text(text))}{end}", normalize_text(words)))
 
 
 _HAS_TEXT_ANY = re.compile(r":(?:has-text|text|text-is)\(([^)]*)\)")
@@ -433,6 +441,81 @@ async def structural_address(search_context, handle, observed: str) -> Optional[
         ):
             return {"locator": locator + " >> visible=true", "kind": cand.get("kind", "")}
     return None
+
+
+# A card / row address: its rows, the number of the one meant, and the element inside it.
+_CARD_PATH_RE = re.compile(r"(.+)( >> nth=\d+) >> (.+)")
+# The step counts the rows itself: "the first product", "row 1", "the third card"; not "in the first table" or
+# "the last name".
+_ROW_PLACE_RE = re.compile(
+    PLACE_WORDS + r"\b(?! name\b| (?:\w+ )?(?:table|list|column|section|page|tab)\b)"
+    r"|\b(?:latest|newest|oldest|top|cheapest|highest|lowest|next)\b"
+    r"|\b(?:row|item|card|product|result|entry|line|record) (?:number |no\.? )?#?\d{1,3}\b",
+    re.IGNORECASE,
+)
+# The text of each element of the row beside ``el``.
+_BESIDE_JS = """(row, el) => [...new Set([...row.querySelectorAll('*')]
+  .filter(n => !n.contains(el) && !el.contains(n) && !n.matches('script, style, option'))
+  .map(n => n.textContent.trim().replace(/\\s+/g, ' ')).filter(t => t.length > 1 && t.length <= 80))]"""
+
+
+async def _named_row(
+    search_context, address: str, words: Optional[str], anchor: Optional[str], observed: str
+) -> Optional[str]:
+    """A card / row ``address`` with the words the step names that row by in place of its number
+    (``tr:has-text("Jason"):has-text("Doe") >> td:nth-of-type(4)``), or None: the step does not name it, counts
+    the rows itself, the words are in more than one row, or they hold the value being read.
+
+    A word is the whole text of an element beside the read one, written the same in the step, or the agent's row
+    text when the step has it too."""
+    parts = _CARD_PATH_RE.fullmatch(address)
+    if not parts or not words:
+        return None
+    rows, place, inside = parts.groups()
+    words, anchor = " ".join(words.split()), " ".join((anchor or "").split())
+    handle = await search_context.locator(address).element_handle(timeout=FIT_READ_TIMEOUT_MS)
+    beside = await search_context.locator(rows + place).evaluate(
+        _BESIDE_JS, handle, timeout=FIT_READ_TIMEOUT_MS
+    )
+    said = [t for t in beside if re.search(rf"(?<!\w){re.escape(t)}(?!\w)", words)]
+    if anchor and names_text(words, anchor) and any(names_text(t, anchor) for t in beside):
+        said.append(anchor)
+    named = {normalize_text(t): t for t in reversed(said)}
+    named = {k: t for k, t in named.items() if not any(k != o and names_text(o, k) for o in named)}
+    names = [quote_value(t) for t in reversed(named.values())]
+    rest = words
+    for t in named.values():
+        if t.isdigit():  # "row 12" is a place, also when a cell of that row shows 12
+            continue
+        rest = re.sub(re.escape(t), " ", rest, flags=re.IGNORECASE)
+    if not names or not all(names) or _ROW_PLACE_RE.search(rest):
+        return None
+    # A class of a table row is often its stripe or its state: the words say which row it is.
+    rows = re.sub(r"(^|>> )(?:tbody > )?tr[^\s>]*$", r"\1tr", rows)
+    rows += "".join(f":has-text({name})" for name in names)
+    new = f"{rows} >> {inside}"
+    if carries_value(new, observed) or not robot_safe(new):
+        return None
+    one_row = await search_context.locator(rows).count() == 1
+    return new if one_row and await _unique_same(search_context, new, handle) else None
+
+
+async def _steadier_address(
+    search_context, locator: str, words: Optional[str], anchor: Optional[str], observed: str
+) -> Optional[Dict[str, Any]]:
+    """Another address of the element a read step found: its row by its name; for an id a machine makes anew also
+    its own place (never the value read, bs #31). None: today's address stays."""
+    handle = await search_context.locator(locator).element_handle(timeout=FIT_READ_TIMEOUT_MS)
+    observed = observed or await handle.evaluate("e => e.textContent")
+    address = await structural_address(search_context, handle, observed)
+    if not address:
+        return None
+    named = await _named_row(search_context, address["locator"], words, anchor, observed)
+    if named:
+        address = {"locator": named, "kind": "named-row"}
+    elif not has_machine_id(locator) or address["kind"].endswith("xpath"):
+        return None
+    return {**address, "source": "found element"}
 
 
 async def _pointed_sources(search_context, element_data, point) -> List[Tuple[str, Any]]:
@@ -842,6 +925,17 @@ async def _timed_verdict(
         return {"unconfirmed": f"the page did not answer the address checks within {budget} s"}
 
 
+async def _within_budget(search):
+    """The answer of ``search``, or None when it fails or takes longer than one custom action may."""
+    from browser_service.config import config
+
+    try:
+        return await asyncio.wait_for(search, timeout=config.locator.custom_action_timeout)
+    except Exception as e:
+        logger.info(f"   📎 READ ADDRESS: no steadier address ({type(e).__name__}), it stays")
+        return None
+
+
 def _rewritten_result(
     result: Dict[str, Any], verdict: Dict[str, Any], locator: str, iframe_context: Optional[str]
 ) -> Dict[str, Any]:
@@ -850,7 +944,8 @@ def _rewritten_result(
     # Owner (2026-10-04): a card / row address states its position on purpose
     # ("the first product", "row 1") and the rule validated it — stable, no
     # NLRF warning. The xpath fallbacks keep classify_locator's honest verdict.
-    stability = STABLE if verdict["kind"] == "card-path" else classify_locator(rewritten)
+    by_row = verdict["kind"] in ("card-path", "named-row")
+    stability = STABLE if by_row else classify_locator(rewritten)
     out = {
         **result,
         "best_locator": rewritten,
@@ -877,7 +972,7 @@ def _rewritten_result(
     out = apply_frame_to_result(out, iframe_context)
     # apply_frame_to_result scores the whole framed string, and a card-path always holds `>> nth=`;
     # only an ordinal frame hop keeps it positional (the row-anchored exemption, mirrored).
-    if verdict["kind"] == "card-path" and not is_positional_locator(iframe_context or ""):
+    if by_row and not is_positional_locator(iframe_context or ""):
         out["stability"] = out["all_locators"][0]["stability"] = STABLE
     return out
 
@@ -892,8 +987,13 @@ async def apply_read_target_policy(
     point: Optional[Tuple[float, float]] = None,
     pixel_point: Optional[Tuple[float, float]] = None,
     locate_only: bool = False,
+    words: Optional[str] = None,
+    row_anchor_text: Optional[str] = None,
 ) -> Dict[str, Any]:
     """On a READ step, replace a found locator that carries the value being read with the pointed element's structural address, or return found=False with the reason.
+
+    When the step's own ``words`` name the row, the address names it too (``_named_row``). A found locator that
+    carries no value is replaced only when it is a place in a named row, or an id a machine makes anew.
 
     ``locate_only`` (NLRF #162): the step is a wait / hover / upload / count — it reads no value,
     so the text locator stays when it lands on the pointed element, is re-aimed to the pointed address
@@ -902,16 +1002,29 @@ async def apply_read_target_policy(
     if action not in READ_ACTIONS or not result.get("found"):
         return result
     # In a frame a locate-only step's single match IS the target, so it always lands.
-    if (
-        result.get("row_anchored")
-        or result.get("element_type") == "collection"
-        or (iframe_context and locate_only)
+    if result.get("element_type") == "collection" or (
+        locate_only and (iframe_context or result.get("row_anchored"))
     ):
         return result
     locator = result.get("best_locator") or ""
     # The frame selector's own title / aria-label is not the value being read.
-    if not carries_value(strip_frame(locator, iframe_context), expected_text):
-        return result
+    bare = strip_frame(locator, iframe_context)
+    carries = carries_value(bare, expected_text)
+    if not carries or result.get("row_anchored"):
+        by_place = is_positional_locator(bare) and not displayed_literals(bare)
+        if locate_only or not (carries or by_place or has_machine_id(bare)):
+            return result
+        better = await _within_budget(
+            _steadier_address(search_context, bare, words, row_anchor_text, expected_text or "")
+        )
+        if not better:
+            return result
+        logger.info(
+            f"   📎 READ ADDRESS: '{locator}' is right today only — using "
+            f"'{add_frame(better['locator'], iframe_context)}' ({better['kind']}) "
+            f"(signal: read-address-steadier)"
+        )
+        return _rewritten_result(result, better, locator, iframe_context)
     verdict = await _timed_verdict(
         search_context, locator, expected_text, iframe_context, element_data, point, pixel_point
     )
@@ -936,6 +1049,11 @@ async def apply_read_target_policy(
             "read_address_unconfirmed": verdict["unconfirmed"],
             "read_address_rejected": locator,
         }
+    named = await _within_budget(
+        _named_row(search_context, verdict["locator"], words, row_anchor_text, expected_text or "")
+    )
+    if named:
+        verdict = {**verdict, "locator": named, "kind": "named-row"}
     rewritten = verdict["locator"]
     said = (
         ("LOCATE", "lands on another element than the one pointed at", "locate-address-reaimed")

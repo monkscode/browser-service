@@ -13,7 +13,12 @@ from typing import Any, Optional
 
 from browser_service.locators.action_fit import FIT_READ_TIMEOUT_MS, check_action_fit
 from browser_service.locators.css_tokens import css_attr, css_class, css_id, quote_value, robot_safe
-from browser_service.locators.frame_locator import add_frame, apply_frame_to_result, strip_frame
+from browser_service.locators.frame_locator import (
+    add_frame,
+    apply_frame_to_result,
+    frame_element,
+    strip_frame,
+)
 from browser_service.locators.hidden_value import (
     HIDES_VALUE_JS,
     hides_value,
@@ -22,6 +27,7 @@ from browser_service.locators.hidden_value import (
 )
 from browser_service.locators.read_target import OWN_TEXT_JS, _unique_same, own_texts_match
 from browser_service.locators.stability import (
+    PLACE_WORDS,
     POSITIONAL,
     STABLE,
     VOLATILE,
@@ -1215,9 +1221,8 @@ async def _address_pick_in_row_chain(
     return f"{chain} >> nth={index}"
 
 
-_PLACE = r"\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|\d+(?:st|nd|rd|th))"
-_PLACE_RE = re.compile(_PLACE + r"\b")  # "the first shirt"
-_TABLE_PLACE_RE = re.compile(_PLACE + r" (?:\w+ )?(?:table|list)\b")  # "in the first table"
+_PLACE_RE = re.compile(PLACE_WORDS + r"\b")  # "the first shirt"
+_TABLE_PLACE_RE = re.compile(PLACE_WORDS + r" (?:\w+ )?(?:table|list)\b")  # "in the first table"
 # The parts of the page around ``el``, nearest first: a landmark that is not inside one item of many, and, only
 # when the step says which table (``table``), the table or list around it by its id. No other id counts: the id of
 # one card or one order's table follows that one when a newer one comes on top.
@@ -3656,6 +3661,7 @@ async def _generate_locators_from_element_data(
                     "stability": candidate_stability,
                     # actions.py's one second pass (skip_element_data_step) looks for a stable address
                     **({"step0_volatile": True} if candidate_stability == VOLATILE else {}),
+                    **({"step0_place": True} if candidate_stability == POSITIONAL else {}),
                     **({"visibility_filtered": True} if visibility_filtered else {}),
                     **({"row_anchored": True} if row_anchored else {}),
                     **({"row_anchor_ambiguous": True} if row_anchor_ambiguous_seen else {}),
@@ -5032,7 +5038,7 @@ async def find_unique_locator_at_coordinates(
         logger.info(f"🖼️ Element is inside iframe {iframe_context} - switching to iframe context")
         try:
             # Get the iframe's Frame object for JavaScript execution
-            iframe_locator = page.locator(iframe_context)
+            iframe_locator = frame_element(page, iframe_context)
             iframe_box = await iframe_locator.bounding_box()
 
             if iframe_box:

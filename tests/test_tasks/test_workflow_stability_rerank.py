@@ -166,6 +166,14 @@ def test_valid_false_without_action_misfit_still_forceable():
     assert entry is locators[0]
 
 
+def test_a_place_under_an_id_is_not_the_elements_id():
+    """A calendar day named by its number keeps its place for the click: the place never comes back as "the id"."""
+    place = {"locator": "#cal tr:nth-child(4) td:nth-child(1) a"}
+    assert find_forceable_id_locator([{"locator": 'text="20"'}, place]) == (None, None)
+    own = {"locator": "#day-20"}
+    assert find_forceable_id_locator([place, own]) == (1, own)
+
+
 def test_no_id_shaped_entry_returns_none():
     locators = [
         {"locator": 'text="Home"'},

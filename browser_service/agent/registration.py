@@ -62,6 +62,7 @@ from browser_service.agent.record_tier import (
     shows,
 )
 from browser_service.agent.step_effect import EFFECT_ACTIONS, look_before, seen_after
+from browser_service.browser import browser_use_link
 from browser_service.locators.action_fit import (
     FIT_READ_TIMEOUT_MS,
     IDENTITY_ACTIONS,
@@ -77,6 +78,7 @@ from browser_service.locators.frame_locator import (
 from browser_service.locators.hidden_value import (
     HIDES_VALUE_JS,
     SECRET_MARK,
+    holds_secret,
     node_hides_value,
     node_text,
 )
@@ -159,15 +161,6 @@ def _select_best_page(browser):
     return None
 
 
-def _open_tabs(bs) -> list[str]:
-    """The ids of the open tabs, oldest first, from browser-use's own list (no browser call); [] when it has none."""
-    try:
-        targets = bs.session_manager.get_all_page_targets()
-        return [target.target_id for target in targets if target.target_type == "page"]
-    except Exception:  # noqa: BLE001 — a session that is closing keeps no list
-        return []
-
-
 async def _tab_id(page) -> Optional[str]:
     """The page's own tab id, None when the browser does not say."""
 
@@ -190,11 +183,12 @@ async def _agent_page(bs, browser, current, tab_ids: dict):
 
     With one tab open there is nothing to tell and no browser call. When it cannot be told: ``current``, or the
     newest page once that one is closed or blank. ``tab_ids`` (page -> id) is kept by the caller."""
-    pages, tabs = [page for ctx in browser.contexts for page in ctx.pages], _open_tabs(bs)
+    pages = [page for ctx in browser.contexts for page in ctx.pages]
+    tabs = browser_use_link.open_tabs(bs)
     if len(pages) == 1 and len(tabs) < 2:
         tab_ids.update(zip(pages, tabs))
         return pages[0]
-    agent_tab = getattr(bs, "agent_focus_target_id", None)
+    agent_tab = browser_use_link.agent_tab(bs)
     for page in pages if agent_tab else ():
         if tab_ids.get(page) is None:
             tab_ids[page] = await _tab_id(page)
@@ -333,12 +327,13 @@ def _dom_node_text(dom_node) -> str:
     replaced: an empty meaningful text is an answer, not a reason to fall back.
 
     A password input or a secret-marked field skips its value (D8): browser-use reads
-    the ``value`` attribute first, and a React page copies what was typed into it.
+    the ``value`` attribute first, and a React page copies what was typed into it. So does a
+    box around a marked field: its text would show what was typed.
 
     Returns:
         The node's text, always a str — never None.
     """
-    if node_hides_value(dom_node):
+    if node_hides_value(dom_node) or holds_secret(dom_node):
         return node_text(dom_node)
     if hasattr(dom_node, "get_meaningful_text_for_llm"):
         return dom_node.get_meaningful_text_for_llm() or ""
@@ -440,7 +435,7 @@ def _point_description(axis: str) -> str:
 
 def _pixels_to_grid(params, browser_session):
     """The params with a pixel point put on the 0-1000 grid that every later line reads."""
-    width, height = getattr(browser_session, "_original_viewport_size", None) or (1920, 1080)
+    width, height = browser_use_link.view_size(browser_session)
     # + 0.5 = the pixel's centre: the scaling truncates, and an edge could come back one pixel off.
     return params.model_copy(
         update={
@@ -566,97 +561,6 @@ async def _index_against_point(
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# CDP URL AND PAGE RETRIEVAL HELPERS
-# ═══════════════════════════════════════════════════════════════════════════════
-# These helper functions consolidate the fallback strategy chains into
-# maintainable, testable units. Each strategy is tried in priority order.
-
-# CDP URL pattern: ws[s]://HOST:PORT/devtools/browser/UUID
-# Supports: ws://, wss://, IPv4, IPv6, hostnames
-_CDP_URL_PATTERN = re.compile(r"^wss?://[^\s/]+/devtools/browser/")
-
-
-def _extract_cdp_host_port(cdp_url: str) -> str:
-    """Extract host:port from CDP URL for cleaner logging."""
-    if "/devtools/" in cdp_url:
-        return cdp_url.split("/devtools/")[0]
-    return cdp_url
-
-
-def _get_cdp_url_from_session(browser_session) -> Optional[str]:
-    """
-    Get CDP URL from browser_session using multiple fallback strategies.
-
-    This function is pure: it only reads from browser_session and returns the
-    URL. It intentionally does NOT write to any module-level globals in
-    cleanup.py — those globals are shared across concurrent tasks and the
-    "last writer wins" semantics would cause one session's cleanup to target
-    another session's browser. The primary cleanup path (browser_pid captured
-    in workflow.py right after session.start()) is the only reliable mechanism
-    for concurrent use.
-
-    Strategies (in priority order):
-    1. Direct cdp_url attribute
-    2. cdp_client.url attribute
-    3. Search all public attributes for WebSocket DevTools URL pattern
-
-    Args:
-        browser_session: The browser-use session object
-
-    Returns:
-        CDP URL string if found, None otherwise
-    """
-    if not browser_session:
-        return None
-
-    # Strategy 1: Direct cdp_url attribute (most common).
-    # The read sits inside the try, not behind a hasattr() guard: hasattr()
-    # performs the read itself and swallows only AttributeError, so a property
-    # raising anything else would escape before the try was entered and skip
-    # the remaining strategies.
-    try:
-        cdp_url = getattr(browser_session, "cdp_url", None)
-        if cdp_url and _CDP_URL_PATTERN.match(cdp_url):
-            logger.info(
-                f"✅ CDP URL from browser_session.cdp_url: {_extract_cdp_host_port(cdp_url)}"
-            )
-            return cdp_url
-    except Exception as e:
-        logger.debug(f"Strategy 1 (cdp_url): {e}")
-
-    # Strategy 2: cdp_client.url attribute. Same shape as strategy 1 — and the
-    # one that matters: browser-use's BrowserSession.cdp_client asserts the CDP
-    # client is initialised, so reading it on a session that has been reset
-    # raises AssertionError rather than AttributeError.
-    try:
-        cdp_client = getattr(browser_session, "cdp_client", None)
-        cdp_url = getattr(cdp_client, "url", None)
-        if cdp_url and _CDP_URL_PATTERN.match(cdp_url):
-            logger.info(f"✅ CDP URL from cdp_client.url: {_extract_cdp_host_port(cdp_url)}")
-            return cdp_url
-    except Exception as e:
-        logger.debug(f"Strategy 2 (cdp_client.url): {e}")
-
-    # Strategy 3: Search all public attributes for WebSocket DevTools URL
-    logger.debug("🔍 Searching all attributes for CDP URL...")
-    for attr in dir(browser_session):
-        if attr.startswith("_"):
-            continue
-        try:
-            value = getattr(browser_session, attr, None)
-            if value and isinstance(value, str) and _CDP_URL_PATTERN.match(value):
-                logger.info(
-                    f"✅ CDP URL found in attribute '{attr}': {_extract_cdp_host_port(value)}"
-                )
-                return value
-        except Exception:
-            pass
-
-    logger.warning("⚠️ Could not find CDP URL in browser_session")
-    return None
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
 # INTERACTION HELPERS (B0–C) — module-level so unit tests can import directly.
 # performed_actions and element_specs are passed as explicit parameters rather
 # than captured from a closure: this keeps concurrency isolation intact (each
@@ -687,7 +591,7 @@ def _shown(value: str, secret: str | None) -> str:
 def _without_secret(text, secrets: dict[str, str]) -> str:
     """``text``, or "" when it shows an org secret (its first 8 characters: the text may be cut).
 
-    The secret mark hides a field and what is inside it, never a container around it or a page
+    The secret mark hides a field, what is inside it and the text of a box around it, never a page
     that repeats the value."""
     text = str(text or "")
     flat = " ".join(text.split())
@@ -734,27 +638,11 @@ async def _dispatch_browser_use_event(
 
     secret is the NAME when value is an org secret: the event is marked sensitive (browser-use
     then logs ``<NAME>``) and the note and log show ``<NAME>``, never the value."""
-    from browser_use.browser.events import (
-        ClickElementEvent,
-        SelectDropdownOptionEvent,
-        TypeTextEvent,
-    )
-
     try:
         if action in ("input", "type"):
             if not value:
                 return "", "not_applicable"
-            event = browser_session.event_bus.dispatch(
-                TypeTextEvent(
-                    node=node,
-                    text=value,
-                    clear=True,
-                    is_sensitive=secret is not None,
-                    sensitive_key_name=secret,
-                )
-            )
-            await event
-            await event.event_result(raise_if_any=True, raise_if_none=False)
+            await browser_use_link.type_text(browser_session, node, value, secret)
             # TypeTextEvent types via CDP key events (character-by-character) — reliable if no exception raised.
             # Returns {input_x, input_y, actual_value} (0.12.6, re-verified 0.13.7). Built-in concatenation-detection retry
             # self-corrects append-instead-of-replace without caller intervention — but NOT for a
@@ -763,9 +651,7 @@ async def _dispatch_browser_use_event(
             return f"\n✅ AUTO-ACTION COMPLETE: Typed '{_shown(value, secret)}'", "auto_ok"
 
         elif action in ("click", "submit"):
-            event = browser_session.event_bus.dispatch(ClickElementEvent(node=node))
-            await event
-            click_meta = await event.event_result(raise_if_any=True, raise_if_none=False)
+            click_meta = await browser_use_link.click(browser_session, node)
             if isinstance(click_meta, dict) and "validation_error" in click_meta:
                 # browser-use rejected click (file input or <select> element).
                 # Fall through to Playwright which may handle these differently.
@@ -776,11 +662,7 @@ async def _dispatch_browser_use_event(
         elif action == "select":
             if not value:
                 return "", "not_applicable"
-            event = browser_session.event_bus.dispatch(
-                SelectDropdownOptionEvent(node=node, text=value)
-            )
-            await event
-            sel = await event.event_result(raise_if_any=True, raise_if_none=False)
+            sel = await browser_use_link.select_option(browser_session, node, value)
             if isinstance(sel, dict) and sel.get("success") == "true":
                 performed_actions.add(element_id)
                 return f"\n✅ AUTO-SELECT: Selected '{_shown(value, secret)}'", "auto_ok"
@@ -2071,7 +1953,7 @@ async def _do_interaction(
         if element_index is not None and browser_session is not None:
             try:
                 node = await asyncio.wait_for(
-                    browser_session.get_element_by_index(element_index),
+                    browser_use_link.element_behind(browser_session, element_index),
                     timeout=10,
                 )
                 if node is not None:
@@ -2410,7 +2292,7 @@ def register_custom_actions(
         def _dialog_message(message: str) -> str:
             return _without_secret(message, _secrets)
 
-        if getattr(getattr(agent, "browser_session", None), "_cdp_client_root", None):
+        if browser_use_link.root_client(getattr(agent, "browser_session", None)):
             answer_browser_use(agent.browser_session, _dialog_answer, _dialog_message)
 
         # ========================================
@@ -2442,7 +2324,7 @@ def register_custom_actions(
         def _note_the_opener(bs, page, before: list[str], element_id: str) -> None:
             """Our action on ``page`` opened one tab: keep whose it was. Not when two opened, nor when a tab
             newer than ``page`` was open: the test's switch to the newest tab might take that one."""
-            opened = [tab for tab in _open_tabs(bs) if tab not in before]
+            opened = [tab for tab in browser_use_link.open_tabs(bs) if tab not in before]
             if len(opened) == 1 and before[-1:] == [_tab_ids.get(page)]:
                 _tab_openers[opened[0]] = element_id
 
@@ -2461,7 +2343,7 @@ def register_custom_actions(
                 # Primary: browser-use's CDP liveness flag (no round-trip).
                 # Secondary: lightweight CDP round-trip to confirm Playwright side is alive.
                 try:
-                    if bs is not None and not bs.is_cdp_connected:
+                    if bs is not None and not browser_use_link.is_connected(bs):
                         raise _PlaywrightConnectionError("session.is_cdp_connected is False")
                     pw_cache["page"] = await _agent_page(
                         bs, pw_cache["browser"], pw_cache["page"], _tab_ids
@@ -2486,7 +2368,7 @@ def register_custom_actions(
                             f"instance.stop() failed during stale-connection cleanup: {cleanup_exc}"
                         )
                     pw_cache.update({"instance": None, "browser": None, "page": None})
-                    if bs is not None and bs.is_cdp_connected:
+                    if bs is not None and browser_use_link.is_connected(bs):
                         return await _ensure_playwright(
                             bs
                         )  # only Playwright died, the browser lives
@@ -2501,7 +2383,7 @@ def register_custom_actions(
             # Fresh connect (first call this run).
             from playwright.async_api import async_playwright as _async_playwright
 
-            cdp_url = _get_cdp_url_from_session(bs)
+            cdp_url = browser_use_link.cdp_url_of(bs)
             if not cdp_url:
                 raise _PlaywrightConnectionError(
                     "No CDP URL on browser_session — cannot connect Playwright"
@@ -2665,13 +2547,14 @@ def register_custom_actions(
 
         async def _control(index: int, browser_session):
             """What the finder needs of the element with this number: its data, its centre, its frame."""
-            node = await browser_session.get_element_by_index(index)
+            node = await browser_use_link.element_behind(browser_session, index)
             if node is None or not node.absolute_position:
                 return None
             box = node.absolute_position
             centre = (int(box.x + box.width / 2), int(box.y + box.height / 2))
             data = {**_extract_dom_node_attributes(node), "textContent": _dom_node_text(node)}
-            frame = _detect_iframe_context(await browser_session.get_selector_map(), centre)[0]
+            elements = await browser_use_link.all_elements(browser_session)
+            frame = _detect_iframe_context(elements, centre)[0]
             return data, centre, frame
 
         _run_action = tools.registry.execute_action
@@ -2780,20 +2663,12 @@ def register_custom_actions(
                         # ========================================
                         # When element_index is provided, it came from browser-use's snapshot,
                         # so the element WILL be in the selector_map (same data source).
-                        if (
-                            hasattr(browser_session, "_dom_watchdog")
-                            and browser_session._dom_watchdog
-                        ):
-                            watchdog = browser_session._dom_watchdog
-                            if hasattr(watchdog, "selector_map") and watchdog.selector_map:
-                                selector_map = watchdog.selector_map
-                                logger.info(
-                                    f"   📊 Using selector_map: {len(selector_map)} elements"
-                                )
-
-                        # Fallback to get_selector_map() if watchdog not available
-                        if not selector_map:
-                            selector_map = await browser_session.get_selector_map()
+                        selector_map = browser_use_link.current_elements(browser_session)
+                        if selector_map:
+                            logger.info(f"   📊 Using selector_map: {len(selector_map)} elements")
+                        else:
+                            # No current map: the last one the session kept
+                            selector_map = await browser_use_link.all_elements(browser_session)
                             logger.info(
                                 f"   📊 Fallback to get_selector_map(): {len(selector_map) if selector_map else 0} elements"
                             )
@@ -2904,12 +2779,8 @@ def register_custom_actions(
                 #
                 # Scaling formula: pixel_coord = (normalized_coord / 1000) * viewport_size
                 GEMINI_COORD_SPACE = 1000
-                DEFAULT_VIEWPORT = (1920, 1080)
 
-                viewport_size = (
-                    getattr(browser_session, "_original_viewport_size", None) or DEFAULT_VIEWPORT
-                )
-                viewport_w, viewport_h = viewport_size
+                viewport_w, viewport_h = browser_use_link.view_size(browser_session)
 
                 scaled_x = int((params.x / GEMINI_COORD_SPACE) * viewport_w)
                 scaled_y = int((params.y / GEMINI_COORD_SPACE) * viewport_h)
@@ -3032,7 +2903,7 @@ def register_custom_actions(
                         logger.info(
                             f"🔍 STEP A: Finding element at ({scaled_x}, {scaled_y}) from selector_map..."
                         )
-                        selector_map = await browser_session.get_selector_map()
+                        selector_map = await browser_use_link.all_elements(browser_session)
 
                         if selector_map:
                             # Log element types to verify what's indexed
@@ -3107,11 +2978,8 @@ def register_custom_actions(
 
                     # Fetch selector_map for iframe detection
                     try:
-                        if (
-                            hasattr(browser_session, "_cached_selector_map")
-                            and browser_session._cached_selector_map
-                        ):
-                            selector_map = browser_session._cached_selector_map
+                        if kept := browser_use_link.kept_elements(browser_session):
+                            selector_map = kept
                             logger.info(f"   📊 Got selector_map: {len(selector_map)} elements")
                     except Exception as e:
                         logger.debug(f"   Could not get selector_map: {e}")
@@ -3407,13 +3275,12 @@ def register_custom_actions(
                 # it has no picture, lies elsewhere. What the model NAMED, its own locator or the text,
                 # decides then, on the verifier's word. Not when it sent the element's own number (a frame's
                 # number says only where), nor when the step names a row.
+                _by_name = None
                 if (
-                    not result.get("found")
-                    and verifier_llm is not None
+                    verifier_llm is not None
                     and _step is not None
                     and _step_action is not None
                     and _is_collection is not None
-                    and (indexed is None or indexed["tagName"] in ("iframe", "frame"))
                     and params.element_id not in _completed_elements
                     and not (params.row_anchor_text or "").strip()
                     and not any(
@@ -3421,9 +3288,9 @@ def register_custom_actions(
                         for words in (params.element_description, _step["description"])
                     )
                 ):
-                    result, _its_frame = await named_pick.pick(
+                    _by_name = partial(
+                        named_pick.pick,
                         active_page,
-                        result,
                         candidate=_without_secret(params.candidate_locator, _secrets).strip(),
                         text=_without_secret(params.expected_text, _secrets).strip(),
                         action=_step_action,
@@ -3444,6 +3311,13 @@ def register_custom_actions(
                         judged=_verifier_mismatches.setdefault((params.element_id, _tab), set()),
                         clean=lambda words: _without_secret(words, _secrets),
                     )
+                _text_refused = result.pop("candidate_text_refused", False)
+                if (
+                    not result.get("found")
+                    and _by_name is not None
+                    and (indexed is None or indexed["tagName"] in ("iframe", "frame"))
+                ):
+                    result, _its_frame = await _by_name(result)
                     if result.get("found"):
                         iframe_context = _its_frame
                         params = params.model_copy(update={"element_index": None})
@@ -3781,6 +3655,29 @@ def register_custom_actions(
                                 f"{params.element_id} ({_v_cause}) — refused like a mismatch "
                                 f"(signal: element-verifier-point-only-refused)"
                             )
+                        # A list named by its first item: the model's own address was set aside for its text
+                        # alone, and the finder's pick by that text is no match. The address is asked about
+                        # once. Only for a step that reads no value: one value never gets the box around it.
+                        if (
+                            _v_refused
+                            and _v_verdict == "mismatch"
+                            and _text_refused
+                            and _by_name is not None
+                            and _locate_only
+                            and _step_action in READ_ACTIONS
+                            and _is_collection is False
+                        ):
+                            _missed = {
+                                "element_id": params.element_id,
+                                "description": params.element_description,
+                                "found": False,
+                                "coordinates": result.get("coordinates"),
+                            }
+                            _own_pick, _its_frame = await _by_name(_missed, by_text=False)
+                            if _own_pick.pop("named_match", False):
+                                result, iframe_context = _own_pick, _its_frame
+                                best_locator, _new_strong = result["best_locator"], True
+                                _v_refused, _v_verdict = False, "match"
                         if _v_refused:
                             _v_why = _v_why or (
                                 "the verifier judged it a different element"
@@ -4060,7 +3957,7 @@ def register_custom_actions(
                     _name_the_tab(result, active_page)
                     _watched = _f1_spec_action in EFFECT_ACTIONS
                     if _watched:
-                        _tabs_before = _open_tabs(browser_session)
+                        _tabs_before = browser_use_link.open_tabs(browser_session)
                         _before = await look_before(
                             active_page,
                             lambda s: _step_locator(active_page, s, iframe_context)[1],
@@ -4075,7 +3972,7 @@ def register_custom_actions(
                     _ours = _types and _element_specs[params.element_id]["enter_unasked"]
                     if _types:
                         if _ours:
-                            _tabs_before = _open_tabs(browser_session)
+                            _tabs_before = browser_use_link.open_tabs(browser_session)
                             _before = await look_before(active_page, lambda s: None)
                         await _own.about_to_type(params.element_id, active_page, iframe_context)
                     interaction_note, interaction_status, _action, _value = await _do_interaction(
@@ -4110,7 +4007,7 @@ def register_custom_actions(
                             )
                             _effect = " · then the button beside it was clicked" + _moved[0]
                             for _ in range(6 if "new tab" in _moved[0] else 0):
-                                if _open_tabs(browser_session) != _tabs_before:
+                                if browser_use_link.open_tabs(browser_session) != _tabs_before:
                                     break
                                 await asyncio.sleep(0.05)
                             _note_the_opener(
@@ -4119,7 +4016,7 @@ def register_custom_actions(
                     if _watched and interaction_status in ("auto_ok", "auto_partial"):
                         # Playwright's click, unlike browser-use's, does not wait for the tab a link opens
                         for _ in range(6 if _tabs_before and _interaction_index is None else 0):
-                            if _open_tabs(browser_session) != _tabs_before:
+                            if browser_use_link.open_tabs(browser_session) != _tabs_before:
                                 break
                             await asyncio.sleep(0.05)
                         _effect, _effect_log = await seen_after(

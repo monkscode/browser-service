@@ -10,13 +10,15 @@ at that point hits, through frames and shadow roots. An element something else r
 It holds for our own click and typing events and for the agent's.
 
 Referenced by: browser_service/tasks/workflow.py (before the browser session is made).
-Depends on: browser-use's DefaultActionWatchdog._check_element_occlusion (private: tests/test_agent/test_real_click.py
-goes red on a bump that changes it).
+Depends on: browser/browser_use_link.py; browser-use's DefaultActionWatchdog._check_element_occlusion (private:
+tests/test_agent/test_real_click.py goes red on a bump that changes it).
 """
 
 import functools
 import inspect
 import logging
+
+from browser_service.browser.browser_use_link import cdp_call
 
 logger = logging.getLogger(__name__)
 
@@ -45,24 +47,23 @@ _HITS_JS = """function (el) {
 async def _reached(backend_node_id, x, y, cdp_session) -> bool | None:
     """True when a mouse click at ``x``, ``y`` of the session's page lands on the element; None when the page changed in
     between. Raises when it cannot be read."""
-    send, session = cdp_session.cdp_client.send, cdp_session.session_id
-    view = (await send.Page.getLayoutMetrics(session_id=session))["cssLayoutViewport"]
+    view = (await cdp_call(cdp_session, "Page.getLayoutMetrics"))["cssLayoutViewport"]
     # getNodeForLocation takes whole pixels of the document, not of the window
-    hit = await send.DOM.getNodeForLocation(
-        params={"x": round(x + view["pageX"]), "y": round(y + view["pageY"])}, session_id=session
-    )
+    at = {"x": round(x + view["pageX"]), "y": round(y + view["pageY"])}
+    hit = await cdp_call(cdp_session, "DOM.getNodeForLocation", at)
     node, element = [
-        (await send.DOM.resolveNode(params={"backendNodeId": n}, session_id=session))["object"]
+        (await cdp_call(cdp_session, "DOM.resolveNode", {"backendNodeId": n}))["object"]
         for n in (hit["backendNodeId"], backend_node_id)
     ]
-    answer = await send.Runtime.callFunctionOn(
-        params={
+    answer = await cdp_call(
+        cdp_session,
+        "Runtime.callFunctionOn",
+        {
             "objectId": node["objectId"],
             "functionDeclaration": _HITS_JS,
             "arguments": [{"objectId": element["objectId"]}],
             "returnByValue": True,
         },
-        session_id=session,
     )
     return answer["result"].get("value")
 

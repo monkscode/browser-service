@@ -12,7 +12,7 @@ Tests:
   _dom_node_text: preferred accessor / fallback / None-defaulting / neither present
   _detect_iframe_context: inside/outside/by-name/ordinal/empty
   _extract_cdp_host_port: standard / no devtools
-  _get_cdp_url_from_session: direct / client / search / None / no shared-state side-effects
+  cdp_url_of: direct / client / search / None / no shared-state side-effects
   _CDP_URL_PATTERN: valid / invalid patterns
 """
 
@@ -506,41 +506,41 @@ class TestCdpUrlHelpers:
 
     def test_extract_cdp_host_port(self):
         """Extracts ws://host:port from full CDP URL."""
-        from browser_service.agent.registration import _extract_cdp_host_port
+        from browser_service.browser.browser_use_link import _extract_cdp_host_port
 
         result = _extract_cdp_host_port("ws://127.0.0.1:9222/devtools/browser/abc-123")
         assert result == "ws://127.0.0.1:9222"
 
     def test_extract_cdp_host_port_no_devtools(self):
         """URL without /devtools/ returns as-is."""
-        from browser_service.agent.registration import _extract_cdp_host_port
+        from browser_service.browser.browser_use_link import _extract_cdp_host_port
 
         result = _extract_cdp_host_port("ws://localhost:9222")
         assert result == "ws://localhost:9222"
 
     def test_get_cdp_url_direct(self):
         """Strategy 1: Direct cdp_url attribute."""
-        from browser_service.agent.registration import _get_cdp_url_from_session
+        from browser_service.browser.browser_use_link import cdp_url_of
 
         session = MagicMock()
         session.cdp_url = "ws://127.0.0.1:9222/devtools/browser/abc"
-        result = _get_cdp_url_from_session(session)
+        result = cdp_url_of(session)
         assert result == session.cdp_url
 
     def test_get_cdp_url_from_client(self):
         """Strategy 2: cdp_client.url attribute."""
-        from browser_service.agent.registration import _get_cdp_url_from_session
+        from browser_service.browser.browser_use_link import cdp_url_of
 
         session = MagicMock(spec=["cdp_client"])
         session.cdp_url = None  # Force strategy 1 to skip
         del session.cdp_url
         session.cdp_client = MagicMock()
         session.cdp_client.url = "ws://127.0.0.1:9333/devtools/browser/xyz"
-        result = _get_cdp_url_from_session(session)
+        result = cdp_url_of(session)
         assert result == "ws://127.0.0.1:9333/devtools/browser/xyz"
 
     def test_get_cdp_url_does_not_write_shared_cleanup_globals(self):
-        """_get_cdp_url_from_session must not mutate module-level globals in cleanup.py.
+        """cdp_url_of must not mutate module-level globals in cleanup.py.
 
         In concurrent mode, _store_cdp_port_for_cleanup() had 'last writer wins'
         semantics: any task resolving its CDP URL could overwrite _tracked_cdp_port
@@ -550,7 +550,7 @@ class TestCdpUrlHelpers:
         The function is now a pure reader — it returns the URL without side-effects.
         """
         import browser_service.browser.cleanup as cleanup_mod
-        from browser_service.agent.registration import _get_cdp_url_from_session
+        from browser_service.browser.browser_use_link import cdp_url_of
 
         # Reset global state to a known baseline
         original_port = cleanup_mod._tracked_cdp_port
@@ -560,14 +560,14 @@ class TestCdpUrlHelpers:
         try:
             session = MagicMock()
             session.cdp_url = "ws://127.0.0.1:9222/devtools/browser/abc"
-            _get_cdp_url_from_session(session)
+            cdp_url_of(session)
 
             # Globals must be untouched
             assert cleanup_mod._tracked_cdp_port == "sentinel-port", (
-                "_get_cdp_url_from_session must not write to cleanup._tracked_cdp_port"
+                "cdp_url_of must not write to cleanup._tracked_cdp_port"
             )
             assert cleanup_mod._tracked_browser_pid == 99999, (
-                "_get_cdp_url_from_session must not write to cleanup._tracked_browser_pid"
+                "cdp_url_of must not write to cleanup._tracked_browser_pid"
             )
         finally:
             cleanup_mod._tracked_cdp_port = original_port
@@ -575,20 +575,20 @@ class TestCdpUrlHelpers:
 
     def test_get_cdp_url_none_session(self):
         """None session → None."""
-        from browser_service.agent.registration import _get_cdp_url_from_session
+        from browser_service.browser.browser_use_link import cdp_url_of
 
-        assert _get_cdp_url_from_session(None) is None
+        assert cdp_url_of(None) is None
 
     def test_cdp_url_pattern_valid(self):
         """CDP URL regex matches valid WebSocket DevTools URLs."""
-        from browser_service.agent.registration import _CDP_URL_PATTERN
+        from browser_service.browser.browser_use_link import _CDP_URL_PATTERN
 
         assert _CDP_URL_PATTERN.match("ws://127.0.0.1:9222/devtools/browser/abc")
         assert _CDP_URL_PATTERN.match("wss://host:443/devtools/browser/xyz")
 
     def test_cdp_url_pattern_invalid(self):
         """CDP URL regex rejects non-CDP strings."""
-        from browser_service.agent.registration import _CDP_URL_PATTERN
+        from browser_service.browser.browser_use_link import _CDP_URL_PATTERN
 
         assert _CDP_URL_PATTERN.match("http://localhost:9222") is None
         assert _CDP_URL_PATTERN.match("not-a-url") is None
@@ -629,7 +629,7 @@ class TestNoCacheGlobals:
         This function was removed because it wrote to module-level globals in
         cleanup.py (_tracked_cdp_port, _tracked_browser_pid). Under concurrent
         load the 'last writer wins', causing one task's cleanup to target another
-        task's browser. _get_cdp_url_from_session is now a pure reader.
+        task's browser. cdp_url_of is now a pure reader.
         """
         import browser_service.agent.registration as reg
 

@@ -699,6 +699,194 @@ async def test_the_same_words_again():
         assert await run.next() == {"idle_enter": True}
 
 
+# ---- our time ends, or an error comes, around the click ----
+
+
+async def held(*_args, **_more):
+    await asyncio.sleep(60)
+
+
+async def broken(*_args, **_more):
+    raise RuntimeError("the page went away")
+
+
+def counts(does="", more=""):
+    """A form that counts how often it is sent."""
+    form = f'<form onsubmit="{COUNT} {does}; return false"><input id=q><button id=go>Send</button></form>'
+    return around(form) + more
+
+
+async def our_click_stands(run):
+    assert await run.type() == "clicked"
+    assert await run.page.evaluate("window.n") == 1
+    answer = (await run.own.answers())["elem_1"]
+    assert answer["own_step"]["action"] == "click" and "idle_enter" not in answer
+
+
+@pytest.mark.parametrize(
+    "does, read_s",
+    [
+        ("", 1.5),
+        # no answer to the click itself nor to any read, up to our limit
+        ("const t = Date.now(); while (Date.now() - t < 5000)", 30),
+        ("setTimeout(() => { const t = Date.now(); while (Date.now() - t < 5000); }, 200)", 30),
+    ],
+    ids=["watching", "clicking", "reading"],
+)
+async def test_a_click_stands_when_our_time_ends_after_it(monkeypatch, does, read_s):
+    """It was sent and the page shows nothing yet: an Enter would send the form again."""
+    monkeypatch.setattr(own_step, "_SEND_S", 4)
+    monkeypatch.setattr(own_step, "_SENT_S", 30)
+    monkeypatch.setattr(own_step, "_READ_S", read_s)
+    async with open_page(counts(does)) as page:
+        await our_click_stands(Run(page))
+
+
+@pytest.mark.parametrize("then", [held, broken], ids=["limit", "error"])
+async def test_a_click_stands_when_nothing_works_right_after_it(monkeypatch, then):
+    """Between the click and the first read of the page."""
+    monkeypatch.setattr(own_step, "_SEND_S", 4)
+    async with open_page(counts()) as page:
+        run = Run(page)
+        click = own_step._click_once
+
+        async def and_then(*args, **how):
+            await click(*args, **how)
+            run.own._look = then
+
+        monkeypatch.setattr(own_step, "_click_once", and_then)
+        await our_click_stands(run)
+
+
+async def test_a_click_stands_when_our_time_ends_in_its_dialog(monkeypatch):
+    monkeypatch.setattr(own_step, "_SEND_S", 4)
+    monkeypatch.setattr(own_step, "_READ_S", 30)
+    async with open_page(counts("alert('Thank you')")) as page:
+        run, opened = Run(page), []
+
+        def answered_late(dialog):
+            run.own.dialog()
+            opened.append(dialog)
+
+        page.on("dialog", answered_late)
+        assert await run.type() == "clicked"
+        await opened[0].accept()
+        assert await page.evaluate("window.n") == 1
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        counts().replace("<button", "<button disabled"),
+        counts(more="<div id=lid style='position:fixed;inset:0'></div>"),
+    ],
+    ids=["disabled", "covered"],
+)
+async def test_the_enter_stays_when_our_time_ends_before_the_button_is_free(monkeypatch, html):
+    """The click waits for it and was never sent. It is not sent later either, behind the Enter."""
+    monkeypatch.setattr(own_step, "_SEND_S", 3.5)
+    async with open_page(html) as page:
+        run = Run(page)
+        assert await run.type() == ""
+        await page.evaluate("() => { go.disabled = false; window.lid?.remove(); }")
+        await asyncio.sleep(1)
+        assert await page.evaluate("window.n") is None
+        assert await run.enter() is True
+        assert await page.evaluate("window.n") == 1
+
+
+@pytest.mark.parametrize("dialog", [False, True])
+async def test_the_enter_stays_when_our_time_ends_before_the_click(monkeypatch, dialog):
+    """The search for the button's address takes all of it, or a dialog of the typing stands open."""
+    monkeypatch.setattr(own_step, "_SEND_S", 3)
+    opens = "<script>q.oninput = () => setTimeout(() => alert('Tip'), 300)</script>"
+    async with open_page(counts(more=opens if dialog else "")) as page:
+        run, opened = Run(page), []
+
+        def answered_late(box):
+            run.own.dialog()
+            opened.append(box)
+
+        page.on("dialog", answered_late)
+        if not dialog:
+            run.own._address = held
+        assert await run.type() == ""
+        for box in opened:
+            await box.accept()
+        assert len(opened) == dialog and await page.evaluate("window.n") is None
+        assert await run.enter() is True
+        assert await page.evaluate("window.n") == 1
+        assert "own_step" not in await run.next()
+
+
+async def test_no_click_when_only_the_last_half_second_is_left(monkeypatch):
+    """Our own limit would cut it short, and a click that never went out would count as one."""
+    monkeypatch.setattr(own_step, "_SEND_S", 3)
+    async with open_page(counts()) as page:
+        run = Run(page)
+        look, click = run.own._look, own_step._click_once
+
+        async def slow(*args):
+            if run.own._watch and run.own._watch.ends:
+                await asyncio.sleep(run.own._watch.ends - own_step.time.monotonic() - 0.3)
+            return await look(*args)
+
+        run.own._look = slow
+        monkeypatch.setattr(own_step, "_click_once", held)
+        assert await run.type() == ""
+        run.own._look = look
+        monkeypatch.setattr(own_step, "_click_once", click)
+        assert await run.enter() is True
+        assert await page.evaluate("window.n") == 1
+
+
+@pytest.mark.parametrize("then", [None, held, broken], ids=["gone", "limit", "error"])
+async def test_the_enter_stays_when_the_field_is_lost_after_a_click_that_did_nothing(
+    monkeypatch, then
+):
+    """The page was read and shows nothing new: that the field cannot take the focus back does not make it a click.
+    What the page shows later still does."""
+    monkeypatch.setattr(own_step, "_SEND_S", 6)
+    late = f"setTimeout(() => {{ {THANKS} }}, 7000)"
+    async with open_page(counts(f"{'' if then else 'q.remove();'} {late}")) as page:
+        run = Run(page)
+        field = run.own._field
+
+        async def lost(watch):
+            return await (then if then and watch.sent else field)(watch)
+
+        run.own._field = lost
+        assert await run.type() == ""
+        assert await run.own.before("wait", {}, None) == ""
+        await page.get_by_text("Thanks").wait_for()
+        assert await run.enter() is False
+        assert (await run.next())["own_step"]["action"] == "click"
+        assert await page.evaluate("window.n") == 1
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["typing", "clicking"])
+async def test_a_field_drawn_anew_at_another_address(late):
+    """Its button is not clicked and the Enter stays (5 of 68 recorded searches), also when that comes right before
+    the click."""
+    draw = "f.outerHTML = f.outerHTML.replace('id=\"q\"', 'id=q2')"
+    html = counts(more=f"<script>q.oninput = () => setTimeout(() => {{ {draw} }}, 200)</script>")
+    if late:
+        html = counts()
+    async with open_page(html.replace("<form", "<form id=f")) as page:
+        run = Run(page)
+        address = run.own._address
+
+        async def then_drawn_anew(*args):
+            step = await address(*args)
+            await page.evaluate(f"() => {{ {draw} }}")
+            return step
+
+        run.own._address = then_drawn_anew
+        assert await run.type() == ""
+        assert await page.locator("#q2").count() == 1
+        assert await page.evaluate("window.n") is None
+
+
 # ---- the page answers the typing ----
 
 ROWS = "<table><thead><tr><th>Name</th></tr></thead><tbody id=list><tr><td>Red cap</td></tr><tr><td>Red dress</td></tr></tbody></table>"

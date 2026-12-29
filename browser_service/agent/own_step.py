@@ -24,8 +24,8 @@ added. Anything unclear adds nothing: the test is as it was before.
 owner, 28 Dec 2026). Right after our typing WE do what the test will do, so that every later element is looked for on
 the page the test will see: nothing when the plan clicks the button itself next, or when the rows on the page answered
 the typing already (``action: none``); else a click on the field's own button (``action: click``), when the page then shows
-that it worked, something was sent, or the page cannot be read any more. No such button, or none of these: the agent is
-told to press Enter, and all of the above holds.
+that it worked, something was sent, the page cannot be read any more, or our time ends before we know. No such button,
+or none of these: the agent is told to press Enter, and all of the above holds.
 
 The button's address comes from our own finder before the click, and ships only when it lands on the clicked element.
 
@@ -404,6 +404,9 @@ class _Watch:
     button: Any = None  # the one the plan clicks next, as ``send`` saw it
     # (step, page, its content) of our own click that showed nothing yet
     sent: tuple[dict, dict, str] | None = None
+    ends: float = 0.0  # when the time of ``send`` is over
+    # the step of our click from the moment it goes out until we know that it did nothing: an end in between lets it stand
+    clicking: dict | None = None
     enter: dict | None = None  # the page before the plan's Enter
     enter_at: float = 0.0
     idle: bool | None = None  # did that Enter change nothing on the page? None: not known
@@ -527,14 +530,18 @@ class OwnSteps:
         ):
             return ""
         done, why = "", "there is no plain button for it"
+        watch.ends = time.monotonic() + _SEND_S
         try:
             done, why = await asyncio.wait_for(self._send(watch), _SEND_S)
         except Exception as e:  # noqa: BLE001 — the page moved on, or closed
             why = f"the page could not be read ({type(e).__name__})"
+            if watch.clicking:
+                self._clicked(watch, watch.clicking)
+                done = "clicked"
         if watch.unclear == "a dialog opened" and not done:
             watch.unclear = ""  # no act of the agent's opened it: the Enter is still to be tried
         logger.info(
-            f"   ↵ {element_id}: the request asks for no Enter: {done or 'it stays, ' + why} "
+            f"   ↵ {element_id}: the request asks for no Enter: {done or 'it stays'}{why and ', ' + why} "
             f"(signal: enter-{'dropped' if done else 'stays'})"
         )
         return done
@@ -590,7 +597,8 @@ class OwnSteps:
         return await self._mark.evaluate(_CONTENT_JS, [watch.field, keep])
 
     async def _click(self, watch: _Watch, button, first_text: str) -> tuple[str, str]:
-        """Click the button as the test does. It is a step only when `_clicked_once` lets the click stand."""
+        """Click the button as the test does. It is a step only when `_clicked_once` lets the click stand, or
+        ``send`` when it is cut short."""
         page, iframe = watch.page, watch.iframe
         data, box = await button.evaluate(ELEMENT_DATA_JS), await button.bounding_box()
         centre = (int(box["x"] + box["width"] / 2), int(box["y"] + box["height"] / 2))
@@ -628,11 +636,17 @@ class OwnSteps:
         read at the end (frozen or gone): it stands without any other proof, as an Enter behind it would send the same
         thing twice."""
         page, iframe = watch.page, watch.iframe
+        # Playwright gives up before our own time ends, as only its error tells whether the click went out
+        left = (watch.ends - time.monotonic()) * 1000 - 500
+        if left < 1:
+            return "", "our time ended before the click"
+        watch.clicking = step
         try:
             # the very button that was looked at, never another one its address leads to by now
             # no_wait_after: a slow server must not make a click that landed look like one that did not
-            await _click_once(button, timeout=_CLICK_MS, no_wait_after=True)
+            await _click_once(button, timeout=min(_CLICK_MS, left), no_wait_after=True)
         except Exception as e:  # noqa: BLE001 — nothing was clicked as it is covered or disabled or gone
+            watch.clicking = None
             await (await self._field(watch)).focus()  # it may be drawn anew
             return "", f"its button could not be clicked ({type(e).__name__})"
         end = time.monotonic() + _SENT_S
@@ -652,6 +666,7 @@ class OwnSteps:
             ):
                 break
             if time.monotonic() > end:
+                watch.clicking = None
                 if now and not restless:
                     watch.sent = (step, now, text)
                 field = await self._field(watch)

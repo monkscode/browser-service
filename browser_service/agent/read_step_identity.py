@@ -86,8 +86,8 @@ Everything uncertain reads UNKNOWN and keeps the reject — the opposite of
 _identity_mismatch's own unknown-means-accept rule, on purpose.
 
 Referenced by: browser_service.agent.actions.find_unique_locator_action
-Depends on: browser-use BrowserSession (_dom_watchdog.selector_map,
-get_or_create_cdp_session), a Playwright Page
+Depends on: browser_service.browser.browser_use_link (the current element list,
+the CDP connection), a Playwright Page
 """
 
 import asyncio
@@ -96,6 +96,8 @@ import logging
 import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, Optional, Set, Tuple
+
+from browser_service.browser.browser_use_link import cdp_call, cdp_session_of, current_elements
 
 logger = logging.getLogger(__name__)
 
@@ -301,7 +303,7 @@ async def _light_dom_ancestors(
     for a candidate outside its document tree (the top child of a shadow root has
     no parentElement; that candidate already reads unknown); for anything else it
     means the walk broke, not that the candidate has no ancestors."""
-    ancestors = await _cdp(
+    ancestors = await cdp_call(
         cdp_session,
         "Runtime.callFunctionOn",
         {"functionDeclaration": _ANCESTORS_FN, "objectId": candidate_object, "objectGroup": group},
@@ -309,7 +311,7 @@ async def _light_dom_ancestors(
     array_object_id = (ancestors.get("result") or {}).get("objectId")
     if not array_object_id:
         raise RuntimeError("ancestor walk returned no array object")
-    props = await _cdp(
+    props = await cdp_call(
         cdp_session, "Runtime.getProperties", {"objectId": array_object_id, "ownProperties": True}
     )
     ancestor_object_ids = [
@@ -322,7 +324,10 @@ async def _light_dom_ancestors(
             return set(), False
         raise RuntimeError("ancestor walk found no ancestors for a non-<html> candidate")
     described = await asyncio.gather(
-        *(_cdp(cdp_session, "DOM.describeNode", {"objectId": oid}) for oid in ancestor_object_ids)
+        *(
+            cdp_call(cdp_session, "DOM.describeNode", {"objectId": oid})
+            for oid in ancestor_object_ids
+        )
     )
     ancestor_ids: Set[int] = set()
     hosts_shadow = False
@@ -367,45 +372,15 @@ def _backend_id(value: Any) -> Optional[int]:
     return value
 
 
-def _watchdog_selector_map(browser_session) -> Optional[Dict[Any, Any]]:
-    """The map the agent's index came from. Never get_selector_map(): in browser-use
-    0.13.7 a scroll's clear_cache() only rebinds the watchdog's selector_map to None
-    (browser/watchdogs/dom_watchdog.py:848-850), while the session's
-    _cached_selector_map still holds the pre-scroll dict (browser/session.py:2474),
-    and get_selector_map() returns that cached dict first (session.py:2716-2721).
-    Nothing is rebuilt or renumbered, but after a scroll that dict no longer
-    matches the page. K reads the watchdog's map, so after a scroll it sees "no
-    selector map" and fails closed (Review Focus 1)."""
-    watchdog = getattr(browser_session, "_dom_watchdog", None)
-    selector_map = getattr(watchdog, "selector_map", None)
-    if isinstance(selector_map, dict) and selector_map:
-        return selector_map
-    return None
-
-
-async def _cdp(cdp_session, method: str, params: Dict[str, Any]) -> Dict[str, Any]:
-    """Fail closed on a page-JS error: a CDP response that carries ``exceptionDetails``
-    (e.g. a throwing evaluated function) is NOT a successful result — Runtime domain
-    calls return HTTP-success with the thrown Error object standing in for the return
-    value, which a caller reading it as an array/object would silently misread as
-    empty/false rather than as a broken read."""
-    domain, name = method.split(".", 1)
-    call = getattr(getattr(cdp_session.cdp_client.send, domain), name)
-    result = await call(params=params, session_id=cdp_session.session_id)
-    if isinstance(result, dict) and result.get("exceptionDetails"):
-        raise RuntimeError(f"{method} raised: {result['exceptionDetails']!r}")
-    return result
-
-
 async def _any_disconnected(cdp_session, backend_ids: Iterable[int], group: str) -> bool:
     """True when any of these nodes is gone or detached. A failed resolve counts as gone."""
 
     async def connected(backend_id: int) -> bool:
         try:
-            resolved = await _cdp(
+            resolved = await cdp_call(
                 cdp_session, "DOM.resolveNode", {"backendNodeId": backend_id, "objectGroup": group}
             )
-            answer = await _cdp(
+            answer = await cdp_call(
                 cdp_session,
                 "Runtime.callFunctionOn",
                 {
@@ -430,11 +405,11 @@ async def _resolve_indexed(
     node's OWN world (see _MAIN_FRAME_FN). A failed resolve leaves the argument
     null, which clause 5 rejects."""
     with contextlib.suppress(Exception):
-        resolved = await _cdp(
+        resolved = await cdp_call(
             cdp_session, "DOM.resolveNode", {"backendNodeId": indexed_id, "objectGroup": group}
         )
         resolved_object_id = resolved["object"]["objectId"]
-        frame_check = await _cdp(
+        frame_check = await cdp_call(
             cdp_session,
             "Runtime.callFunctionOn",
             {
@@ -477,7 +452,7 @@ async def _read(page, browser_session, element_data, candidate_locator) -> ReadI
     indexed_id = _backend_id((element_data or {}).get("backendNodeId"))
     if indexed_id is None:
         return ReadIdentityFacts(unknown=("no backend id for the indexed node",))
-    selector_map = _watchdog_selector_map(browser_session)
+    selector_map = current_elements(browser_session)
     if selector_map is None:
         return ReadIdentityFacts(unknown=("no selector map",))
     indexed_entries = [
@@ -493,14 +468,14 @@ async def _read(page, browser_session, element_data, candidate_locator) -> ReadI
     ]
     ua_map_node = _map_node_in_user_agent_root(same_target)
 
-    cdp_session = await browser_session.get_or_create_cdp_session(target_id=target_id, focus=False)
+    cdp_session = await cdp_session_of(browser_session, target_id)
     name = _GLOBAL_PREFIX + uuid.uuid4().hex
     group = "bs-read-identity-" + uuid.uuid4().hex[:8]
     try:
         await page.locator(candidate_locator).evaluate(
             "(el, n) => { window[n] = el; }", name, timeout=_PARK_TIMEOUT_MS
         )
-        parked = await _cdp(
+        parked = await cdp_call(
             cdp_session,
             "Runtime.evaluate",
             {"expression": f"window[{name!r}]", "objectGroup": group},
@@ -510,7 +485,7 @@ async def _read(page, browser_session, element_data, candidate_locator) -> ReadI
             return ReadIdentityFacts(
                 unknown=("the candidate is not reachable on the indexed node's target",)
             )
-        described = await _cdp(cdp_session, "DOM.describeNode", {"objectId": candidate_object})
+        described = await cdp_call(cdp_session, "DOM.describeNode", {"objectId": candidate_object})
         node = described.get("node") or {}
         candidate_id = _backend_id(node.get("backendNodeId"))
         candidate_tag = (node.get("nodeName") or "").lower()
@@ -528,7 +503,7 @@ async def _read(page, browser_session, element_data, candidate_locator) -> ReadI
             cdp_session, indexed_id, group
         )
         indexed_tag = ((element_data or {}).get("tagName") or "").lower()
-        answer = await _cdp(
+        answer = await cdp_call(
             cdp_session,
             "Runtime.callFunctionOn",
             {
@@ -600,6 +575,6 @@ async def _read(page, browser_session, element_data, candidate_locator) -> ReadI
             )
         with contextlib.suppress(Exception):
             await asyncio.wait_for(
-                _cdp(cdp_session, "Runtime.releaseObjectGroup", {"objectGroup": group}),
+                cdp_call(cdp_session, "Runtime.releaseObjectGroup", {"objectGroup": group}),
                 timeout=_CLEANUP_TIMEOUT_S,
             )

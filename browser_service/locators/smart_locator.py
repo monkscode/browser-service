@@ -20,6 +20,7 @@ from browser_service.locators.frame_locator import (
     strip_frame,
 )
 from browser_service.locators.hidden_value import (
+    HIDES_TEXT_JS,
     HIDES_VALUE_JS,
     hides_value,
     node_hides_value,
@@ -499,11 +500,18 @@ async def validate_semantic_match(
                     const h = """
                 + HIDES_VALUE_JS
                 + """(el);
-                    const tc = h ? '' : (el.textContent || '').trim();
+                    // nor does what holds one: its text is read without the marked parts
+                    const holds = (n) => !!n.querySelector('[nlrf-secret]');
+                    const textOf = (n) => {
+                        const c = holds(n) ? n.cloneNode(true) : n;
+                        if (c !== n) c.querySelectorAll('[nlrf-secret]').forEach(m => m.remove());
+                        return (c.textContent || '').trim();
+                    };
+                    const tc = h ? '' : textOf(el);
                     const doc = el.ownerDocument;
                     const labelText = el.labels
                         ? Array.from(el.labels)
-                            .map(l => (l.textContent || '').trim())
+                            .map(textOf)
                             .join(' ')
                         : '';
                     const labelledbyText = (el.getAttribute('aria-labelledby') || '')
@@ -511,13 +519,13 @@ async def validate_semantic_match(
                         .filter(Boolean)
                         .map(id => {
                             const n = doc.getElementById(id);
-                            return n ? (n.textContent || '').trim() : '';
+                            return n && !n.closest('[nlrf-secret]') ? textOf(n) : '';
                         })
                         .join(' ');
                     return {
                         textContent: tc.slice(0, 500),
                         textContentLength: tc.length,
-                        innerText: h ? '' : (el.innerText || '').trim().slice(0, 500),
+                        innerText: h || holds(el) ? '' : (el.innerText || '').trim().slice(0, 500),
                         placeholder: el.getAttribute('placeholder') || '',
                         ariaLabel: el.getAttribute('aria-label') || '',
                         value: h ? '' : (el.value || ''),
@@ -2372,7 +2380,7 @@ async def _get_element_accessibility_info(search_context, x: float, y: float) ->
                 
                 // 5. For buttons/links, use text content (never inside a hidden-value element, D16)
                 if (!accessibleName && !"""
-            + HIDES_VALUE_JS
+            + HIDES_TEXT_JS
             + """(element)) {
                     const interactiveRoles = ['button', 'link', 'tab', 'menuitem', 'option'];
                     if (interactiveRoles.includes(role) || ['BUTTON', 'A'].includes(element.tagName)) {
@@ -5195,6 +5203,9 @@ async def find_unique_locator_at_coordinates(
                 const hid = """
             + HIDES_VALUE_JS
             + """(element);
+                const hidText = """
+            + HIDES_TEXT_JS
+            + """(element);
 
                 // Get all attributes
                 const attrs = {};
@@ -5227,8 +5238,8 @@ async def find_unique_locator_at_coordinates(
                     id: element.id || '',
                     name: element.name || '',
                     className: element.className || '',
-                    textContent: hid ? '' : element.textContent?.trim().substring(0, 100) || '',
-                    innerText: hid ? '' : element.innerText?.trim().substring(0, 100) || '',
+                    textContent: hidText ? '' : element.textContent?.trim().substring(0, 100) || '',
+                    innerText: hidText ? '' : element.innerText?.trim().substring(0, 100) || '',
                     value: hid ? '' : element.value || '',
                     placeholder: element.placeholder || '',
                     title: element.title || '',

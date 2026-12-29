@@ -13,7 +13,7 @@ Tests:
   _find_smallest_containing_element: smallest containing box wins, page wrappers
       over 80% of viewport are skipped, skip_tag, zero-area and non-containing
       elements, missing absolute_position, empty inputs
-  _get_cdp_url_from_session: the three fallback strategies, pattern rejection,
+  cdp_url_of: the three fallback strategies, pattern rejection,
       and exceptions raised by each strategy
   _strip_rf_select_prefix: RF strategy prefixes stripped, multi-word option text
       left intact
@@ -28,12 +28,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from browser_service.agent.registration import (
-    _extract_cdp_host_port,
     _find_smallest_containing_element,
-    _get_cdp_url_from_session,
     _strip_rf_select_prefix,
     _wait_for_page_stability,
 )
+from browser_service.browser.browser_use_link import _extract_cdp_host_port, cdp_url_of
 
 
 class Pos:
@@ -150,7 +149,7 @@ class TestGetCdpUrlFromSession:
         session = MagicMock(spec=["cdp_url"])
         session.cdp_url = VALID_CDP
 
-        assert _get_cdp_url_from_session(session) == VALID_CDP
+        assert cdp_url_of(session) == VALID_CDP
 
     def test_strategy_2_cdp_client_url(self):
         """Falls back to cdp_client.url when cdp_url is absent."""
@@ -158,7 +157,7 @@ class TestGetCdpUrlFromSession:
         session.cdp_client = MagicMock(spec=["url"])
         session.cdp_client.url = VALID_CDP
 
-        assert _get_cdp_url_from_session(session) == VALID_CDP
+        assert cdp_url_of(session) == VALID_CDP
 
     def test_strategy_3_attribute_scan(self):
         """Last resort: any public string attribute matching the DevTools pattern."""
@@ -166,14 +165,14 @@ class TestGetCdpUrlFromSession:
         class SessionWithOddAttribute:
             some_endpoint = VALID_CDP
 
-        assert _get_cdp_url_from_session(SessionWithOddAttribute()) == VALID_CDP
+        assert cdp_url_of(SessionWithOddAttribute()) == VALID_CDP
 
     def test_rejects_non_devtools_url(self):
         """A plain http URL is not a CDP endpoint and must not be returned."""
         session = MagicMock(spec=["cdp_url"])
         session.cdp_url = "http://127.0.0.1:9222/"
 
-        assert _get_cdp_url_from_session(session) is None
+        assert cdp_url_of(session) is None
 
     def test_raising_cdp_url_property_falls_through(self):
         """A strategy-1 read that raises must not abort the chain.
@@ -191,7 +190,7 @@ class TestGetCdpUrlFromSession:
 
             other = VALID_CDP
 
-        assert _get_cdp_url_from_session(Session()) == VALID_CDP
+        assert cdp_url_of(Session()) == VALID_CDP
 
     def test_raising_cdp_client_property_falls_through(self):
         """Strategy 2 must survive the same way — this is the live hazard.
@@ -208,7 +207,7 @@ class TestGetCdpUrlFromSession:
 
             other = VALID_CDP
 
-        assert _get_cdp_url_from_session(Session()) == VALID_CDP
+        assert cdp_url_of(Session()) == VALID_CDP
 
     def test_missing_attributes_do_fall_through(self):
         """The fall-through that does work: absent attributes, not raising ones."""
@@ -216,15 +215,15 @@ class TestGetCdpUrlFromSession:
         class Session:
             other = VALID_CDP
 
-        assert _get_cdp_url_from_session(Session()) == VALID_CDP
+        assert cdp_url_of(Session()) == VALID_CDP
 
     def test_none_session(self):
         """No session means no URL."""
-        assert _get_cdp_url_from_session(None) is None
+        assert cdp_url_of(None) is None
 
     def test_nothing_found(self):
         """Exhausting all three strategies returns None rather than raising."""
-        assert _get_cdp_url_from_session(MagicMock(spec=[])) is None
+        assert cdp_url_of(MagicMock(spec=[])) is None
 
     def test_host_port_extraction_for_logging(self):
         """Log lines carry the endpoint without the browser UUID path."""

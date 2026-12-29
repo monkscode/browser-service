@@ -11,7 +11,7 @@ the row the step names, each also as "the visible one"; for words that stand sev
 among those; then the structural address (``structural_address``, the read rule's builder); then what is
 likely to change; the place among its siblings and the full path come last. In a shadow root, where no path
 works, the place among the siblings is the last word. A wait keeps the words it waits for first; a read
-never gets an address that holds the value it reads.
+gets an address that holds the value it reads only in a named row, and the read rule replaces it there.
 
 It took the place of the 18 coordinate strategies and of "role and name at the point" (26 Dec 2026).
 
@@ -385,7 +385,8 @@ async def _best(
         for text in (words, direct) if len(direct) >= sl.MIN_TEXT_LENGTH else (words,):
             if found := await builder.waited(text):
                 return found
-    # The step names the row: its cell may be told by its text.
+    # The step names the row: its cell may be told by its text. The read rule (apply_read_target_policy) then
+    # keeps the row and takes the text out.
     if read and builder.row and by_words:
         if found := await builder.first([by_words], STABLE, True):
             return found

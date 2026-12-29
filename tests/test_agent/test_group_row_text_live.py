@@ -199,7 +199,8 @@ async def test_a_group_that_holds_one_item_now(flag):
 
 # --- a real row: as before the rule (every locator below is what 1.0.81 ships) ---
 
-EDIT = 'tr:has-text("Smith") >> text="edit"'
+# "all links in the first row": the step counts, so its place stays; a read never ships the text it reads
+EDIT = "tbody > tr >> nth=0 >> td.ac:nth-of-type(3) > a:nth-of-type(1)"
 FIRST_CELL = "tbody > tr >> nth=0 >> td.ln"
 OF_SMITH = "all links in the row of Smith"
 ROWS = {

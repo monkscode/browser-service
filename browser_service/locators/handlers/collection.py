@@ -1,115 +1,53 @@
 """
-Collection element detection and locator generation.
+The one place that finds a group: the rows of a table, the items of a list, cards.
 
-Handles repeatable collections — table rows (`<tr>`), list items (`<li>`),
-cards, and other class-pattern collections — for which the locator pipeline
-must produce a multi-element selector that Robot Framework iterates over.
-
-Public functions:
-    find_locator(...) -> Optional[dict]                                             (async)
-        Standard handler entry point — see Section 7 of
-        docs/ELEMENT_TYPE_CLASSIFIER_ARCHITECTURE.md.
-    _is_collection_element(element_data, element_description) -> bool
-    _extract_collection_class(element_data) -> Optional[str]
-    _find_collection_locator(page, element_data, collection_class) -> Optional[str]   (async)
-    _find_collection_by_text_traversal(page, expected_text) -> Optional[dict]          (async)
-    _find_collection_from_indexed_element(page, element_data) -> Optional[dict]       (async)
+Order, used by ``find_unique_locator_at_coordinates`` for a step that means several elements:
+    1. ``find_group``: the item that shows the words, walked up to its list; then the class (or the tr / li
+       tag) of the pointed element
+    2. ``rows_around``: the pointed element walked up to its list (from pointed_address.py)
+    3. ``table_rows``: the rows of the table or grid around the pointed element, one row included
+With words, 3 goes before 2. The walk itself (``_walk_to_collection``) is one for 1 and 2.
+``group_scope.py`` then keeps the answer inside the pointed table or list.
 
 Referenced by:
-    - browser_service.locators.smart_locator (dispatcher routes
-      primary_type=="collection" here; re-exports legacy helpers for
-      back-compat with tests)
+    - browser_service.locators.smart_locator, browser_service.locators.pointed_address
 
 Depends on:
-    - re, typing.Optional (stdlib), structlog
-    - Playwright page object (passed in; not imported)
-    - browser_service.locators.classifier.ElementTypeInfo (type hint only)
+    - browser_service.locators.smart_locator (``is_dropdown_element``, imported when called: a cycle)
+    - Playwright page object or frame locator (passed in; not imported)
 """
 
 import re
-from typing import TYPE_CHECKING, Optional
+from typing import Optional
 
 import structlog
 
 from .base import build_locator_result
 
-if TYPE_CHECKING:
-    from ..classifier import ElementTypeInfo
-
 logger = structlog.get_logger(__name__)
 
+# Words of a description that mean several elements.
+_GROUP_WORDS = (
+    "rows",
+    "items",
+    "all ",
+    "each",
+    "every",
+    "list of",
+    "filtered",
+    "cells",
+    "column cell",
+    "results table",
+    "data table",
+)
 
-def _is_collection_element(element_data: dict, element_description: str) -> bool:
-    """
-    Detect if element is part of a repeatable collection.
-    Works generically without hardcoding specific library classes.
 
-    Detection methods:
-    1. Semantic description keywords (rows, items, all, each)
-    2. Standard HTML collection tags (tr, li, option)
-    3. Common class patterns (row, item, card, entry)
-
-    Args:
-        element_data: Dict with element attributes from browser-use DOM
-        element_description: Human-readable description from planner
-
-    Returns:
-        True if element appears to be part of a collection
-    """
-    tag = element_data.get("tagName", "").lower()
-    class_name = element_data.get("className", "").lower()
-    desc = element_description.lower()
-
-    # Method 1: Semantic description keywords
-    # Note: LLM may modify descriptions, so we check for various patterns
-    desc_keywords = [
-        "rows",
-        "items",
-        "all ",
-        "each",
-        "every",
-        "list of",
-        "visible rows",
-        "table rows",
-        "filtered",
-        "cells",
-        "column cell",
-        "column cells",  # Table column patterns
-        "results table",
-        "data table",  # Table context patterns
-    ]
-    if any(kw in desc for kw in desc_keywords):
+def _names_a_group(element_description: str) -> bool:
+    """Do the words of the description mean several elements?"""
+    named = any(words in element_description.lower() for words in _GROUP_WORDS)
+    if named:
         logger.info("collection.detected_by_description", element_description=element_description)
-        return True
-
-    # Method 2: Standard HTML collection tags
-    if tag in ["tr", "li", "option", "dt", "dd"]:
-        logger.info("collection.detected_by_tag", tag=tag)
-        return True
-
-    # Method 3: Common class patterns (generic, not library-specific).
-    # Per-token exact match (not substring) so 'nav-item' does not match 'item'.
-    # Nav-prefix exclusion: navigation/menu/breadcrumb/etc. items are UI chrome,
-    # not data collections — never treat them as collections even if a token matches.
-    collection_patterns = {
-        "row",
-        "item",
-        "card",
-        "entry",
-        "record",
-        "tr-group",
-        "list-item",
-        "grid-item",
-    }
-    nav_prefixes = ("nav-", "menu-", "tab-", "breadcrumb-", "pagination-", "dropdown-")
-    for cls in class_name.split():
-        if any(cls.startswith(prefix) for prefix in nav_prefixes):
-            continue
-        if cls in collection_patterns:
-            logger.info("collection.detected_by_class", cls=cls)
-            return True
-
-    return False
+    return named
 
 
 def _extract_collection_class(element_data: dict) -> Optional[str]:
@@ -165,90 +103,27 @@ def _extract_collection_class(element_data: dict) -> Optional[str]:
     return None
 
 
-async def _find_collection_locator(
-    page, element_data: dict, collection_class: str
-) -> Optional[str]:
-    """
-    Build a locator that matches all items in the collection.
-    Tries multiple container strategies to find the most reliable locator.
-
-    Args:
-        page: Playwright page object
-        element_data: Dict with element attributes
-        collection_class: The class that identifies collection items
-
-    Returns:
-        Multi-element locator string, or None if not found
-    """
+async def _find_collection_locator(page, element_data: dict) -> Optional[dict]:
+    """The elements of the pointed element's kind: for a tr / li with a class the rows / items, else its class."""
+    collection_class = _extract_collection_class(element_data)
+    if not collection_class:
+        return None
     tag = element_data.get("tagName", "").lower()
-
-    # Strategy 1: Standard HTML table - use tbody tr
-    if tag == "tr":
-        candidates = [
-            "tbody tr",
-            "table tr:not(:first-child)",  # Skip header row
-            "tbody > tr",
-        ]
-        for locator in candidates:
-            try:
-                count = await page.locator(locator).count()
-                if count > 1:
-                    logger.info("collection.table_row_locator", locator=locator, count=count)
-                    return locator
-            except Exception:
-                continue
-
-    # Strategy 2: Standard HTML list - use ul/ol li
-    if tag == "li":
-        candidates = ["ul li", "ol li", "ul > li", "ol > li"]
-        for locator in candidates:
-            try:
-                count = await page.locator(locator).count()
-                if count > 1:
-                    logger.info("collection.list_item_locator", locator=locator, count=count)
-                    return locator
-            except Exception:
-                continue
-
-    # Strategy 3: Class-based locator with common container patterns
-    container_patterns = [
-        f".{collection_class}",  # Token-exact class selector
-    ]
-
-    # Try adding common parent containers
-    parent_containers = [
-        "tbody",
-        ".table-body",
-        ".list",
-        ".grid",
-        ".container",
-        '[class*="body"]',
-        '[class*="content"]',
-        '[class*="list"]',
-    ]
-
-    for parent in parent_containers:
-        container_patterns.append(f"{parent} .{collection_class}")
-
-    for locator in container_patterns:
+    # the first row of a table without a tbody is its header
+    ways = {"tr": ["tbody tr", "table tr:not(:first-child)"], "li": ["ul li", "ol li"]}.get(tag, [])
+    for locator in [*ways, f".{collection_class}"]:
         try:
             count = await page.locator(locator).count()
-            if count > 1:
-                logger.info("collection.class_locator_found", locator=locator, count=count)
-                return locator
-        except Exception:
+        except Exception:  # a class that is no plain word
             continue
-
-    # Fallback: Just the class (might include non-data rows)
-    fallback = f".{collection_class}"
-    try:
-        count = await page.locator(fallback).count()
         if count > 1:
-            logger.info("collection.fallback_locator", locator=fallback, count=count)
-            return fallback
-    except Exception:
-        pass
-
+            return {
+                "locator": locator,
+                "count": count,
+                "row_class": element_data.get("className", ""),
+                "tag": tag,
+                "source": "element_data_collection",
+            }
     return None
 
 
@@ -477,14 +352,6 @@ async def _find_collection_by_text_traversal(page, expected_text: str) -> Option
     """
     Find collection (table rows, list items) by using expected_text as a beacon.
 
-    This is the PRIMARY method for finding collections. It works by:
-    1. Finding an element containing the expected_text
-    2. Traversing UP to find the row/item container
-    3. Looking for siblings with similar structure
-    4. Generating a collection locator for all matching elements
-
-    This approach works even when element_index is invalid (common for non-interactive elements).
-
     Args:
         page: Playwright page object
         expected_text: Text that should be in one of the collection items (e.g., "Cierra")
@@ -525,271 +392,95 @@ async def _find_collection_by_text_traversal(page, expected_text: str) -> Option
         return None
 
 
-async def _find_collection_from_indexed_element(page, element_data: dict) -> Optional[dict]:
-    """Find the collection the INDEXED element belongs to — the walk with no text beacon (bs #33).
-
-    A collection request without expected_text skipped the text walk; an indexed element without a usable class
-    (books.toscrape's image or title link inside each card) then fell through to the generic xpath shortener,
-    which keeps the shortest suffix matching ONE element (`//li[1]/article/div[1]/a`): a count step read 1 of 20.
-    Started from the indexed element itself, the same walk finds the repeating item (`ol > li`).
-
-    The stored xpath must resolve to exactly one element in `page` (a frame context included). No xpath, 0 or
-    several matches (a shadow root or an svg path resolves to 0), or any error returns None — the caller then
-    keeps today's path.
-    """
-    xpath = (element_data or {}).get("xpath") or ""
-    if not xpath:
-        return None
-    if not xpath.startswith("/"):
-        xpath = "/" + xpath
-    try:
-        start = page.locator(f"xpath={xpath}")
-        matches = await start.count()
-        if matches != 1:
-            logger.info("collection.indexed_walk_skipped", matches=matches)
-            return None
-        return await _walk_to_collection(
-            page, start, include_self=True, source="indexed_element_walk"
-        )
-    except Exception as e:
-        logger.warning("collection.indexed_walk_failed", error=str(e))
-        return None
-
-
-async def _no_text_indexed_walk(
-    search_context,
-    element_data: dict,
-    type_info: "ElementTypeInfo",
-    element_id: str,
+async def find_group(
+    ctx,
+    words: Optional[str],
+    element_data: Optional[dict],
     element_description: str,
-    expected_text: Optional[str],
-    is_collection: Optional[bool],
+    flagged: bool = False,
 ) -> Optional[dict]:
-    """The handler's last resort when the request gives NO text and the class route found nothing (bs #33).
-
-    Returns a collection result built like the text walk's, or None. Runs only when the agent flagged the
-    request as a collection (`is_collection is True`, the test STEP 0.5 uses). One-element requests reach this
-    handler without the flag — through the classifier's description words ("list of", "items", "all ") and the
-    DOM probe (any li/tr ancestor) — e.g. "the title link of the first book in the list of books": walking
-    from that link would ship `ol > li` (all cards) and a Click would fail strict mode. An unflagged request
-    therefore gets None at once, no call and no log line — byte for byte what it got before #33. A request WITH
-    expected_text gets None at once too — exactly what the class route's exits returned before.
-    """
-    if is_collection is not True or expected_text:
-        return None
-    walk = await _find_collection_from_indexed_element(search_context, element_data)
-    if not walk or walk.get("count", 0) <= 1:
-        logger.info("collection.indexed_walk_miss")
-        return None
-    collection_locator = walk["locator"]
-    count = walk["count"]
-    logger.info("collection.locator_found_indexed_walk", locator=collection_locator, count=count)
-    result = build_locator_result(
-        element_id=element_id,
-        description=element_description,
-        best_locator=collection_locator,
-        element_type="collection",
-        strategy_name="Indexed-element walk collection locator",
-        classifier_confidence=type_info.confidence,
-        classifier_signals=type_info.signals,
-        unique=False,
-        count=count,
-        all_locator_extra={"quality_score": 90},
-        validation_summary_extra={
-            "multi_element": True,
-            "collection_count": count,
-        },
-        quality_score=90,
-        element_info={
-            "tagName": walk.get("tag", ""),
-            "className": walk.get("row_class", ""),
-            "collection_class": walk.get("row_class", ""),
-            "source": "indexed_element_walk",
-        },
-    )
-    result["count"] = count
-    return result
-
-
-async def find_locator(
-    page,
-    element_data: dict,
-    type_info: "ElementTypeInfo",
-    element_id: str,
-    element_description: str,
-    expected_text: Optional[str],
-    search_context,
-    iframe_context: Optional[str],
-    confirmed_coords: Optional[tuple],
-    is_collection: Optional[bool] = None,
-) -> Optional[dict]:
-    """
-    Collection handler entry point — dispatched from smart_locator when
-    classifier returns primary_type="collection".
-
-    `is_collection` is the agent's explicit flag; only True lets the no-text
-    walk from the indexed element run (bs #33).
-
-    Tries text-traversal first (uses expected_text as a beacon to find the
-    real row container — robust when element_data is from a wrong outer
-    container). Falls back to element_data class extraction. Returns None
-    on failure so the caller falls through to the generic 21-strategy.
-
-    The dropdown veto (Bug 3) is preserved here even though Tier 0 of the
-    classifier catches most Tom Select cases by class. When browser-use
-    coords land on a Bootstrap `.row` outer wrapper instead of the
-    `.ts-control` input itself, the classifier will return "collection";
-    this guard prevents that misclassification from producing a `.row`
-    locator for what is actually a dropdown.
-    """
-    # Bug 3 guard: dropdown signals override collection routing.
-    # Local import avoids the cycle smart_locator <-> handlers.collection.
+    """The group that shows the words, else the elements of the pointed element's kind. Only for a step
+    ``flagged`` as a group a row that is the only one now counts."""
+    by_words = await _find_collection_by_text_traversal(ctx, words or "")
+    if by_words and by_words["count"] > 1:
+        return by_words
     from ..smart_locator import is_dropdown_element
 
-    if is_dropdown_element(element_data, element_description):
-        logger.info("collection.handler_dropdown_veto")
-        return None
+    # The outer `.row` around a drawn dropdown is no group.
+    if element_data and not is_dropdown_element(element_data, element_description):
+        found = await _find_collection_locator(ctx, element_data)
+        if found and (not words or await _shows(ctx, found["locator"], words)):
+            return found
+    return by_words if flagged else None
 
-    # PRIMARY METHOD: text-traversal using expected_text as a beacon.
-    if expected_text:
-        text_result = await _find_collection_by_text_traversal(search_context, expected_text)
 
-        if text_result and text_result.get("locator") and text_result.get("count", 0) > 1:
-            collection_locator = text_result["locator"]
-            count = text_result["count"]
-
-            logger.info(
-                "collection.locator_found_text_traversal", locator=collection_locator, count=count
-            )
-            logger.info("collection.skip_semantic_validation")
-
-            result = build_locator_result(
-                element_id=element_id,
-                description=element_description,
-                best_locator=collection_locator,
-                element_type="collection",
-                strategy_name="Text-traversal collection locator",
-                classifier_confidence=type_info.confidence,
-                classifier_signals=type_info.signals,
-                unique=False,
-                count=count,
-                all_locator_extra={"quality_score": 90},
-                validation_summary_extra={
-                    "multi_element": True,
-                    "collection_count": count,
-                },
-                quality_score=90,
-                element_info={
-                    "tagName": text_result.get("tag", ""),
-                    "className": text_result.get("row_class", ""),
-                    "collection_class": text_result.get("row_class", ""),
-                    "source": "text_traversal",
-                },
-            )
-            result["count"] = count
-            return result
-        elif text_result:
-            logger.info(
-                "collection.traversal_single_match_rejected",
-                count=text_result.get("count", 0),
-            )
-        else:
-            logger.info("collection.traversal_miss_fallback_to_element_data")
-
-    # FALLBACK METHOD: element_data class extraction.
-    collection_class = _extract_collection_class(element_data)
-    if not collection_class:
-        logger.info("collection.no_class_extracted")
-        return await _no_text_indexed_walk(
-            search_context,
-            element_data,
-            type_info,
-            element_id,
-            element_description,
-            expected_text,
-            is_collection,
-        )
-
-    logger.info("collection.class_from_element_data", collection_class=collection_class)
-
-    collection_locator = await _find_collection_locator(
-        search_context, element_data, collection_class
+async def _shows(ctx, locator: str, words: str) -> bool:
+    """Does one of the first three matches show the words?"""
+    first = await ctx.locator(locator).evaluate_all(
+        "rows => rows.slice(0, 3).map(r => r.textContent || '')"
     )
-    if not collection_locator:
-        return await _no_text_indexed_walk(
-            search_context,
-            element_data,
-            type_info,
-            element_id,
-            element_description,
-            expected_text,
-            is_collection,
-        )
+    return any(words.lower() in text.lower() for text in first)
 
-    try:
-        count = await search_context.locator(collection_locator).count()
-    except Exception as e:
-        logger.warning("collection.locator_validation_failed", error=str(e))
+
+# A list drawn without list tags and classes: the role its items carry.
+_ITEM_ROLE_JS = """t => {
+    const item = t.closest('[role=listitem], [role=option], [role=treeitem], [role=menuitem]');
+    return item ? `[role="${item.getAttribute('role')}"]` : '';
+}"""
+
+
+async def rows_around(ctx, target) -> Optional[dict]:
+    """The rows or items the element ``target`` is one of, or lies in: {locator, count}; None when it is one."""
+    found = await _walk_to_collection(ctx, target, include_self=True, source="pointed_element")
+    if not found and (items := await target.evaluate(_ITEM_ROLE_JS)):
+        found = {"locator": items, "count": await ctx.locator(items).count()}
+    return found if found and found["count"] > 1 else None
+
+
+_TABLE_WORDS = ("table", "grid", "row", "cell", "data", "result", "record", "entry")
+
+# The rows of the table or grid around the element, header rows left out where the markup tells them.
+_TABLE_ROWS_JS = """el => {
+    const box = el.closest('table, [role=grid], [role=table]');
+    if (!box) return ["", 0];
+    const ways = ['.rt-tbody .rt-tr-group'];
+    if (box.localName === 'table') ways.push('tbody tr');
+    else if (box.getAttribute('role') === 'grid') ways.push('[role="rowgroup"]:not(:first-child) [role="row"]',
+        '[role="row"]:not(:has(th)):not([role="columnheader"])');
+    const way = [...ways, '[role="row"]'].find((way) => box.querySelector(way));
+    return way ? [way, box.querySelectorAll(way).length] : ["", 0];
+}"""
+
+
+async def table_rows(ctx, target, element_description: str) -> Optional[dict]:
+    """The rows of the table around ``target``, a single one included, when the description speaks of one.
+    The address is page-wide: rows of a second table make it no answer."""
+    if not any(word in element_description.lower() for word in _TABLE_WORDS):
         return None
+    try:
+        rows, own = await target.evaluate(_TABLE_ROWS_JS)
+        count = await ctx.locator(rows).count() if rows else 0
+    except Exception as e:
+        logger.warning("collection.table_rows_failed", error=str(e))
+        return None
+    if not count or count != own:
+        return None
+    return {"locator": rows, "count": count, "source": "table_rows"}
 
-    if count <= 1:
-        return await _no_text_indexed_walk(
-            search_context,
-            element_data,
-            type_info,
-            element_id,
-            element_description,
-            expected_text,
-            is_collection,
-        )
 
-    # Validate that matched elements contain expected_text.
-    if expected_text:
-        text_found = False
-        try:
-            for i in range(min(count, 3)):
-                el_text = (
-                    await search_context.locator(collection_locator).nth(i).text_content()
-                ) or ""
-                if expected_text.lower() in el_text.lower():
-                    text_found = True
-                    break
-        except Exception:
-            pass
-
-        if not text_found:
-            logger.warning(
-                "collection.locator_text_mismatch",
-                locator=collection_locator,
-                expected_text=expected_text,
-            )
-            logger.warning("collection.locator_rejected_wrong_elements")
-            return None
-
-    logger.info("collection.locator_found", locator=collection_locator, count=count)
-
-    result = build_locator_result(
+def group_result(found: dict, element_id: str, element_description: str) -> dict:
+    """The finder's answer for a group."""
+    logger.info("collection.locator_found", **found)
+    source, row_class = found["source"], found.get("row_class") or ""
+    return build_locator_result(
         element_id=element_id,
         description=element_description,
-        best_locator=collection_locator,
+        best_locator=found["locator"],
         element_type="collection",
-        strategy_name="Element-data collection locator",
-        classifier_confidence=type_info.confidence,
-        classifier_signals=type_info.signals,
+        strategy_name=f"Group by {source.replace('_', ' ')}",
+        classifier_confidence="",
+        classifier_signals=[],
         unique=False,
-        count=count,
-        all_locator_extra={"quality_score": 85},
-        validation_summary_extra={
-            "multi_element": True,
-            "collection_count": count,
-        },
-        quality_score=85,
-        element_info={
-            "tagName": element_data.get("tagName", ""),
-            "className": element_data.get("className", ""),
-            "collection_class": collection_class,
-            "source": "element_data_collection",
-        },
+        count=found["count"],
+        element_info={"tagName": found.get("tag") or "", "className": row_class, "source": source},
     )
-    result["count"] = count
-    return result

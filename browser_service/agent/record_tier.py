@@ -879,17 +879,8 @@ async def other_option(select_loc, value: str) -> str:
     return next((t for t in texts if t.strip() and not shows(t, value)), "")
 
 
-def _widget_score(locator: str) -> int:
-    """The re-rank's own score for the widget locator's shapes (tasks/workflow.py re-scores every entry itself)."""
-    if locator.startswith("id="):
-        return 100
-    return 28 if "@id=" in locator else 18
-
-
 def _describe_widget(result: dict, widget: dict, ctx: str | None) -> None:
-    """Rewrite ``result`` to the hidden select's widget. After the agent loop bs re-ranks every result from its
-    ``all_locators`` and forces an ``id=`` locator for a stable ``element_info.id`` (tasks/workflow.py): left on the
-    select, both would put the select back."""
+    """Rewrite ``result`` to the hidden select's widget: every field that describes an element describes the widget."""
     loc = add_frame(widget["locator"], ctx)
     entry = {
         "type": "record-widget",
@@ -902,7 +893,6 @@ def _describe_widget(result: dict, widget: dict, ctx: str | None) -> None:
         "validated": True,
         "validation_method": "playwright",
         "stability": widget["stability"],
-        "quality_score": _widget_score(widget["locator"]),
     }
     result.update(
         best_locator=loc,

@@ -999,7 +999,6 @@ async def test_apply_record_result_rewrites_the_result_to_the_widget(page):
     assert entry["locator"] == "id=ship_chosen" and entry["type"] == "record-widget"
     assert entry["unique"] is True and entry["valid"] is True and entry["count"] == 1
     assert entry["stability"] == stability and entry["strategy"]
-    assert entry["quality_score"] == 100
     assert result["element_info"] == pick.element_info
     assert result["element_info"]["id"] == "ship_chosen"
     for key in ("element_type", "dropdown_framework", "select_id"):

@@ -8,7 +8,7 @@ locator validation without requiring large JavaScript code generation.
 Key Components:
 - validation: Validate locators using Playwright API (uniqueness checking)
 - conversion: Convert various locator formats to Playwright-compatible format
-- smart_locator: Advanced locator finding with 21+ strategies (core IP)
+- smart_locator: the locator cascade (core IP)
 
 Priority Order (highest to lowest):
 1. id - Most stable, fastest

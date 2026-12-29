@@ -93,7 +93,7 @@ async def test_element_data_path_rewrites_to_the_card(page, action_fit_on):
     assert (
         out["stability"] == "stable"
     )  # owner 2026-10-04: a card address states its position on purpose
-    assert len(out["all_locators"]) == 1  # nothing left for PHASE-2 to re-promote
+    assert len(out["all_locators"]) == 1  # no second address to report
     assert (await page.locator(out["best_locator"]).inner_text()).strip() == NAMES[0]
 
 
@@ -116,7 +116,7 @@ async def test_candidate_path_uses_the_candidate_hook(page, action_fit_on):
     out = await _read(page, f"{CARD} >> nth=1 >> h2", NAMES[1], "get_text", candidate=candidate)
     assert out["best_locator"].startswith(f"{CARD} >> nth=1 >> ")
     assert not carries_value(out["best_locator"], NAMES[1])
-    assert len(out["all_locators"]) == 1  # nothing left for PHASE-2 to re-promote
+    assert len(out["all_locators"]) == 1  # no second address to report
     assert (await page.locator(out["best_locator"]).inner_text()).strip() == NAMES[1]
 
 
@@ -129,7 +129,6 @@ async def test_text_first_path_rewrites_to_the_card(page, action_fit_on):
 async def test_long_static_heading_gets_a_structural_address(page, action_fit_on):
     """#31 (owner, 2026-10-03): a heading is no exception — never ship the value it reads."""
     out = await _read(page, "h1.s-title", HEADING, "get_text")
-    assert out["read_target_rewritten_from"] == f'text="{HEADING}"'
     assert not carries_value(out["best_locator"], HEADING)
     assert (await page.locator(out["best_locator"]).inner_text()).strip() == HEADING
 
@@ -165,12 +164,11 @@ async def test_deep_container_walk_rewrites_to_the_card(deep_page, action_fit_on
     assert out["best_locator"].startswith(f"{CARD} >> nth=1 >> ")
     assert await deep_page.locator(out["best_locator"]).count() == 1
     assert (await deep_page.locator(out["best_locator"]).inner_text()).strip() == DEEP_NAMES[1]
-    assert "read_target_rewritten_from" in out
+    assert not carries_value(out["best_locator"], DEEP_NAMES[1])
 
 
 # E2b task 12 (2026-09-16): the agent-CANDIDATE path's element_info carries an
-# id that never lands in all_locators (only the candidate entry does), so
-# workflow.py's PHASE-2 priority forcer has no id entry to promote. A product
+# id that never lands in all_locators (only the candidate entry does). A product
 # detail page has no repeated container either, so the old code shipped the
 # value-bound text= literal outright. The fix rewrites straight to the id
 # when it is stable and validates.

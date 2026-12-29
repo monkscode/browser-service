@@ -19,9 +19,7 @@ anchors (two rows match) fall through to today's behavior, flagged
 Covered seams:
   - _upgrade_to_row_anchor(): the shared helper
   - _generate_locators_from_element_data(): STEP-0 candidate loop
-  - _find_element_by_expected_text(): text-first (before nth fallback)
-  - _find_element_by_description(): description fallback
-  - _validate_strategy_candidates(): STEP-3 strategy validation
+  - _find_box_by_label(): text-first (before nth fallback)
   - plumbing tripwires: params exist end-to-end (registration/actions)
 """
 
@@ -31,12 +29,10 @@ from pathlib import Path
 from browser_service.locators.smart_locator import (
     _address_pick_in_row_chain,
     _derive_row_anchor_text_from_description,
-    _find_element_by_description,
-    _find_element_by_expected_text,
+    _find_box_by_label,
     _generate_locators_from_element_data,
     _should_treat_as_collection,
     _upgrade_to_row_anchor,
-    _validate_strategy_candidates,
     candidate_targets_row_anchor,
     correct_expected_text_for_row_anchor,
 )
@@ -548,7 +544,7 @@ class TestElementDataRowAnchor:
         """ASTPP gate q02 r1 (2026-07-16): the CLASSIFIER voted 'collection'
         from description keywords ('... in the customer data table') and
         routed to the collection handler INSIDE STEP 0 — bypassing the
-        STEP 0.5 trust-order gate entirely — even though the agent's call
+        group trust-order gate entirely — even though the agent's call
         carried row_anchor_text AND is_collection=False. The payload was a
         bare 'tbody > tr' claimed found:true. A named row anchor must
         suppress the collection route here too (same trust order)."""
@@ -569,7 +565,7 @@ class TestElementDataRowAnchor:
             raise AssertionError("collection handler must not run for a row-anchored request")
 
         with patch(
-            "browser_service.locators.smart_locator._collection_handler.find_locator",
+            "browser_service.locators.smart_locator.find_group",
             side_effect=_collection_must_not_run,
         ):
             result = await _generate_locators_from_element_data(
@@ -637,230 +633,6 @@ class TestElementDataRowAnchor:
         assert result["best_locator"] == parent_css
         assert result.get("row_anchored") is None
         assert result["row_anchor_ambiguous"] is True
-
-
-class TestTextFirstRowAnchor:
-    """Text-first: row anchor is tried BEFORE the nth= coordinate
-    disambiguation — the anchored composite must win when unique."""
-
-    async def test_row_anchor_beats_nth_fallback(self):
-        text_sel = 'text="Edit"'
-        composite = f'tr:has-text("{ANCHOR}") >> {text_sel}'
-        box = {"x": 90.0, "y": 90.0, "width": 40.0, "height": 40.0}
-        ctx = LenientFakeContext(
-            {
-                text_sel: FakeLocator(12),
-                composite: FakeLocator(1, box=box),
-            }
-        )
-        result = await _find_element_by_expected_text(
-            ctx,
-            "Edit",
-            "Edit link",
-            x=100,
-            y=100,
-            row_anchor_text=ANCHOR,
-        )
-        assert result is not None
-        assert result["locator"] == composite
-        assert result["row_anchored"] is True
-
-    async def test_ambiguous_anchor_falls_to_nth_with_flag(self):
-        """Two rows match the anchor -> today's nth fallback, but the
-        result is flagged so nlrf can warn (Option 1)."""
-        text_sel = 'text="Edit"'
-        composite = f'tr:has-text("{ANCHOR}") >> {text_sel}'
-        boxes = [
-            {"x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0},
-            {"x": 95.0, "y": 95.0, "width": 10.0, "height": 10.0},
-        ]
-        ctx = LenientFakeContext(
-            {
-                text_sel: FakeLocator(2, nth_boxes=boxes),
-                composite: FakeLocator(2),
-                f"{composite} >> visible=true": FakeLocator(2),
-                f"{text_sel} >> visible=true": FakeLocator(2, nth_boxes=boxes),
-            }
-        )
-        result = await _find_element_by_expected_text(
-            ctx,
-            "Edit",
-            "Edit link",
-            x=100,
-            y=100,
-            row_anchor_text=ANCHOR,
-        )
-        assert result is not None
-        assert "nth=1" in result["locator"]
-        assert result["row_anchor_ambiguous"] is True
-
-    async def test_nested_title_collapse_beats_nth_fallback(self):
-        """q02's exact selector shape ([title="Edit"] from the text-first
-        list): the nested pair must collapse instead of decaying to the
-        coordinate nth fallback, and the base selector must ride along
-        for honest stability classification."""
-        title_sel = '[title="Edit"]'
-        composite = f'tr:has-text("{ANCHOR}") >> {title_sel}'
-        collapsed = f"{composite} >> visible=true >> nth=0"
-        box = {"x": 90.0, "y": 90.0, "width": 40.0, "height": 40.0}
-        ctx = LenientFakeContext(
-            {
-                title_sel: FakeLocator(12),
-                composite: FakeLocator(2),
-                f"{composite} >> visible=true": FakeLocator(2, nested_chain=True),
-                collapsed: FakeLocator(1, box=box),
-            }
-        )
-        result = await _find_element_by_expected_text(
-            ctx,
-            "Edit",
-            "Edit icon",
-            x=100,
-            y=100,
-            row_anchor_text=ANCHOR,
-        )
-        assert result is not None
-        assert result["locator"] == collapsed
-        assert result["row_anchored"] is True
-        assert result["row_anchor_base"] == title_sel
-
-    async def test_without_anchor_behavior_unchanged(self):
-        text_sel = 'text="Edit"'
-        boxes = [
-            {"x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0},
-            {"x": 95.0, "y": 95.0, "width": 10.0, "height": 10.0},
-        ]
-        ctx = LenientFakeContext(
-            {
-                text_sel: FakeLocator(2, nth_boxes=boxes),
-                f"{text_sel} >> visible=true": FakeLocator(2, nth_boxes=boxes),
-            }
-        )
-        result = await _find_element_by_expected_text(
-            ctx,
-            "Edit",
-            "Edit link",
-            x=100,
-            y=100,
-        )
-        assert result is not None
-        assert "nth=1" in result["locator"]
-        assert "row_anchor_ambiguous" not in result
-
-
-class TestDescriptionRowAnchor:
-    """Description-derived selectors get the same rescue. The path
-    returns a dict so the row-anchor provenance (and the base selector
-    for honest stability classification) survives to the payload."""
-
-    async def test_link_selector_upgrades(self):
-        sel = 'role=link[name="Edit"]'
-        composite = f'tr:has-text("{ANCHOR}") >> {sel}'
-        ctx = LenientFakeContext(
-            {
-                sel: FakeLocator(12),
-                composite: FakeLocator(1),
-            }
-        )
-        result = await _find_element_by_description(
-            ctx,
-            "Edit link",
-            row_anchor_text=ANCHOR,
-        )
-        assert result["locator"] == composite
-        assert result["row_anchored"] is True
-        assert result["row_anchor_base"] == sel
-
-    async def test_nested_link_collapse_carries_base(self):
-        """Collapse on the description path: the emitted dict must name
-        the base selector so the payload site can keep its stability."""
-        sel = 'role=link[name="Edit"]'
-        composite = f'tr:has-text("{ANCHOR}") >> {sel}'
-        collapsed = f"{composite} >> visible=true >> nth=0"
-        ctx = LenientFakeContext(
-            {
-                sel: FakeLocator(12),
-                composite: FakeLocator(2),
-                f"{composite} >> visible=true": FakeLocator(2, nested_chain=True),
-            }
-        )
-        result = await _find_element_by_description(
-            ctx,
-            "Edit link",
-            row_anchor_text=ANCHOR,
-        )
-        assert result == {
-            "locator": collapsed,
-            "row_anchored": True,
-            "row_anchor_base": sel,
-        }
-
-
-class TestStrategyValidatorRowAnchor:
-    """STEP-3: a repeated title strategy validates as unique via the
-    row composite instead of being recorded not-unique."""
-
-    @staticmethod
-    def make_strategies() -> list:
-        return [
-            {"type": "title", "locator": EDIT, "priority": 5, "strategy": "Title attribute"},
-        ]
-
-    async def test_repeated_title_upgrades(self):
-        ctx = FakeSearchContext(
-            {
-                EDIT: FakeLocator(12),
-                TR_COMPOSITE: FakeLocator(1),
-            }
-        )
-        result = await _validate_strategy_candidates(
-            ctx,
-            self.make_strategies(),
-            row_anchor_text=ANCHOR,
-        )
-        entry = result[0]
-        assert entry["locator"] == TR_COMPOSITE
-        assert entry["unique"] and entry["valid"]
-        assert entry["row_anchored"] is True
-
-    async def test_repeated_title_collapses_when_nested(self):
-        """STEP-3 strategies get the collapse too — the nested-title
-        pattern must validate unique instead of recording not-unique."""
-        ctx = FakeSearchContext(
-            {
-                EDIT: FakeLocator(12),
-                TR_COMPOSITE: FakeLocator(2),
-                TR_VISIBLE: FakeLocator(2, nested_chain=True),
-            }
-        )
-        result = await _validate_strategy_candidates(
-            ctx,
-            self.make_strategies(),
-            row_anchor_text=ANCHOR,
-        )
-        entry = result[0]
-        assert entry["locator"] == TR_COLLAPSED
-        assert entry["unique"] and entry["valid"]
-        assert entry["row_anchored"] is True
-
-    async def test_ambiguous_anchor_entry_flagged_not_unique(self):
-        ctx = FakeSearchContext(
-            {
-                EDIT: FakeLocator(12),
-                TR_COMPOSITE: FakeLocator(2),
-                f"{TR_COMPOSITE} >> visible=true": FakeLocator(2),
-                f"{EDIT} >> visible=true": FakeLocator(12),
-            }
-        )
-        result = await _validate_strategy_candidates(
-            ctx,
-            self.make_strategies(),
-            row_anchor_text=ANCHOR,
-        )
-        entry = result[0]
-        assert entry["locator"] == EDIT
-        assert not entry["unique"]
-        assert entry["row_anchor_ambiguous"] is True
 
 
 class TestPlumbing:
@@ -981,7 +753,7 @@ class TestDeriveRowAnchorFromDescription:
 
 
 class TestShouldTreatAsCollection:
-    """STEP 0.5 gate trust order: a named row anchor (explicit param or
+    """The group gate's trust order: a named row anchor (explicit param or
     description-derived) wins over is_collection=True. REVERSES the
     original explicit-flag-wins contract on 2026-07-16 evidence (owner
     approved): bench q04 r3's vision call set is_collection=true on a
@@ -1128,59 +900,6 @@ class TestCandidateTargetsRowAnchor:
         assert candidate_targets_row_anchor(None, self.A) is False
 
 
-class TestAnchorCorrectionEngineFlow:
-    """The correction wired into find_unique_locator_at_coordinates must
-    also cover the DERIVED-anchor path (agent omitted row_anchor_text but
-    the description names the row) — actions.py cannot correct there
-    because it never sees the derived anchor."""
-
-    async def test_derived_anchor_corrects_and_row_scopes(self):
-        from unittest.mock import MagicMock
-
-        from browser_service.locators.smart_locator import (
-            find_unique_locator_at_coordinates,
-        )
-
-        anchor = "4727985745"
-        text_sel = 'text="Edit"'
-        composite = f'tr:has-text("{anchor}") >> {text_sel}'
-        box = {"x": 480.0, "y": 670.0, "width": 30.0, "height": 20.0}
-        ctx = LenientFakeContext(
-            {
-                text_sel: FakeLocator(9),
-                composite: FakeLocator(1, box=box),
-            }
-        )
-        result = await find_unique_locator_at_coordinates(
-            page=MagicMock(),
-            x=494,
-            y=682,
-            element_id="elem_4",
-            # Verbatim from the first-gate r1 trace — a phrasing the F2
-            # derivation regex recovers. (Two other real q02 phrasings,
-            # 'row containing customer ID 4727985745' and 'row
-            # corresponding to customer 4727985745', do NOT derive —
-            # known F2 gap, reported separately; the agent passed
-            # row_anchor_text explicitly in all six observed calls.)
-            element_description=(
-                "Edit action icon in the row containing 4727985745 in the customer data table"
-            ),
-            expected_text="4727985745",
-            element_data={
-                "tagName": "a",
-                "id": "",
-                "className": "",
-                "textContent": "Edit",
-                "xpath": "html/body/main/div[3]/div/div/div[2]/table/tbody/tr[9]/td[2]/div/a[1]",
-            },
-            search_context=ctx,
-        )
-        assert result["found"] is True
-        assert result["best_locator"] == composite
-        assert result["best_locator"] != 'text="4727985745"'  # the q02 bug
-        assert result.get("row_anchored") is True
-
-
 class TestCollapsedPayloadStability:
     """The collapse suffix `>> visible=true >> nth=0` is structural
     (parent-first document order within one row's chain), NOT
@@ -1197,76 +916,6 @@ class TestCollapsedPayloadStability:
         "textContent": "Edit",
         "xpath": "html/body/main/div[3]/div/div/div[2]/table/tbody/tr[9]/td[2]/div/a[1]",
     }
-
-    async def test_text_first_collapsed_payload_keeps_base_stability(self):
-        from unittest.mock import MagicMock
-
-        from browser_service.locators.smart_locator import (
-            find_unique_locator_at_coordinates,
-        )
-
-        anchor = "55516"
-        title_sel = '[title="Edit"]'
-        composite = f'tr:has-text("{anchor}") >> {title_sel}'
-        collapsed = f"{composite} >> visible=true >> nth=0"
-        box = {"x": 480.0, "y": 670.0, "width": 30.0, "height": 20.0}
-        ctx = LenientFakeContext(
-            {
-                title_sel: FakeLocator(12),
-                composite: FakeLocator(2),
-                f"{composite} >> visible=true": FakeLocator(2, nested_chain=True),
-                collapsed: FakeLocator(1, box=box),
-            }
-        )
-        result = await find_unique_locator_at_coordinates(
-            page=MagicMock(),
-            x=494,
-            y=682,
-            element_id="elem_4",
-            element_description=(
-                "Edit action icon in the row containing 55516 in the customer data table"
-            ),
-            expected_text="Edit",
-            element_data=self.ELEMENT_DATA,
-            search_context=ctx,
-            row_anchor_text=anchor,
-        )
-        assert result["found"] is True
-        assert result["best_locator"] == collapsed
-        assert result.get("row_anchored") is True
-        assert result["stability"] == "stable"
-        assert result["all_locators"][0]["stability"] == "stable"
-
-    async def test_semantic_collapsed_payload_keeps_base_stability(self):
-        from unittest.mock import MagicMock
-
-        from browser_service.locators.smart_locator import (
-            find_unique_locator_at_coordinates,
-        )
-
-        sel = 'role=link[name="Edit"]'
-        composite = f'tr:has-text("{ANCHOR}") >> {sel}'
-        collapsed = f"{composite} >> visible=true >> nth=0"
-        ctx = LenientFakeContext(
-            {
-                sel: FakeLocator(12),
-                composite: FakeLocator(2),
-                f"{composite} >> visible=true": FakeLocator(2, nested_chain=True),
-            }
-        )
-        result = await find_unique_locator_at_coordinates(
-            page=MagicMock(),
-            x=100,
-            y=100,
-            element_id="elem_2",
-            element_description="Edit link",
-            search_context=ctx,
-            row_anchor_text=ANCHOR,
-        )
-        assert result["found"] is True
-        assert result["best_locator"] == collapsed
-        assert result.get("row_anchored") is True
-        assert result["stability"] == "stable"
 
     async def test_iframe_stable_hop_keeps_base_stability(self):
         """B2 refinement: the iframe override must not relabel a
@@ -1305,79 +954,6 @@ class TestCollapsedPayloadStability:
         assert result["found"] is True
         assert result["best_locator"] == f'iframe[id="app"] >>> {collapsed}'
         assert result["stability"] == "stable"
-
-    async def test_text_first_iframe_ordinal_hop_is_positional(self):
-        """Same B2 rule on the TEXT-FIRST payload site: the base-selector
-        exemption covers the collapse suffix only, never an ordinal
-        iframe hop — the whole composite re-resolves the Nth iframe."""
-        from unittest.mock import MagicMock
-
-        from browser_service.locators.smart_locator import (
-            find_unique_locator_at_coordinates,
-        )
-
-        anchor = "55516"
-        title_sel = '[title="Edit"]'
-        composite = f'tr:has-text("{anchor}") >> {title_sel}'
-        collapsed = f"{composite} >> visible=true >> nth=0"
-        box = {"x": 480.0, "y": 670.0, "width": 30.0, "height": 20.0}
-        ctx = LenientFakeContext(
-            {
-                title_sel: FakeLocator(12),
-                composite: FakeLocator(2),
-                f"{composite} >> visible=true": FakeLocator(2, nested_chain=True),
-                collapsed: FakeLocator(1, box=box),
-            }
-        )
-        result = await find_unique_locator_at_coordinates(
-            page=MagicMock(),
-            x=494,
-            y=682,
-            element_id="elem_5",
-            element_description=(
-                "Edit action icon in the row containing 55516 in the customer data table"
-            ),
-            expected_text="Edit",
-            element_data=self.ELEMENT_DATA,
-            search_context=ctx,
-            iframe_context="iframe >> nth=1",
-            row_anchor_text=anchor,
-        )
-        assert result["found"] is True
-        assert result["best_locator"] == f"iframe >> nth=1 >>> {collapsed}"
-        assert result["stability"] == "positional"
-
-    async def test_semantic_iframe_ordinal_hop_is_positional(self):
-        """Same B2 rule on the SEMANTIC (description) payload site."""
-        from unittest.mock import MagicMock
-
-        from browser_service.locators.smart_locator import (
-            find_unique_locator_at_coordinates,
-        )
-
-        sel = 'role=link[name="Edit"]'
-        composite = f'tr:has-text("{ANCHOR}") >> {sel}'
-        collapsed = f"{composite} >> visible=true >> nth=0"
-        ctx = LenientFakeContext(
-            {
-                sel: FakeLocator(12),
-                composite: FakeLocator(2),
-                f"{composite} >> visible=true": FakeLocator(2, nested_chain=True),
-            }
-        )
-        result = await find_unique_locator_at_coordinates(
-            page=MagicMock(),
-            x=100,
-            y=100,
-            element_id="elem_6",
-            element_description="Edit link",
-            search_context=ctx,
-            iframe_context="iframe >> nth=1",
-            row_anchor_text=ANCHOR,
-        )
-        assert result["found"] is True
-        assert result["best_locator"] == f"iframe >> nth=1 >>> {collapsed}"
-        assert result["stability"] == "positional"
 
     async def test_iframe_ordinal_hop_still_positional(self):
         """An ordinal iframe hop DOES encode DOM order — the B2

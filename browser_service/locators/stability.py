@@ -42,8 +42,7 @@ Scoring rules are deliberately conservative — evidence from the
   ``product-01MAWE00ZZY35T0YANFFDH1RQ7`` at 01:22, 2026-12-28) and 8 or more
   random hex signs after a separator (``search-main-943697de``).
 
-Consumers: STEP-0/STEP-3 candidate ordering in smart_locator.py, the
-PHASE-2 re-ranker and priority forcer in tasks/workflow.py, handler
+Consumers: STEP-0/STEP-3 candidate ordering in smart_locator.py, handler
 result assembly, and the ``stability`` result-payload field read by
 nlrf (warnings, healing).
 

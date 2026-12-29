@@ -385,7 +385,10 @@ STRUCTURAL_CANDIDATES_JS = """(el, volatile) => {
   return out;
 }""".replace("__MAX_DEPTH__", str(CONTAINER_WALK_MAX_ANCESTORS))
 
-ELEMENT_FROM_POINT_JS = "([x, y]) => document.elementFromPoint(x, y)"
+# The page itself is no element that was pointed at (empty space).
+ELEMENT_FROM_POINT_JS = """([x, y]) => {
+    const e = document.elementFromPoint(x, y);
+    return e && !['body', 'html'].includes(e.localName) ? e : null; }"""
 
 
 async def _unique_same(search_context, locator: str, handle) -> bool:
@@ -953,8 +956,6 @@ def _rewritten_result(
         **result,
         "best_locator": rewritten,
         "stability": stability,
-        # The only entry: workflow.py's PHASE-2 re-ranker scores every
-        # unique+valid entry and would otherwise re-promote the original.
         "all_locators": [
             {
                 "type": f"read-address-{verdict['kind']}",

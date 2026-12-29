@@ -179,9 +179,10 @@ def test_an_address_that_names_one_item(locator, names_no_item):
 
 
 def test_a_marked_group_of_one_ships_and_names_only_that_address(caplog):
-    line = {"locator": "div.line", "unique": True, "valid": True}
+    line = {"locator": "div.line", "unique": True, "valid": True, "stability": "volatile"}
     result = {
         **_plain(),
+        "stability": "positional",
         "all_locators": [
             {"locator": "xpath=//li[1]/article/div[1]/a", "unique": True, "valid": True},
             {"locator": "div.other", "unique": False, "valid": False},
@@ -192,7 +193,8 @@ def test_a_marked_group_of_one_ships_and_names_only_that_address(caplog):
         out = _refuse_one_element_for_group(result, True, None, DESCRIPTION, group_mark=True)
     assert out["found"] is True
     assert out["best_locator"] == "div.line"
-    assert out["all_locators"] == [line]  # the re-ranker cannot bring the item's own address back
+    assert out["all_locators"] == [line]
+    assert out["stability"] == "volatile"  # the shipped address's own label
     assert "signal: group-of-one-shipped" in caplog.text
 
 

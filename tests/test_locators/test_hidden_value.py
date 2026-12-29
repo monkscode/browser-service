@@ -9,8 +9,6 @@ browser-use's own ``get_meaningful_text_for_llm`` (value first) would print it.
 Made-up value only. Every leak test asserts the value is in no log line and no returned text.
 """
 
-import logging
-
 from browser_use.dom.views import EnhancedDOMTreeNode
 
 from browser_service.agent.registration import _dom_node_text, _extract_dom_node_attributes
@@ -20,7 +18,6 @@ from browser_service.locators.hidden_value import (
     node_hides_value,
     node_text,
 )
-from browser_service.locators.smart_locator import validate_semantic_match
 
 V = "Zq131-made-up-7"
 
@@ -86,35 +83,6 @@ def test_dom_node_text_unmarked_text_field_unchanged():
     assert _dom_node_text(Node(PLAIN)) == V  # accepted residual D4
 
 
-async def test_semantic_mismatch_never_prints_the_value(caplog):
-    caplog.set_level(logging.DEBUG)
-    ok, observed = await validate_semantic_match(Node(SYNCED), "Sign in button")
-    assert ok is False
-    assert V not in observed
-    assert V not in caplog.text
-
-
-async def test_semantic_match_by_placeholder_still_works(caplog):
-    caplog.set_level(logging.DEBUG)
-    ok, observed = await validate_semantic_match(Node(SYNCED), "Password")
-    assert (ok, observed) == (True, "Password")
-    assert V not in caplog.text
-
-
-async def test_semantic_marked_field_never_prints_the_value(caplog):
-    caplog.set_level(logging.DEBUG)
-    ok, observed = await validate_semantic_match(Node(MARKED), "Sign in button")
-    assert ok is False
-    assert V not in observed
-    assert V not in caplog.text
-
-
-async def test_semantic_value_of_a_hidden_field_does_not_match(caplog):
-    # The value must not even be matched against: expected text equal to it finds nothing.
-    ok, _ = await validate_semantic_match(Node(SYNCED), V)
-    assert ok is False
-
-
 def test_extract_attributes_blanks_the_value_when_hidden():
     assert _extract_dom_node_attributes(Node(SYNCED))["value"] == ""
     assert _extract_dom_node_attributes(Node(MARKED))["value"] == ""
@@ -143,14 +111,6 @@ def test_dom_node_text_hides_a_marked_editable_and_textarea_child_text():
 
 def test_dom_node_text_unmarked_editable_unchanged():
     assert _dom_node_text(Node({"contenteditable": "true"}, children_text=V)) == V
-
-
-async def test_semantic_marked_editable_never_prints_the_value(caplog):
-    caplog.set_level(logging.DEBUG)
-    # (an empty surface on an interactive tag is accepted by the existing probe-18 carve-out)
-    _, observed = await validate_semantic_match(Node(EDITABLE, children_text=V), "Sign in button")
-    assert V not in observed
-    assert V not in caplog.text
 
 
 # D14: a rich-text editor keeps the typed text in CHILD elements (<p>, .cm-line, span[data-text]),
@@ -198,14 +158,6 @@ def test_dom_node_text_of_a_child_of_an_unmarked_editor_is_unchanged():
     assert _dom_node_text(_child_of(Node({"contenteditable": "true"}), children_text=V)) == V
 
 
-async def test_semantic_child_of_a_marked_editor_never_prints_the_value(caplog):
-    caplog.set_level(logging.DEBUG)
-    child = _child_of(Node(EDITABLE), children_text=V)
-    _, observed = await validate_semantic_match(child, "Sign in button")
-    assert V not in observed
-    assert V not in caplog.text
-
-
 def test_extract_attributes_blanks_a_child_value_under_a_marked_parent():
     child = _child_of(Node(EDITABLE), attributes={"value": V})
     assert _extract_dom_node_attributes(child)["value"] == ""
@@ -223,45 +175,14 @@ def test_node_hides_value_stops_on_a_mock_chain_that_never_ends():
     assert not node_hides_value(node)
 
 
-# D16: a link inside a marked editor gives away neither its accessible name nor its href.
+# D16: a link inside a marked editor does not give away its href.
 U = "https://hooks.example.invalid/zq131-made-up-7"
-U_MARKER = "zq131-made-up-7"
 
 
-class _AxName:
-    def __init__(self, name):
-        self.name = name
-
-
-def _link_in(parent, ax_name=U):
+def _link_in(parent):
     link = _child_of(parent, attributes={"href": U}, children_text=U)
     link.tag_name, link.node_name = "a", "A"
-    link.ax_node = _AxName(ax_name)
     return link
-
-
-async def test_semantic_link_in_a_marked_editor_never_uses_its_ax_name(caplog):
-    caplog.set_level(logging.DEBUG)
-    ok, observed = await validate_semantic_match(_link_in(Node(EDITABLE)), "Sign in button")
-    assert U_MARKER not in observed.casefold()
-    assert U_MARKER not in caplog.text.casefold()
-
-
-async def test_semantic_link_in_an_unmarked_editor_still_uses_its_ax_name():
-    """The known positive: the ax name is read at all."""
-    _, observed = await validate_semantic_match(
-        _link_in(Node({"contenteditable": "true"})), "Sign in button"
-    )
-    assert observed == U
-
-
-async def test_semantic_marked_field_keeps_its_own_label_as_ax_name():
-    node = Node(MARKED)
-    node.ax_node = _AxName("Password")
-    assert (await validate_semantic_match(node, "Password"))[0] is True
-    password = Node(SYNCED)
-    password.ax_node = _AxName("Password")
-    assert (await validate_semantic_match(password, "Password"))[0] is True
 
 
 def test_extract_attributes_blanks_the_href_of_a_link_in_a_marked_editor():

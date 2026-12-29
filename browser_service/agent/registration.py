@@ -3189,7 +3189,7 @@ def register_custom_actions(
                     element_data=element_data_from_index,  # Pass element attributes from DOM
                     page=active_page,
                     iframe_context=iframe_context,  # Pass iframe context if detected
-                    browser_session=browser_session,  # For resolved_node lookup (DELTA 1)
+                    browser_session=browser_session,
                     vision_type_hint=params.element_type,  # LLM's visual type classification (1 of 2 sources)
                     vision_framework_hint=params.framework_hint,  # LLM's framework guess (any specialized type)
                     row_anchor_text=params.row_anchor_text,  # Row-scoped rescue for per-row actions (G1)
@@ -3205,6 +3205,7 @@ def register_custom_actions(
                     agent_point=_agent_point,  # as sent, also beside an index
                     step_description=(_step or {}).get("description") or None,
                     row_box_picks=tuple(_row_box_picks.get(params.element_id, ())),
+                    expects_count=(_step or {}).get("expects_count"),
                 )
                 result: Any = _equal_text or await _search(
                     is_collection=_is_collection,  # many matches for a group only
@@ -3312,10 +3313,14 @@ def register_custom_actions(
                         clean=lambda words: _without_secret(words, _secrets),
                     )
                 _text_refused = result.pop("candidate_text_refused", False)
+                # A read whose number is a field with other words: the message made from the field stands elsewhere.
+                _other_field = result.pop("shows_other_words", False) and _step_action == "get_text"
                 if (
                     not result.get("found")
                     and _by_name is not None
-                    and (indexed is None or indexed["tagName"] in ("iframe", "frame"))
+                    and (
+                        indexed is None or indexed["tagName"] in ("iframe", "frame") or _other_field
+                    )
                 ):
                     result, _its_frame = await _by_name(result)
                     if result.get("found"):

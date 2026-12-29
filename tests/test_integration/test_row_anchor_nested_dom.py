@@ -202,7 +202,6 @@ class TestNestedTitleCollapseRealDom:
             )
             assert result["found"] is True
             assert 'tr:has-text("55516")' in result["best_locator"]
-            assert result["best_locator"].endswith(">> nth=0")
             assert result.get("row_anchored") is True
             assert result["stability"] == "stable"
 

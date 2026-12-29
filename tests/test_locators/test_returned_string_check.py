@@ -1,28 +1,22 @@
-"""bs #53 part 1 — the string STEP 2.5 hands on is counted where the test applies it.
+"""bs #53 part 1: the string that ships is one the test can use.
 
-STEP 2.5 of ``find_unique_locator_action`` (the accessibility fallback) counted one query and
-returned another string: a partial-name ``role=button[name="CSV"]`` that matches nothing (Playwright's
-role engine matches the WHOLE name unless told otherwise), or an ``[aria-label="Say "hi""]`` that
-is not even a valid selector — and bs reported it validated. The returned string is now counted in
-the search context (the frame when there is one); a single element needs exactly 1 match, a
-collection (``unique`` False) at least 1, as a live list may grow between the two counts. A string
-that fails is dropped (signal ``accessibility-string-unconfirmed``) and the cascade carries on.
+The accessibility fallback of ``find_unique_locator_action`` counted one query and returned another
+string: a partial-name ``role=button[name="CSV"]`` that matches nothing (Playwright's role engine
+matches the WHOLE name unless told otherwise), or an ``[aria-label="Say "hi""]`` that is not even a
+valid selector. That way was deleted on 26 Dec 2026; these pages keep such a string from coming back.
 
 Two tests pin silent wrong clicks the owner accepted and handed to bs #61 (comment 6334760388):
 the dead string used to hide them. When #61 fixes either one, its test changes.
 
 Real headless Chromium against inline HTML (``page.set_content``), marked integration (the fixture
-lane). ``element_data`` is None so STEP 2.5 is reached.
+lane). ``element_data`` is None: only the words and the point are known.
 """
-
-from unittest.mock import AsyncMock, patch
 
 import pytest
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
 from browser_service.agent.actions import find_unique_locator_action
-from browser_service.locators import smart_locator
 from browser_service.locators.frame_locator import strip_frame
 
 pytestmark = pytest.mark.integration
@@ -41,10 +35,6 @@ NEIGH = (
 )
 LIST3 = '<ul id="l"><li>Apple</li><li>Banana</li><li>Cherry</li></ul>'
 LIST1 = '<ul id="l"><li>Banana</li></ul>'
-GROW = (
-    "for(let k=0;k<5;k++){const li=document.createElement('li');li.textContent='Item '+k;"
-    "document.getElementById('l').appendChild(li)}"
-)
 
 
 @pytest.fixture
@@ -131,7 +121,7 @@ async def test_dead_partial_role_string_is_dropped(page, in_frame):
         expected="CSV",
         action="click",
     )
-    assert _best(out) == 'text="Export CSV"'
+    assert _best(out) == 'role=button[name="Export CSV"]'
     assert await _is_target(page, out, t, in_frame)
 
 
@@ -147,7 +137,7 @@ async def test_invalid_quote_string_is_dropped(page, in_frame):
         expected='Say "hi"',
         action="input",
     )
-    # The precondition: the string STEP 2.5 builds for this name is not a valid selector.
+    # The precondition: the string the old fallback built for this name is not a valid selector.
     invalid = _root(page, in_frame).locator('[aria-label="Say "hi""]')
     with pytest.raises(PlaywrightError):
         await invalid.count()
@@ -182,8 +172,7 @@ LIVE = [
 @pytest.mark.parametrize("in_frame", [False, True])
 @pytest.mark.parametrize("body,target,desc,expected,string", LIVE, ids=["ws", "trail", "apos"])
 async def test_live_string_is_kept(page, in_frame, body, target, desc, expected, string):
-    """The point on ``#far`` is what routes the call to STEP 2.5 (on the button, text-first ships
-    ``text="..."`` first). A click there is refused by the identity gate (the test below), so the
+    """The point on ``#far`` is what routes the call to the search by words. A click there is refused by the identity gate (the test below), so the
     step action is None (flag off): the gate is inert and the string check is the subject."""
     out = await _run(
         page,
@@ -220,10 +209,8 @@ async def test_live_string_on_a_point_elsewhere_is_refused(page):
     assert "; the element you pointed at is <div id=far> at (" in out["identity_unproven"]
 
 
-# Top only: STEP 2.5b (the collection route) cannot run in a frame today.
 # A collection with no element data and no expected text carries no evidence, so since bs #72 it
-# is refused before STEP 2.5b can run (owner: collections get no exception); the collection branch
-# of _returned_string_matches stays pinned by the unit cases in test_accessibility_fallback_guards.py.
+# is refused before the rows can be looked for (owner: collections get no exception).
 @pytest.mark.parametrize(
     "body,target", [(LIST3, 'li:text-is("Banana")'), (LIST1, "li")], ids=["3", "1"]
 )
@@ -241,39 +228,6 @@ async def test_collection_without_evidence_is_refused(page, body, target):
     assert out["found"] is False
     assert out["error_type"] == "NoElementEvidence"
     assert not out.get("best_locator")
-
-
-@pytest.mark.parametrize(
-    "body,target", [(LIST3, 'li:text-is("Banana")'), (LIST1, "li")], ids=["3", "1"]
-)
-async def test_growing_collection_without_evidence_is_refused(page, body, target):
-    """A growing live list changes nothing: the refusal comes before the accessibility fallback."""
-    real = smart_locator._find_element_via_accessibility
-    grew = []
-
-    async def grow_after(*a, **kw):
-        r = await real(*a, **kw)
-        if r:
-            await kw["page"].evaluate(GROW)
-            grew.append(r.get("locator"))
-        return r
-
-    with patch.object(
-        smart_locator, "_find_element_via_accessibility", AsyncMock(side_effect=grow_after)
-    ):
-        out = await _run(
-            page,
-            body,
-            in_frame=False,
-            target=target,
-            description="the fruit items",
-            expected=None,
-            action="get_text",
-            is_collection=True,
-        )
-    assert grew == []
-    assert out["found"] is False
-    assert out["error_type"] == "NoElementEvidence"
 
 
 @pytest.mark.parametrize("in_frame", [False, True])
@@ -298,8 +252,8 @@ async def test_known_61_parked_disabled_candidate_is_handed_back(page, in_frame)
 
 @pytest.mark.parametrize("in_frame", [False, True])
 async def test_known_61_neighbour_is_accepted(page, in_frame):
-    # A KNOWN silent wrong click, pinned on purpose: STEP 3's substring check accepts a
-    # neighbour holding the partial text ("Import CSV file" for "CSV"). Handed to bs #61
+    # A KNOWN silent wrong click, pinned on purpose: the pointed control may show more than the words
+    # sent, so a neighbour ships that holds the partial text ("Import CSV file" for "CSV"). Handed to bs #61
     # (comment 6334760388) — a #61 fix is expected to change this test.
     out = await _run(
         page,
@@ -311,7 +265,7 @@ async def test_known_61_neighbour_is_accepted(page, in_frame):
         expected="CSV",
         action="click",
     )
-    assert _best(out) == 'text="Import CSV file"'
+    assert _best(out) == 'role=link[name="Import CSV file"]'
 
 
 @pytest.mark.parametrize("in_frame", [False, True])
@@ -326,5 +280,5 @@ async def test_neighbour_twin_finds_the_target(page, in_frame):
         expected="CSV",
         action="click",
     )
-    assert _best(out) == 'text="Export CSV"'
+    assert _best(out) == 'role=button[name="Export CSV"]'
     assert await _is_target(page, out, "button.exp", in_frame)

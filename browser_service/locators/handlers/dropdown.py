@@ -5,7 +5,7 @@ Dispatches on `type_info.framework` and applies framework-specific scoping
 strategies. Currently implements Tom Select in full (Section 6 Strategies
 1a–4); other frameworks (native, combobox-input, select2, kendo, react-
 select, vue-select, ant-design, material-ui) fall through to the generic
-21-strategy path until a real bug forces a specialized implementation.
+path until a real bug forces a specialized implementation.
 
 Tom Select strategies (in priority order):
     1a — Direct id-anchored input:    css=[id="{input_id}"]
@@ -424,8 +424,8 @@ async def find_locator(
 
     Dispatches on ``type_info.framework``:
       - ``"tom-select"`` → Section 6 Strategies 1a → 1b → 2 → 3 → 4
-      - all other frameworks → return None (fall through to generic
-        21-strategy)
+      - all other frameworks → return None (fall through to the generic
+        path)
 
     Returns a result dict with ``element_type='dropdown'`` and
     ``dropdown_framework`` populated when a strategy succeeds; returns

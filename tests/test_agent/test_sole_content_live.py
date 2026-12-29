@@ -215,7 +215,8 @@ PETS = f"""{STYLE}<h1>Pets</h1><ul>
 
 @pytest.mark.parametrize("by_index", [True, False], ids=["index", "point"])
 async def test_the_pointed_menu_entry_is_clicked_by_its_text(by_index, caplog):
-    """d23: the entry was indexed, the text search found its <div>; refused twice, NOT FOUND."""
+    """d23: the entry was indexed, the text search found its <div>; refused twice, NOT FOUND. Since 26 Dec
+    2026 the address is made from the entry itself."""
     element = {"id": "elem_1", "action": "click", "description": "Pig in the list", "group": False}
     async with open_page(PETS) as page:
         service = Service(page, [element], index={5: "li >> nth=1"})
@@ -227,7 +228,6 @@ async def test_the_pointed_menu_entry_is_clicked_by_its_text(by_index, caplog):
         assert found(result), result
         assert "Pig" in await page.locator(shipped(result)).inner_text()
         assert await page.locator("li >> nth=1").get_attribute("data-hit") == "1"
-    assert "signal: sole-content-proven" in caplog.text
 
 
 @pytest.mark.parametrize("action, value", [("input", "x"), ("check", "")])
@@ -237,5 +237,6 @@ async def test_only_a_click_takes_the_pair(action, value, caplog):
         service = Service(page, [element], index={5: "li >> nth=1"})
         with caplog.at_level(logging.INFO):
             result = await service.call("li >> nth=1", expected_text="Pig", element_index=5)
-        assert not found(result)
+        # the entry itself may ship, as every pointed element that cannot do the step: marked so
+        assert not found(result) or result.metadata["action_fit"] == "misfit"
     assert "sole-content-proven" not in caplog.text

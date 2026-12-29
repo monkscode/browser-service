@@ -211,7 +211,7 @@ async def test_india_also_in_the_live_region_keeps_the_volatile_id(
     browser, caplog, candidate, today
 ):
     """Never worse: text="India" is not unique (the hidden live region holds it too), so the
-    second pass finds only a positional answer and today's volatile id ships."""
+    second pass finds nothing better and today's volatile id ships."""
     page = await _page(browser, draws=2, live_region_says="India")
     out = await _locate(page, "click", candidate)
     assert out["found"] is True
@@ -219,7 +219,7 @@ async def test_india_also_in_the_live_region_keeps_the_volatile_id(
     assert out["stability"] == "volatile"
     assert "step0_volatile" not in out
     assert KEPT in caplog.text
-    assert "found only a positional locator" in caplog.text
+    assert "found only a volatile locator" in caplog.text
     assert REPLACED not in caplog.text
 
 

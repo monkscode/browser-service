@@ -338,8 +338,6 @@ async def _group_result(root, handle, path, result) -> dict | None:
         classifier_signals=["named-member"],
         unique=False,
         count=count,
-        all_locator_extra={"quality_score": 90},
-        validation_summary_extra={"multi_element": True, "collection_count": count},
         element_info={"tagName": data["tagName"], "className": data["className"]},
         coordinates=result.get("coordinates"),
         approach_metrics={"fallback_depth": 7, "success": True, "is_collection": True}

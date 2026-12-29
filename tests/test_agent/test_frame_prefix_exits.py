@@ -6,9 +6,7 @@ A locator found inside a frame is only usable by the generated test when it
 carries the frame: ``iframe[id="x"] >>> <locator>``. The rule lived in four
 nested functions and each exit decided for itself whether to call one, so
 this file drives every exit through the same frame and asserts the same
-thing of each — the frame on the best locator AND on every alternative
-(tasks/workflow.py's re-ranker and id check only choose among
-``all_locators`` entries, they never build a string).
+thing of each — the frame on the best locator AND on every alternative.
 
 The exits that already worked were pinned here before anything was refactored;
 the candidate, collection-candidate, parked-candidate and coordinate-fallback
@@ -130,14 +128,14 @@ async def test_element_data_step_carries_the_frame(page):
     _assert_carries_the_frame(out, "#save-btn", "element_data")
 
 
-async def test_text_first_step_carries_the_frame(page):
+async def test_the_pointed_element_carries_the_frame(page):
     out = await _in_frame(
         page,
         "#save-btn",
         element_description="the Save draft button",
         expected_text="Save draft",
     )
-    _assert_carries_the_frame(out, 'text="Save draft"', "text_first")
+    _assert_carries_the_frame(out, "#save-btn", "pointed_element")
 
 
 async def test_collection_by_text_carries_the_frame(page):
@@ -152,55 +150,37 @@ async def test_collection_by_text_carries_the_frame(page):
     assert out["count"] == 3
 
 
-async def test_accessibility_step_carries_the_frame(page):
-    """The label's text is unique but sits >100px from the input, so text-first
-    declines it; the description names nothing; the role API finds the input."""
+async def test_a_pointed_field_named_by_its_label_carries_the_frame(page):
+    """The label's text sits >100px from the input."""
     out = await _in_frame(
         page,
         "#email-in",
         element_description="the work email box",
         expected_text="Work email",
     )
-    _assert_carries_the_frame(out, 'role=textbox[name="Work email"]', "accessibility")
+    _assert_carries_the_frame(out, "#email-in", "pointed_element")
 
 
-async def test_description_step_carries_the_frame(page):
-    """No expected_text: text-first is skipped and the description answers.
-
-    Since bs #72 a call needs evidence, so the call carries a bare element_data: it names no
-    id, class or xpath for the element_data step to use, and the description still answers.
-    """
+async def test_an_element_without_words_carries_the_frame(page):
+    """No expected_text, and element data that names no id, class or xpath: the point is all there is."""
     out = await _in_frame(
         page,
         "#save-btn",
         element_description="Save draft button",
         element_data={"tagName": "button"},
     )
-    _assert_carries_the_frame(out, 'role=button[name="Save draft"]', "semantic")
+    _assert_carries_the_frame(out, "#save-btn", "pointed_element")
 
 
-async def test_description_step_checks_the_expected_text_inside_the_frame(page):
-    """bs #77: the description step validated its frame-prefixed locator against the
-    frame itself (a frame inside a frame), so any expected_text rejected it. The
-    one-character expected_text is below the text-first minimum (2), so STEP 2 answers."""
+@pytest.mark.parametrize("words", ["S", "Q"])
+async def test_words_the_pointed_element_does_not_show_ship_nothing_inside_the_frame(page, words):
+    """The words are looked for inside the frame, also when nothing there is exactly them (that read raised
+    "Unable to adopt element handle from a different document")."""
     out = await _in_frame(
-        page,
-        "#save-btn",
-        element_description="Save draft button",
-        expected_text="S",
+        page, "#save-btn", element_description="Save draft button", expected_text=words
     )
-    _assert_carries_the_frame(out, 'role=button[name="Save draft"]', "semantic")
-
-
-async def test_description_step_rejects_a_wrong_expected_text_inside_the_frame(page):
-    out = await _in_frame(
-        page,
-        "#save-btn",
-        element_description="Save draft button",
-        expected_text="Q",
-    )
-    assert _approach(out) != "semantic"
-    assert out.get("best_locator") != f'{PREFIX}role=button[name="Save draft"]'
+    assert out["found"] is False
+    assert "the element you pointed at shows 'Save draft'" in out["error"]
 
 
 async def test_candidate_that_names_the_frame_itself_ships_and_is_prefixed_once(page):
@@ -307,19 +287,11 @@ async def test_volatile_candidate_kept_as_last_resort_carries_the_frame(
     _assert_carries_the_frame(out, "id=ext-gen1042", "actions_candidate")
 
 
-async def test_coordinate_fallback_in_a_frame_carries_the_frame(page):
-    """No element_data, a description that names nothing and no role at the point: only the
-    coordinate strategies are left. The one-character expected_text is the evidence bs #72
-    asks for; it is below the text-first minimum (2), so text-first stays skipped, and it
-    is found in the chip's text, so the coordinate strategies still validate."""
+async def test_an_element_named_by_its_words_carries_the_frame(page):
     out = await _in_frame(
-        page, "span.sync-chip", element_description="status chip", expected_text="S"
+        page, "span.sync-chip", element_description="status chip", expected_text="Synced"
     )
-    assert out["found"] is True, out.get("error")
-    assert _approach(out) == "coordinate_fallback"
-    entries = [entry["locator"] for entry in out["all_locators"]]
-    assert len(entries) > 1, "the fallback validated several alternatives"
-    assert [e for e in [out["best_locator"], *entries] if not e.startswith(PREFIX)] == []
+    _assert_carries_the_frame(out, 'text="Synced"', "pointed_element")
     inner = strip_frame(out["best_locator"], FRAME)
     assert await page.frame_locator(FRAME).locator(inner).inner_text() == "Synced"
 
@@ -337,7 +309,7 @@ async def test_coordinate_fallback_on_a_nested_frame_is_refused(page):
     assert out["found"] is False
     assert "a frame inside a frame is not supported" in out["error"]
     assert "landed_on" not in out
-    assert _approach(out) == "coordinate_fallback"
+    assert _approach(out) == "pointed_element"
 
 
 async def test_coordinate_fallback_that_cannot_enter_the_frame_is_worded_so(page):
@@ -358,7 +330,7 @@ async def test_coordinate_fallback_that_cannot_enter_the_frame_is_worded_so(page
     assert "could not be entered" in out["error"]
     assert "frame inside a frame" not in out["error"]
     assert "landed_on" not in out
-    assert _approach(out) == "coordinate_fallback"
+    assert _approach(out) == "pointed_element"
 
 
 async def test_candidate_in_an_ordinal_frame_is_positional(page):

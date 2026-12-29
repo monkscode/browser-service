@@ -14,7 +14,6 @@ from browser_service.agent.registration import _mark_secret_field
 from browser_service.locators.hidden_value import HIDES_VALUE_JS, SECRET_MARK
 from browser_service.locators.read_target import resolve_read_address
 from browser_service.locators.smart_locator import (
-    _get_element_accessibility_info,
     find_unique_locator_at_coordinates,
     validate_semantic_match,
 )
@@ -24,7 +23,7 @@ pytestmark = pytest.mark.integration
 V = "Zq131-made-up-7"
 
 
-async def _observe(html, caplog):
+async def _observe(html, caplog, words="Sign in button"):
     caplog.set_level(logging.DEBUG)
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True)
@@ -32,7 +31,7 @@ async def _observe(html, caplog):
             page = await browser.new_page()
             await page.set_content(html)
             await page.locator("#f").fill(V)
-            return await validate_semantic_match(None, "Sign in button", page=page, locator="#f")
+            return await validate_semantic_match(words, page=page, locator="#f")
         finally:
             await browser.close()
 
@@ -49,6 +48,13 @@ async def test_marked_text_input_value_not_read(caplog):
     assert ok is False
     assert V not in observed
     assert V not in caplog.text
+
+
+@pytest.mark.parametrize("field", ['type="password"', 'type="text" nlrf-secret=""'])
+async def test_words_equal_to_a_hidden_value_match_nothing(field, caplog):
+    ok, _ = await _observe(f'<input id="f" {field}>', caplog, words=V)
+    assert ok is False
+    assert (await _observe('<input id="f" type="text">', caplog, words=V))[0] is True
 
 
 async def test_unmarked_text_input_value_still_read(caplog):
@@ -81,7 +87,7 @@ async def test_legacy_path_never_reads_marked_child_text(html, caplog):
     caplog.set_level(logging.DEBUG)
 
     async def run(page):
-        return await validate_semantic_match(None, "Sign in button", page=page, locator="#f")
+        return await validate_semantic_match("Sign in button", page=page, locator="#f")
 
     ok, observed = await _on_page(html, run)
     assert ok is False
@@ -94,7 +100,7 @@ async def test_legacy_path_unmarked_child_text_still_read(caplog):
     caplog.set_level(logging.DEBUG)
 
     async def run(page):
-        return await validate_semantic_match(None, "Sign in button", page=page, locator="#f")
+        return await validate_semantic_match("Sign in button", page=page, locator="#f")
 
     _, observed = await _on_page(UNMARKED_EDITABLE_HTML, run)
     assert observed == V
@@ -213,9 +219,7 @@ async def _child_probes(html, caplog, prepare=None):
         address = await resolve_read_address(
             page, "Editor text", {"xpath": await page.locator("#ed p").evaluate(P_XPATH_JS)}, (x, y)
         )
-        _, observed = await validate_semantic_match(
-            None, "Sign in button", page=page, locator="#ed p"
-        )
+        _, observed = await validate_semantic_match("Sign in button", page=page, locator="#ed p")
         resolved = await _read_resolved_element(page, "#ed p")
         return {"coord": coord, "address": address, "observed": observed, "resolved": resolved}
 
@@ -297,30 +301,6 @@ PLAIN_LINK = '<a id="lk" href="/docs/guide">Read the guide</a>'
 def _assert_no_link_value(text):
     assert U not in text
     assert U_MARKER not in text.casefold()
-
-
-async def _link_info(html):
-    async def run(page):
-        x, y = await _centre(page, "#lk")
-        return await _get_element_accessibility_info(page, x, y)
-
-    return await _on_page(html, run)
-
-
-async def test_link_in_a_marked_editor_has_no_accessible_name():
-    info = await _link_info(LINK_ED)
-    assert info["role"] == "link"
-    assert not info["accessibleName"]
-    _assert_no_link_value(json.dumps(info, default=str))
-
-
-async def test_link_in_an_unmarked_editor_is_still_named_by_its_text():
-    """The known positive: step 5 can read a link's text at all."""
-    assert (await _link_info(LINK_ED_UNMARKED))["accessibleName"] == U
-
-
-async def test_a_normal_link_still_gets_its_text_as_name():
-    assert (await _link_info(PLAIN_LINK))["accessibleName"] == "Read the guide"
 
 
 @pytest.mark.parametrize("expected", ["", "Editor link"], ids=["no-text", "with-text"])

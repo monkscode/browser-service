@@ -206,7 +206,7 @@ async def page():
 
 @pytest.mark.integration
 @pytest.mark.fixture
-async def test_sidebar_nav_link_routes_to_text_first(page):
+async def test_sidebar_nav_link_is_named_by_its_words(page):
     """The regression case.
 
     16 sibling nav links, no id/name/aria-label/test-attr on any of them, each
@@ -240,9 +240,8 @@ async def test_sidebar_nav_link_routes_to_text_first(page):
     )
 
     assert result["found"] is True
-    assert result["all_locators"][0]["type"] == "text-first"
-    assert "xpath" not in result["best_locator"].lower()
-    assert result["stability"] != "positional"
+    assert result["best_locator"] == 'a:has-text("Accounts")'
+    assert result["stability"] == "stable"
 
 
 @pytest.mark.integration

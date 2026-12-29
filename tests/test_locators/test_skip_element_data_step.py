@@ -22,15 +22,14 @@ async def _run(**kwargs):
         patch.object(
             smart_locator, "_generate_locators_from_element_data", AsyncMock(return_value=None)
         ) as step0,
-        patch.object(
-            smart_locator, "_find_collection_by_text_traversal", AsyncMock(return_value=None)
-        ) as collection,
-        patch.object(
-            smart_locator, "_find_element_by_expected_text", AsyncMock(return_value=None)
+        patch.object(smart_locator, "find_group", AsyncMock(return_value=None)) as collection,
+        patch.object(smart_locator, "_find_box_by_label", AsyncMock(return_value=None)),
+        patch(
+            "browser_service.locators.pointed_address.worded_address", AsyncMock(return_value=None)
         ) as text_first,
-        patch.object(smart_locator, "_find_element_by_description", AsyncMock(return_value=None)),
-        patch.object(
-            smart_locator, "_find_element_via_accessibility", AsyncMock(return_value=None)
+        patch(
+            "browser_service.locators.pointed_address.pointed_address",
+            AsyncMock(return_value=(None, "")),
         ),
     ):
         page = MagicMock()

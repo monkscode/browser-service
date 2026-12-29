@@ -158,7 +158,8 @@ async def test_a_text_that_finds_another_element_keeps_the_place():
 @pytest.mark.parametrize(
     "at, candidate, best",
     [
-        (f"{CELL} a", "//tr[4]/td[1]", 'text="20"'),  # the cell of the link pointed at
+        # the cell of the link pointed at: our own finder names the link, by its role
+        (f"{CELL} a", "//tr[4]/td[1]", 'role=link[name="20"]'),
         (CELL, "//tr[4]/td[1]", 'td:has-text("20")'),  # the cell itself, a link inside it
     ],
     ids=["points at the link", "points at the cell"],

@@ -111,19 +111,20 @@ class TestItemRows:
         )
         await _assert_ships(page, out, 'role=button[name="Pay now"]', "button")
 
-    async def test_a_variable_start_in_a_label_is_withheld(self, page):
-        """0637613 shipped [aria-label="Pay ${amount}"] (Robot reads ${amount} as a variable)."""
+    async def test_a_variable_start_in_a_label_is_never_written(self, page):
+        """0637613 shipped [aria-label="Pay ${amount}"] (Robot reads ${amount} as a variable). The button's
+        own text names it."""
         out = await _act(
             page, _aria_button("Pay ${amount}"), "button", element_data=_aria_data("Pay ${amount}")
         )
-        _assert_withheld(out)
+        await _assert_ships(page, out, 'text="x"', "button")
 
-    async def test_a_label_with_both_quote_kinds_is_withheld(self, page):
+    async def test_a_label_with_both_quote_kinds_is_never_written(self, page):
         """0637613 shipped role=button[name="He said \\"it's\\" ok"] (Robot drops the backslashes)."""
         both = 'He said "it\'s" ok'
         body = _aria_button(both) + f"<button {SZ}>y</button>"
         out = await _act(page, body, "button >> nth=0", element_data=_aria_data(both))
-        _assert_withheld(out)
+        await _assert_ships(page, out, 'text="x"', "button >> nth=0")
 
     async def test_an_own_id_nlrf_does_not_prefix_ships_as_an_id_attribute(self, page):
         """0637613 shipped #-side (a bare "#-side" cell is a Robot comment)."""
@@ -169,7 +170,11 @@ class TestItemRows:
             iframe_context=prefix,
         )
         await _assert_ships(
-            page, out, 'iframe[name="payframe"] >>> text="Inside"', "button", frame="iframe"
+            page,
+            out,
+            'iframe[name="payframe"] >>> role=button[name="Inside"]',
+            "button",
+            frame="iframe",
         )
 
     async def test_text_with_a_line_break_ships_folded(self, page):
@@ -191,7 +196,8 @@ class TestItemRows:
         await _assert_ships(
             page,
             out,
-            'text="Smarter Support Starts Here Find answers faster with intelligent search capabilities."',
+            'role=button[name="Smarter Support Starts Here Find answers faster with intelligent '
+            'search capabilities."]',
             "button >> nth=0",
         )
 
@@ -204,7 +210,7 @@ class TestItemRows:
         out = await _act(
             page, body, "button >> nth=0", candidate_locator=cand, expected_text='Say "hi" now'
         )
-        await _assert_ships(page, out, "text='Say \"hi\" now'", "button >> nth=0")
+        await _assert_ships(page, out, "role=button[name='Say \"hi\" now']", "button >> nth=0")
 
 
 class TestUnchanged:
@@ -222,7 +228,7 @@ class TestUnchanged:
             expected_text="Proceed to checkout (3 items)",
             element_description="the checkout note",
         )
-        await _assert_ships(page, out, 'text="Proceed to checkout "', "span >> nth=0")
+        await _assert_ships(page, out, 'text="Proceed to checkout"', "span >> nth=0")
 
     async def test_control_plain_own_id(self, page):
         out = await _act(

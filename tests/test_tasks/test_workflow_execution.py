@@ -3,8 +3,8 @@ Unit tests for browser_service.tasks.workflow — process_workflow_task end to e
 
 Purpose: process_workflow_task is the whole browser-service pipeline in one
          function: open a session, build the prompt, run the browser-use agent,
-         pull locator results out of custom-action metadata, re-rank them,
-         validate, and report metrics. It is ~1800 lines and was the single
+         pull locator results out of custom-action metadata, validate, and
+         report metrics. It was the single
          largest untested surface in the package — the existing workflow tests
          cover only the module-level JSON helpers and the task_processor guard.
 
@@ -15,7 +15,7 @@ Harness: run_unified_workflow is nested inside process_workflow_task and reaches
          config, prompt builders, cleanup and metrics — and hands back the knobs.
          Tests then drive real code paths through it rather than asserting on
          mocks: the agent history fed in is shaped exactly like browser-use's
-         AgentHistoryList, so the extraction and re-ranking logic under test is
+         AgentHistoryList, so the extraction logic under test is
          the production logic.
 
 Tests:
@@ -29,8 +29,7 @@ Tests:
   - What the model says in done() is no result, in any shape
   - A success wins over a failure for the same element, in either order
   - A locator for an unrequested id does not stand in for a missing one
-  - Re-ranking promotes the stable id locator over a volatile xpath
-  - The id-priority check reads a framed id locator as an id, not as a violation
+  - The locator the agent step proved is the one that ships, whatever stands beside it
   - max_steps scales with element count
   - Vision mode: 'auto' excludes the screenshot action, 'on' does not
   - A failed custom-action registration fails the run before the agent starts
@@ -40,7 +39,7 @@ Tests:
   - Agent failure is reported as a failed task rather than raised
   - Cleanup runs after the task is marked complete, never before
   - Metrics are recorded for a root workflow and skipped for a child
-  - A hidden select chosen through its widget keeps the widget through the re-rank and the id forcer
+  - A hidden select chosen through its widget ships the widget
 """
 
 import asyncio
@@ -223,9 +222,8 @@ class Harness:
 def loc(locator, type_, unique=True, valid=True, **extra):
     """One candidate locator.
 
-    unique and valid are not decoration: the re-ranker drops any candidate
-    missing either flag before scoring, so a fixture without them re-ranks an
-    empty list and silently keeps the original winner.
+    unique and valid are not decoration: a candidate missing either flag is not
+    reported beside the shipped one.
     """
     return {"locator": locator, "type": type_, "unique": unique, "valid": valid, **extra}
 
@@ -1034,181 +1032,51 @@ class TestWhatDoneSaysIsNoResult:
         ]
 
 
-class TestReranking:
-    """Tests for the post-process re-rank that decides the emitted best_locator."""
+class TestTheProvenLocatorShips:
+    """The agent step proved ONE address (text, identity, action fit, checker). Nothing after it picks another."""
 
-    def test_promotes_id_over_xpath(self, workflow_harness):
-        """A volatile xpath must not stay the winner when a stable id is available."""
-        arm(
-            workflow_harness,
-            [
-                FakeStep(
-                    [
-                        FakeActionResult(
-                            locator_metadata(
-                                "elem_1",
-                                "xpath=//div[3]/input",
-                                all_locators=[
-                                    loc("xpath=//div[3]/input", "xpath"),
-                                    loc("id=search", "id"),
-                                ],
-                            )
-                        )
-                    ]
-                )
-            ],
-        )
+    PROVEN = {"stability": "positional", "changed_by_action": "elem_0", "page_count": 3}
 
-        run_workflow(workflow_harness)
-
-        result = workflow_harness.updates[-1][1]["results"]["results"][0]
-        assert result["best_locator"] == "id=search"
-        assert result["all_locators"][0]["locator"] == "id=search"
-
-    # F1: a swap flags came_back only on an element the test READS. The action reaches
-    # commit_reranked_winner from the workflow's own elements list, at both call sites.
-
-    @staticmethod
-    def _swap_by_reranker(harness, action):
-        """elem_1 swaps xpath -> id in the re-ranker (both candidates unique + valid)."""
-        arm(
-            harness,
-            [
-                FakeStep(
-                    [
-                        FakeActionResult(
-                            locator_metadata(
-                                "elem_1",
-                                "xpath=//div[3]/input",
-                                all_locators=[
-                                    loc("xpath=//div[3]/input", "xpath"),
-                                    loc("id=search", "id"),
-                                ],
-                            )
-                        )
-                    ]
-                )
-            ],
-        )
-        run_workflow(
-            harness, elements=[{"id": "elem_1", "description": "the box", "action": action}]
-        )
-        result = harness.updates[-1][1]["results"]["results"][0]
-        assert result["best_locator"] == "id=search"  # the swap really happened
-        return result
-
-    @staticmethod
-    def _swap_by_forced_id(harness, action):
-        """elem_1 swaps xpath -> id in the priority-violation forcer: no candidate is
-        unique, so the re-ranker skips it, and the element's own id then forces the swap."""
-        md = locator_metadata(
-            "elem_1",
-            "xpath=//div[3]/input",
-            all_locators=[
-                loc("xpath=//div[3]/input", "xpath", unique=False),
-                loc("id=search", "id", unique=False),
-            ],
-        )
-        md["element_info"] = {"id": "search"}
+    def _ship(self, harness, best, entries, **extra):
+        md = {**locator_metadata("elem_1", best, all_locators=entries), **self.PROVEN, **extra}
         arm(harness, [FakeStep([FakeActionResult(md)])])
         run_workflow(
-            harness, elements=[{"id": "elem_1", "description": "the box", "action": action}]
+            harness, elements=[{"id": "elem_1", "description": "price", "action": "get_text"}]
         )
-        result = harness.updates[-1][1]["results"]["results"][0]
-        assert result["best_locator"] == "id=search"  # the swap really happened
-        return result
+        return harness.updates[-1][1]["results"]["results"][0]
 
-    def test_reranker_swap_on_a_click_element_carries_no_came_back(self, workflow_harness):
-        assert "came_back" not in self._swap_by_reranker(workflow_harness, "click")
+    def test_an_address_the_step_passed_over_does_not_replace_the_proven_one(
+        self, workflow_harness
+    ):
+        # The id is unique and stable, and the step had read ANOTHER text there.
+        best = "xpath=(//td)[4]"
+        other = loc("id=total", "id", stability="stable", semantic_match=False)
+        result = self._ship(workflow_harness, best, [other, loc(best, "xpath")])
+        assert result["best_locator"] == best
+        assert [e["locator"] for e in result["all_locators"]] == [best, "id=total"]
+        # what was proven at that address stays with it
+        assert {k: result.get(k) for k in self.PROVEN} == self.PROVEN
+        assert "came_back" not in result
 
-    def test_reranker_swap_on_a_read_element_flags_came_back(self, workflow_harness):
-        assert self._swap_by_reranker(workflow_harness, "get_text")["came_back"] is True
-
-    def test_forced_id_swap_on_a_click_element_carries_no_came_back(self, workflow_harness):
-        assert "came_back" not in self._swap_by_forced_id(workflow_harness, "click")
-
-    def test_forced_id_swap_on_a_read_element_flags_came_back(self, workflow_harness):
-        assert self._swap_by_forced_id(workflow_harness, "get_text")["came_back"] is True
-
-    def test_swap_on_an_element_without_an_action_is_still_flagged(self, workflow_harness):
-        # a spec with no action key (or no spec at all) -> the fail-safe flag, as before
-        arm(
-            workflow_harness,
-            [
-                FakeStep(
-                    [
-                        FakeActionResult(
-                            locator_metadata(
-                                "elem_1",
-                                "xpath=//div[3]/input",
-                                all_locators=[
-                                    loc("xpath=//div[3]/input", "xpath"),
-                                    loc("id=search", "id"),
-                                ],
-                            )
-                        )
-                    ]
-                )
-            ],
-        )
-        run_workflow(workflow_harness)  # default element: no "action" key
-        result = workflow_harness.updates[-1][1]["results"]["results"][0]
-        assert result["best_locator"] == "id=search"
-        assert result["came_back"] is True
-
-
-class TestIdPriorityCheck:
-    """The id-priority check asks 'is the best locator an id' after stripping the frame hop."""
-
-    FRAME = 'iframe[id="app-frame"]'
-
-    @staticmethod
-    def _check(harness, caplog, md):
-        arm(harness, [FakeStep([FakeActionResult(md)])])
-        with caplog.at_level(logging.INFO):
-            run_workflow(
-                harness, elements=[{"id": "elem_1", "description": "x", "action": "click"}]
-            )
-        result = harness.updates[-1][1]["results"]["results"][0]
-        return result, [r.getMessage() for r in caplog.records]
-
-    def test_framed_id_best_is_an_id(self, workflow_harness, caplog):
-        best = f"{self.FRAME} >>> #search"
-        md = locator_metadata("elem_1", best, all_locators=[loc(best, "id")])
-        md["element_info"] = {"id": "search"}
-        md["iframe_context"] = self.FRAME
-
-        result, messages = self._check(workflow_harness, caplog, md)
-
-        assert not any("PRIORITY VIOLATION" in m or "CRITICAL" in m for m in messages)
-        assert any("Validation passed" in m for m in messages)
+    def test_the_elements_own_id_does_not_replace_the_proven_address(self, workflow_harness):
+        best = "text=Total"
+        entries = [
+            loc(best, "text", unique=False),
+            loc("#main > td", "css-parent-id", unique=False),
+        ]
+        result = self._ship(workflow_harness, best, entries, element_info={"id": "total"})
         assert result["best_locator"] == best
 
-    def test_framed_xpath_best_with_an_id_still_logs_the_violation(self, workflow_harness, caplog):
-        best = f"{self.FRAME} >>> xpath=//div[3]/input"
-        md = locator_metadata("elem_1", best, all_locators=[loc(best, "xpath")])
-        md["element_info"] = {"id": "search"}
-        md["iframe_context"] = self.FRAME
+    def test_only_unique_and_valid_addresses_are_listed_beside_it(self, workflow_harness):
+        best = "id=a"
+        entries = [loc("td.x", "css", unique=False, valid=False), loc(best, "id")]
+        result = self._ship(workflow_harness, best, entries)
+        assert [e["locator"] for e in result["all_locators"]] == [best]
 
-        _, messages = self._check(workflow_harness, caplog, md)
-
-        assert any("PRIORITY VIOLATION" in m for m in messages)
-
-    def test_top_level_text_best_holding_a_frame_separator_is_forced_to_the_id(
-        self, workflow_harness, caplog
-    ):
-        best = 'text="Go >>> #2"'
-        md = locator_metadata(
-            "elem_1",
-            best,
-            all_locators=[loc(best, "text", unique=False), loc("id=go2", "id", unique=False)],
-        )
-        md["element_info"] = {"id": "go2"}
-
-        result, messages = self._check(workflow_harness, caplog, md)
-
-        assert result["best_locator"] == "id=go2"
-        assert any("Forcing ID locator: id=go2" in m for m in messages)
+    def test_a_group_keeps_its_address_of_many(self, workflow_harness):
+        entries = [loc("tr.row", "collection", unique=False)]
+        result = self._ship(workflow_harness, "tr.row", entries, element_type="collection")
+        assert [e["locator"] for e in result["all_locators"]] == ["tr.row"]
 
 
 async def _hidden_select_pick() -> dict:
@@ -1249,31 +1117,22 @@ async def _hidden_select_pick() -> dict:
 
 
 class TestHiddenSelectWidget:
-    """A hidden select chosen through its widget is described by the widget: the re-rank and the id forcer, which
-    read only all_locators and element_info, never put the select's stable id back."""
+    """A hidden select chosen through its widget is described by the widget, never by the select's stable id."""
 
     @pytest.mark.integration
-    def test_hidden_select_widget_survives_rerank_and_id_forcing(self, workflow_harness, caplog):
+    def test_hidden_select_ships_its_widget(self, workflow_harness):
         md = asyncio.run(_hidden_select_pick())
         assert md["best_locator"] == "id=ship_chosen" and md["read_locator"]  # the route ran
         arm(workflow_harness, [FakeStep([FakeActionResult(md)])])
 
-        with caplog.at_level(logging.INFO):
-            run_workflow(
-                workflow_harness,
-                elements=[
-                    {
-                        "id": "elem_1",
-                        "description": "country",
-                        "action": "select",
-                        "value": "Germany",
-                    }
-                ],
-            )
+        run_workflow(
+            workflow_harness,
+            elements=[
+                {"id": "elem_1", "description": "country", "action": "select", "value": "Germany"}
+            ],
+        )
 
         result = workflow_harness.updates[-1][1]["results"]["results"][0]
-        messages = [r.getMessage() for r in caplog.records]
-        assert not any("PRIORITY VIOLATION" in m or "CRITICAL" in m for m in messages)
         assert result["best_locator"] == "id=ship_chosen"
         assert result["all_locators"][0]["locator"] == "id=ship_chosen"
         assert result["element_info"]["id"] == "ship_chosen"

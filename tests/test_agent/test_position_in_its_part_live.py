@@ -1,8 +1,8 @@
 """A pick that only its position tells apart keeps the part of the page it is in (bench q03, q04, 26 Dec 2026).
 
-``tr:has-text("Smith") >> text="edit" >> nth=0`` counts over both tables: when Smith leaves the first one it
-clicks the second and passes. ``#table1 >> tr:has-text("Smith") >> text="edit"`` finds nothing then. Through the
-registered action on real Chromium.
+``tr:has-text("Smith") >> role=link[name="edit"] >> nth=0`` counts over both tables: when Smith leaves the first one
+it clicks the second and passes. ``#table1 >> tr:has-text("Smith") >> role=link[name="edit"]`` finds nothing then.
+Through the registered action on real Chromium.
 
     pytest tests/test_agent/test_position_in_its_part_live.py -m fixture
 """
@@ -26,7 +26,7 @@ TWO = _table("id='table1' class='sorted'") + _table("id='table2' class='sorted'"
 BARE = _table("") + _table("")
 EDIT = "the 'edit' link in the row containing 'Smith' in the first table (Example 1)"
 SMITH = "tr:has-text('Smith') a:has-text('edit')"
-IN_ROWS = 'tr:has-text("Smith") >> text="edit"'
+IN_ROWS = 'tr:has-text("Smith") >> role=link[name="edit"]'
 LINK = "<a href='#s'>Solutions</a>"
 NAV = f"<header><p>{LINK}</p><nav><ul><li>{LINK}</li></ul></nav></header><footer>{LINK}</footer>"
 SOLUTIONS = "Solutions link in the top right navigation"
@@ -99,20 +99,20 @@ FORMS = (
 IDS = "".join(f"<div id='{i}'><a href='#x'>Change</a></div>" for i in ("ext-gen1042", "ember472"))
 PLACES = {
     # the nearest landmark that holds one
-    "nav": (NAV, "nav a", "Solutions", SOLUTIONS, 'nav >> text="Solutions"'),
+    "nav": (NAV, "nav a", "Solutions", SOLUTIONS, 'nav >> role=link[name="Solutions"]'),
     "header": (
         f"<header><div>{LINK}</div></header><footer>{LINK}</footer>",
         "header a",
         "Solutions",
         SOLUTIONS,
-        'header >> text="Solutions"',
+        'header >> role=link[name="Solutions"]',
     ),
     "a hidden twin": (
         NAV.replace("<ul>", f"<ul><li style='display:none'>{LINK}</li>"),
         "nav a >> nth=1",
         "Solutions",
         SOLUTIONS,
-        'nav >> text="Solutions" >> visible=true',
+        'nav >> role=link[name="Solutions"]',  # a role is never a hidden one's
     ),
     "two in the nav": (
         f"<nav>{LINK} {LINK}</nav>",
@@ -168,7 +168,7 @@ PLACES = {
         "nav a",
         "Fifth Avenue",
         "Fifth Avenue link in the navigation",
-        'nav >> text="Fifth Avenue"',
+        'nav >> role=link[name="Fifth Avenue"]',
     ),
     "a newest item with its own id": (
         "".join(

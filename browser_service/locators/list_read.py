@@ -21,7 +21,7 @@ An address is never a path by position alone, never on a volatile token and neve
 
 ``part_of_each``: the one part of every item of a list that the agent pointed at.
 
-Referenced by: agent/actions.py, agent/registration.py
+Referenced by: agent/actions.py, agent/registration.py, locators/group_scope.py
 Depends on: locators/read_target.py, locators/pointed_identity.py, locators/frame_locator.py,
     locators/validation.py
 """
@@ -70,13 +70,15 @@ def names_a_list(description: str | None) -> bool:
     return next((word for word in reversed(head) if word not in _BOXES), None) in _LISTS
 
 
+LISTS_CSS = "ul, ol, table, select, [role=list], [role=table], [role=grid], [role=listbox]"
+
 # The nearest list, table or grid at or above ``el``. ``same``: that one, or the body of a table, when it is
 # drawn (a list of floating messages has no size of its own) and shows just what ``el`` shows. Not when that is
 # all of a row with others of its kind beside it (a card that holds only a list of facts, a <tbody> a record).
 # shortcut: rows that are each a <ul> in a plain div are not known as rows; upgrade on a real case.
 _LIST_AT_JS = """
 (el, same) => {
-    const LISTS = 'ul, ol, table, select, [role=list], [role=table], [role=grid], [role=listbox]';
+    const LISTS = '__LISTS__';
     if (!same) return el.closest(LISTS);
     const text = (n) => (n.innerText || '').replace(/\\s+/g, '');
     const mine = text(el);
@@ -91,7 +93,7 @@ _LIST_AT_JS = """
     return mine && [LISTS, 'tbody, [role=rowgroup]'].map((kind) => el.closest(kind))
         .find((n) => n && n.offsetWidth && n.offsetHeight && text(n) === mine && !oneOfMany(n)) || null;
 }
-"""
+""".replace("__LISTS__", LISTS_CSS)
 _SAME_JS = "(a, b) => a === b"
 
 # Is one of ``words`` in the names of the list or in the nearest heading before it? By the first five letters
@@ -118,9 +120,14 @@ async def _list_at(handle, same: bool):
     return (await handle.evaluate_handle(_LIST_AT_JS, same)).as_element()
 
 
-async def _is_called(box, words: str) -> bool:
+def step_words(words: str) -> list[str]:
+    """The words of a step that can be the name of a list (``_CALLED_JS``)."""
     said = _BESIDE_RE.split(words.lower(), maxsplit=1)[0]
-    own = [w for w in re.findall(r"[^\W_]+", said) if len(w) > 3 and w not in _ANY_LIST]
+    return [w for w in re.findall(r"[^\W_]+", said) if len(w) > 3 and w not in _ANY_LIST]
+
+
+async def _is_called(box, words: str) -> bool:
+    own = step_words(words)
     return bool(own) and await box.evaluate(_CALLED_JS, own)
 
 

@@ -246,7 +246,7 @@ def classify_element_type(
     Returns:
         ElementTypeInfo with primary_type, framework, confidence, signals.
         Returns primary_type="unknown" when no signal fires — caller
-        should fall through to the generic 21-strategy path.
+        should fall through to the generic path.
     """
     element_data = element_data or {}
 

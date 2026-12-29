@@ -204,9 +204,7 @@ class TestQ08Replay:
         from browser_service.locators import validate_semantic_match
 
         page = FakePage({Q08_CANDIDATE: FakeLocator(1, Q08_RESOLVED_OPTION)})
-        ok, observed = await validate_semantic_match(
-            None, "Option 2", page=page, locator=Q08_CANDIDATE
-        )
+        ok, observed = await validate_semantic_match("Option 2", page=page, locator=Q08_CANDIDATE)
         assert ok is True
         assert observed == "Option 2"
 

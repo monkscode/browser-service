@@ -2,7 +2,7 @@
 Task 5 (analysis doc A1/C7) — classifier-gate the TEXT-FIRST checkbox
 detour.
 
-The legacy detour in ``_find_element_by_expected_text`` routed nearly
+The legacy detour in ``_find_box_by_label`` routed nearly
 every short-text element into checkbox hunting (``len(text) < 30``) and
 returned whatever the label/adjacency/nth strategies found, stamped
 ``validated: true`` with no verification. These tests pin the fixed
@@ -28,8 +28,9 @@ from playwright.async_api import async_playwright
 from browser_service.locators.handlers.checkbox import (
     find_checkbox_or_radio_by_label,
 )
+from browser_service.locators.pointed_address import worded_address
 from browser_service.locators.smart_locator import (
-    _find_element_by_expected_text,
+    _find_box_by_label,
 )
 
 pytestmark = pytest.mark.integration
@@ -91,6 +92,17 @@ async def test_finder_substring_still_matches_decorated_labels(page):
     assert await page.locator(result["locator"]).get_attribute("id") == "cb-opt1"
 
 
+async def test_finder_takes_no_box_that_only_stands_left_of_the_text(page):
+    """'Dark mode' has no box of its own; the box of another row, 300 px to the left, is not it. A box
+    before the text under the same parent still is."""
+    await page.set_content("""
+        <div style="display:flex;gap:300px"><p><input type="checkbox" id="all"></p><p>Dark mode</p></div>
+        <div><input type="checkbox" id="mail"> <span>Receive mail</span></div>
+    """)
+    assert await find_checkbox_or_radio_by_label(page, "Dark mode") is None
+    assert (await find_checkbox_or_radio_by_label(page, "Receive mail"))["locator"] == "id=mail"
+
+
 async def test_finder_trailing_number_strategy_removed(page):
     """A trailing digit in the label must NOT map to the Nth checkbox on
     the page. No label matches 'Option 2' here -> finder returns None."""
@@ -104,7 +116,7 @@ async def test_finder_trailing_number_strategy_removed(page):
 
 
 # ======================================================================
-# Gate level — the TEXT-FIRST detour in _find_element_by_expected_text
+# Gate level — the TEXT-FIRST detour in _find_box_by_label
 # ======================================================================
 
 
@@ -113,7 +125,7 @@ async def test_pagination_step_never_returns_checkbox(page):
     filter checkboxes must never resolve to a checkbox."""
     await page.goto(_file_url("checkbox_gate_page.html"), wait_until="domcontentloaded")
     x, y = await _center(page, 'a:text-is("Page 2")')
-    result = await _find_element_by_expected_text(
+    result = await _find_box_by_label(
         page,
         "Page 2",
         "pagination control for page 2",
@@ -124,10 +136,20 @@ async def test_pagination_step_never_returns_checkbox(page):
         iframe_context=None,
     )
     assert not _is_checkbox_result(result), f"got checkbox: {result}"
-    # The standard text search should find the pagination link itself.
-    assert result is not None
-    tag = await page.locator(result["locator"]).evaluate("e => e.tagName")
-    assert tag == "A"
+    assert result is None
+    # The words find the pagination link itself.
+    address = await worded_address(
+        page,
+        page,
+        None,
+        step="click",
+        fit_action=None,
+        locate_only=False,
+        words="Page 2",
+        row=None,
+        description="pagination control for page 2",
+    )
+    assert await page.locator(address["locator"]).evaluate("e => e.tagName") == "A"
 
 
 async def test_short_text_alone_does_not_enter_checkbox_hunt(page):
@@ -135,7 +157,7 @@ async def test_short_text_alone_does_not_enter_checkbox_hunt(page):
     after a checkbox (the adjacency strategy would grab it)."""
     await page.goto(_file_url("checkbox_gate_page.html"), wait_until="domcontentloaded")
     x, y = await _center(page, "#signup-text")
-    result = await _find_element_by_expected_text(
+    result = await _find_box_by_label(
         page,
         "Sign Up",
         "the Sign Up element",
@@ -152,7 +174,7 @@ async def test_select_the_phrase_does_not_enter_checkbox_hunt(page):
     """'select the …' is dropdown phrasing, not checkbox evidence."""
     await page.goto(_file_url("checkbox_gate_page.html"), wait_until="domcontentloaded")
     x, y = await _center(page, "#signup-text")
-    result = await _find_element_by_expected_text(
+    result = await _find_box_by_label(
         page,
         "Sign Up",
         "select the promo option",
@@ -171,7 +193,7 @@ async def test_check_the_keyword_without_structure_is_probe_rejected(page):
     trailing '2' must not map to the 2nd checkbox on the page."""
     await page.goto(_file_url("checkbox_gate_page.html"), wait_until="domcontentloaded")
     x, y = await _center(page, "#account-note")
-    result = await _find_element_by_expected_text(
+    result = await _find_box_by_label(
         page,
         "Account 2",
         "check the account 2 status",
@@ -190,7 +212,7 @@ async def test_genuine_checkbox_keyword_and_probe_detour_works(page):
     toggle)."""
     await page.goto(_file_url("checkbox_gate_page.html"), wait_until="domcontentloaded")
     x, y = await _center(page, "#remember-label")
-    result = await _find_element_by_expected_text(
+    result = await _find_box_by_label(
         page,
         "Remember me",
         "check the Remember me checkbox",
@@ -210,7 +232,7 @@ async def test_vision_hint_checkbox_enters_detour(page):
     probe agreement) must open the gate."""
     await page.goto(_file_url("checkbox_gate_page.html"), wait_until="domcontentloaded")
     x, y = await _center(page, "#remember-label")
-    result = await _find_element_by_expected_text(
+    result = await _find_box_by_label(
         page,
         "Remember me",
         "the Remember me element",
@@ -229,7 +251,7 @@ async def test_iframe_checkbox_keyword_gate_skips_probe(page):
     frame-scoped search context."""
     await page.goto(_file_url("checkbox_gate_iframe_outer.html"), wait_until="domcontentloaded")
     frame = page.frame_locator("#prefs-frame")
-    result = await _find_element_by_expected_text(
+    result = await _find_box_by_label(
         frame,
         "Remember me",
         "check the Remember me checkbox",

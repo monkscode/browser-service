@@ -141,17 +141,20 @@ RELATION_JS = f"""
     // not act on it. Kept: a drawn switch (a label with no text), a label around or inside the target
     // whose control, if any, is inside the target, and a combobox with its own text field, either way
     // round (Select2, vue-select): one widget.
-    if (isControl(t) && t.localName !== 'label'
+    if (by && by.localName !== 'label'
         && !['input', 'select', 'textarea'].includes(el.localName)) {{
         const drawn = !el.textContent.trim();
-        const nested = (el.contains(t) || t.contains(el)) && (!el.control || t.contains(el.control));
+        const nested = (el.contains(by) || by.contains(el)) && (!el.control || by.contains(el.control));
         const field = 'input:is(:not([type]), [type=text], [type=search]), textarea, '
             + '[role=textbox], [role=searchbox]';
         const combo = (o, i) => o.getAttribute('role') === 'combobox' && o.contains(i)
             && i.matches(field);
-        if (!combo(el, t) && !combo(t, el)
+        if (!combo(el, by) && !combo(by, el)
             && (el.localName !== 'label' || !(drawn || nested))) return '';
     }}
+    // The caption beside a drawn box: a label of nothing, a click on it does nothing.
+    if (el.localName === 'label' && !el.control && el.textContent.trim()
+        && !el.contains(t) && !t.contains(el)) return '';
     const above = [];
     for (let n = t, d = 0; n && d <= 3; n = n.parentElement, d++) above.push(n);
     let lca = null;
@@ -350,9 +353,9 @@ async def _kept(handle):
     return (await handle.evaluate_handle(_TARGET_JS)).as_element()
 
 
-async def _hit_at(page, iframe_context: str | None, point: tuple[float, float]):
+async def hit_at(page, iframe_context: str | None, point: tuple[float, float]):
     """The element under ``point`` (viewport pixels), inside the frame with frame-relative
-    coordinates; None for nothing, body, html or an iframe. Raises when the page cannot be read."""
+    coordinates; None for nothing. Raises when the page cannot be read."""
     frame, (x, y) = page, point
     if iframe_context:
         iframe = frame_element(page, iframe_context)
@@ -361,8 +364,12 @@ async def _hit_at(page, iframe_context: str | None, point: tuple[float, float]):
         if box is None or frame is None:
             raise RuntimeError(f"cannot enter the frame {iframe_context}")
         x, y = x - box["x"], y - box["y"]
-    found = await frame.evaluate_handle(_HIT_JS, {"x": x, "y": y})
-    return await _kept(found.as_element())
+    return (await frame.evaluate_handle(_HIT_JS, {"x": x, "y": y})).as_element()
+
+
+async def _hit_at(page, iframe_context: str | None, point: tuple[float, float]):
+    """``hit_at``, and None for body, html or an iframe too."""
+    return await _kept(await hit_at(page, iframe_context, point))
 
 
 async def pointed_target(
@@ -397,8 +404,9 @@ async def pointed_target_or_raise(
     if by_index and xpath:
         root = frame_root(page, iframe_context)
         try:
-            handle = await root.locator(f"xpath={xpath}").element_handle(timeout=XPATH_TIMEOUT_MS)
-            return await _kept(handle)
+            node = root.locator(f"xpath={xpath}")
+            if await node.count():  # an svg or shadow path never resolves: do not wait for it
+                return await _kept(await node.element_handle(timeout=XPATH_TIMEOUT_MS))
         except Exception:  # unresolvable xpath (svg, shadow, re-render): the point decides
             pass
     return None if point is None else await _hit_at(page, iframe_context, point)

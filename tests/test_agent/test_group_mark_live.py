@@ -304,13 +304,14 @@ async def test_the_reply_names_the_count_and_the_ways_out(by_index, action):
     """A click acts on one element: a list is no way out for it."""
     html = "<h1>News</h1><ul>" + "<li><p>Read more</p></li>" * 5 + "</ul>"
     async with open_page(html) as page:
-        service = Service(page, [_element("the newest entry", False, action)], index={5: "li"})
+        service = Service(page, [_element("the newest entry", False, action)], index={5: "h1"})
         with patch(
-            "browser_service.locators.smart_locator._find_element_by_expected_text",
+            "browser_service.locators.smart_locator._find_box_by_label",
             new=AsyncMock(return_value=None),
         ):
+            # pointed at one of the five, that one ships
             result = await service.call(
-                "li p", expected_text="Read more", **({"element_index": 5} if by_index else {})
+                "h1", expected_text="Read more", **({"element_index": 5} if by_index else {})
             )
         assert not found(result)
         assert "it matches 5. Send the one you mean" in result.extracted_content
@@ -345,7 +346,7 @@ async def _read_role(html, at, text, caplog):
         with (
             caplog.at_level(logging.INFO),
             patch(
-                "browser_service.locators.smart_locator._find_element_by_expected_text",
+                "browser_service.locators.smart_locator._find_box_by_label",
                 new=AsyncMock(return_value=None),
             ),
         ):
@@ -358,14 +359,12 @@ async def test_a_nameless_role_that_does_not_show_the_text_goes_on(caplog):
     """``role=list`` shipped for a text the list does not hold."""
     locator, _ = await _read_role(COUNT, "ul", "1 item left!", caplog)
     assert locator is None
-    assert "signal: nameless-role-text-rejected" in caplog.text
 
 
 async def test_a_nameless_role_that_only_contains_the_text_goes_on(caplog):
     html = "<div role='main' style='height:300px'><h2>Tasks</h2><div>1 item left!</div></div>"
     locator, _ = await _read_role(html, "[role=main]", "1 item left!", caplog)
     assert locator != "role=main"
-    assert "signal: nameless-role-text-rejected" in caplog.text
 
 
 async def test_a_nameless_role_that_shows_exactly_the_text_ships(caplog):
@@ -373,4 +372,3 @@ async def test_a_nameless_role_that_shows_exactly_the_text_ships(caplog):
         "<div role='status'>Saved</div>", "[role=status]", "Saved", caplog
     )
     assert text == "Saved"
-    assert "nameless-role-text-rejected" not in caplog.text

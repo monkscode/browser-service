@@ -5,9 +5,7 @@ Covers:
   - Fast-path rejection: candidate locator is unique but resolves to the wrong element
   - Bare input (empty expected_text): new function does NOT silently return True when
     haystack is non-empty (old short-circuit removed)
-  - Icon/aria-only match: ax_node.name surface matches expected_text → True
-  - Probe 18 carve-out: SVG-icon-only interactive elements with empty haystack are accepted
-  - Legacy fallback (page + locator): evaluate-based path used when node is None
+  - Icon/aria-only match: the aria-label matches expected_text → True
 
 These tests exercise validate_semantic_match directly (unit) and the Change C
 fast-path integration via find_unique_locator_action (integration/mocked).
@@ -22,34 +20,6 @@ import pytest
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def _make_node(
-    tag="input",
-    ax_name="",
-    meaningful_text="",
-    placeholder="",
-    aria_label="",
-    value="",
-    node_value="",
-):
-    """Build a minimal EnhancedDOMTreeNode mock."""
-    node = MagicMock()
-    node.tag_name = tag
-    node.node_name = tag
-    node.node_value = node_value
-    node.attributes = {
-        "placeholder": placeholder,
-        "aria-label": aria_label,
-        "value": value,
-    }
-    node.get_meaningful_text_for_llm = MagicMock(return_value=meaningful_text)
-
-    ax = MagicMock()
-    ax.name = ax_name
-    node.ax_node = ax
-
-    return node
-
-
 def _make_page_with_evaluate(evaluate_result):
     """Build a mock Playwright page whose locator().evaluate() returns evaluate_result."""
     locator_mock = AsyncMock()
@@ -59,6 +29,13 @@ def _make_page_with_evaluate(evaluate_result):
     page = MagicMock()
     page.locator = MagicMock(return_value=locator_mock)
     return page
+
+
+def _showing(text="", aria_label=""):
+    """A page whose one element shows the text and carries the aria-label."""
+    return _make_page_with_evaluate(
+        {"textContent": text, "innerText": text, "ariaLabel": aria_label}
+    )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -72,18 +49,13 @@ class TestEmptyExpectedText:
     @pytest.mark.asyncio
     async def test_empty_expected_text_non_empty_haystack_does_not_return_true(self):
         """
-        When expected_text is '' and the node has meaningful text, the new function
-        must NOT return (True, '').  Probe 16 case: bare login-email input whose
-        get_meaningful_text_for_llm() returns 'Enter your login email'.
+        When expected_text is '' and the element shows a text, the function
+        must NOT return (True, '').
         """
         from browser_service.locators.smart_locator import validate_semantic_match
 
-        node = _make_node(
-            tag="input",
-            meaningful_text="Enter your login email",
-        )
-
-        is_match, observed = await validate_semantic_match(node, "")
+        page = _showing("Enter your login email")
+        is_match, observed = await validate_semantic_match("", page=page, locator="#e")
 
         # Old behaviour was (True, "") — new behaviour must be different.
         assert not is_match, (
@@ -99,9 +71,7 @@ class TestEmptyExpectedText:
         """
         from browser_service.locators.smart_locator import validate_semantic_match
 
-        node = _make_node(tag="div", ax_name="", meaningful_text="")
-
-        is_match, _ = await validate_semantic_match(node, "")
+        is_match, _ = await validate_semantic_match("", page=_showing(), locator="#e")
         assert is_match, (
             "Anonymous element (empty haystack) with empty expected_text should be accepted"
         )
@@ -113,91 +83,40 @@ class TestEmptyExpectedText:
 
 
 class TestIconAriaOnlyButton:
-    """ax_node.name is the sole semantic surface — probe 16 icon case."""
+    """The aria-label is the sole semantic surface — probe 16 icon case."""
 
     @pytest.mark.asyncio
     async def test_ax_name_matches_expected_text(self):
         """
-        Icon-only submit button: ax_node.name == 'Submit the form'.
+        Icon-only submit button: aria-label 'Submit the form'.
         expected_text='Submit the form' → should match.
         """
         from browser_service.locators.smart_locator import validate_semantic_match
 
-        node = _make_node(
-            tag="button",
-            ax_name="Submit the form",
-            meaningful_text="Submit the form",
-        )
-
-        is_match, _ = await validate_semantic_match(node, "Submit the form")
+        page = _showing(aria_label="Submit the form")
+        is_match, _ = await validate_semantic_match("Submit the form", page=page, locator="#e")
         assert is_match
 
     @pytest.mark.asyncio
     async def test_ax_name_does_not_match_wrong_sibling(self):
         """
-        Wrong sibling: ax_node.name == 'Log in'.
+        Wrong sibling: aria-label 'Log in'.
         expected_text='Register' → should not match.
         """
         from browser_service.locators.smart_locator import validate_semantic_match
 
-        node = _make_node(
-            tag="button",
-            ax_name="Log in",
-            meaningful_text="Log in",
-        )
-
-        is_match, _ = await validate_semantic_match(node, "Register")
+        page = _showing(aria_label="Log in")
+        is_match, _ = await validate_semantic_match("Register", page=page, locator="#e")
         assert not is_match
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Test: probe 18 carve-out (SVG icon buttons with empty haystacks)
+# Test: the element is read on the page
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-class TestProbe18Carveout:
-    """
-    demoqa.com/webtables pattern: SVG-only icon button, no text/aria-label/placeholder.
-    When haystack is empty AND tag is interactive, accept rather than reject.
-    """
-
-    @pytest.mark.asyncio
-    async def test_empty_haystack_interactive_tag_is_accepted(self):
-        """SVG-icon-only button with no semantic surface: carve-out accepts it."""
-        from browser_service.locators.smart_locator import validate_semantic_match
-
-        node = _make_node(tag="button", ax_name="", meaningful_text="")
-
-        is_match, _ = await validate_semantic_match(node, "delete row")
-        assert is_match, (
-            "Probe 18 carve-out: nameless SVG-icon button should be accepted, "
-            "not silently rejected, to avoid regressions on admin dashboards."
-        )
-
-    @pytest.mark.asyncio
-    async def test_empty_haystack_non_interactive_tag_is_rejected(self):
-        """
-        A <div> with no semantic surface: NOT interactive, no carve-out.
-        expected_text provided → should return False.
-        """
-        from browser_service.locators.smart_locator import validate_semantic_match
-
-        node = _make_node(tag="div", ax_name="", meaningful_text="")
-
-        is_match, _ = await validate_semantic_match(node, "delete row")
-        assert not is_match
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Test: legacy fallback (page + locator, no node)
-# ─────────────────────────────────────────────────────────────────────────────
-
-
-class TestLegacyFallback:
-    """
-    When node=None, the function falls back to a single page.locator(sel).evaluate()
-    call. Verifies the fast-path rejection scenario from probe 06.
-    """
+class TestReadOnThePage:
+    """One page.locator(sel).evaluate() call. Verifies the rejection scenario from probe 06."""
 
     @pytest.mark.asyncio
     async def test_wrong_element_via_evaluate_returns_false(self):
@@ -220,7 +139,7 @@ class TestLegacyFallback:
         )
 
         is_match, observed = await validate_semantic_match(
-            None, "Search products", page=page, locator="#search-input"
+            "Search products", page=page, locator="#search-input"
         )
         assert not is_match
         assert "search the site" in observed.lower() or observed == ""
@@ -245,7 +164,7 @@ class TestLegacyFallback:
         )
 
         is_match, _ = await validate_semantic_match(
-            None, "Search products", page=page, locator="#product-search"
+            "Search products", page=page, locator="#product-search"
         )
         assert is_match
 
@@ -408,9 +327,8 @@ class TestWordLevelSoftMatch:
         """
         from browser_service.locators.smart_locator import validate_semantic_match
 
-        node = _make_node(meaningful_text="Please enter your login email")
-
-        is_match, _ = await validate_semantic_match(node, "email login")
+        page = _showing("Please enter your login email")
+        is_match, _ = await validate_semantic_match("email login", page=page, locator="#e")
         assert is_match
 
     @pytest.mark.asyncio
@@ -422,9 +340,8 @@ class TestWordLevelSoftMatch:
         """
         from browser_service.locators.smart_locator import validate_semantic_match
 
-        node = _make_node(meaningful_text="delete account", aria_label="row 5")
-
-        is_match, _ = await validate_semantic_match(node, "delete row")
+        page = _showing("delete account", aria_label="row 5")
+        is_match, _ = await validate_semantic_match("delete row", page=page, locator="#e")
         assert not is_match
 
     @pytest.mark.asyncio
@@ -434,9 +351,8 @@ class TestWordLevelSoftMatch:
         """
         from browser_service.locators.smart_locator import validate_semantic_match
 
-        node = _make_node(meaningful_text="Delete this item")
-
-        is_match, _ = await validate_semantic_match(node, "delete row")
+        page = _showing("Delete this item")
+        is_match, _ = await validate_semantic_match("delete row", page=page, locator="#e")
         assert not is_match
 
     @pytest.mark.asyncio
@@ -448,9 +364,8 @@ class TestWordLevelSoftMatch:
         """
         from browser_service.locators.smart_locator import validate_semantic_match
 
-        node = _make_node(meaningful_text="I do so agree")
-
-        is_match, _ = await validate_semantic_match(node, "so do")
+        page = _showing("I do so agree")
+        is_match, _ = await validate_semantic_match("so do", page=page, locator="#e")
         assert is_match
 
 
@@ -464,20 +379,6 @@ class TestContainerRejection:
     Verifies that elements whose text surface far exceeds the search term are
     rejected as layout containers, even when the expected text is present.
     """
-
-    @pytest.mark.asyncio
-    async def test_primary_path_large_meaningful_rejected(self):
-        """
-        Primary path: meaningful = 607 chars containing "Submit".
-        threshold = max(6*40=240, 500) = 500. 607 > 500 → rejected despite match.
-        """
-        from browser_service.locators.smart_locator import validate_semantic_match
-
-        large_text = "Submit " + "a" * 600  # 607 chars
-        node = _make_node(meaningful_text=large_text)
-
-        is_match, _ = await validate_semantic_match(node, "Submit")
-        assert not is_match
 
     @pytest.mark.asyncio
     async def test_legacy_path_textcontentlength_triggers_rejection(self):
@@ -501,9 +402,7 @@ class TestContainerRejection:
             }
         )
 
-        is_match, _ = await validate_semantic_match(
-            None, "Submit", page=page, locator="div.content"
-        )
+        is_match, _ = await validate_semantic_match("Submit", page=page, locator="div.content")
         assert not is_match
 
     @pytest.mark.asyncio
@@ -529,22 +428,7 @@ class TestContainerRejection:
             }
         )
 
-        is_match, _ = await validate_semantic_match(
-            None, "Submit", page=page, locator="#submit-btn"
-        )
-        assert is_match
-
-    @pytest.mark.asyncio
-    async def test_primary_path_normal_size_accepted(self):
-        """
-        Primary path: meaningful = "Submit" (6 chars). 6 > 500 = False.
-        Container check does not fire; substring match succeeds → True.
-        """
-        from browser_service.locators.smart_locator import validate_semantic_match
-
-        node = _make_node(meaningful_text="Submit")
-
-        is_match, _ = await validate_semantic_match(node, "Submit")
+        is_match, _ = await validate_semantic_match("Submit", page=page, locator="#submit-btn")
         assert is_match
 
     @pytest.mark.asyncio
@@ -567,7 +451,7 @@ class TestContainerRejection:
             }
         )
 
-        is_match, _ = await validate_semantic_match(None, "Submit", page=page, locator="#btn")
+        is_match, _ = await validate_semantic_match("Submit", page=page, locator="#btn")
         assert is_match
 
     @pytest.mark.asyncio
@@ -591,91 +475,5 @@ class TestContainerRejection:
             }
         )
 
-        is_match, _ = await validate_semantic_match(None, "Submit", page=page, locator="div.btn")
+        is_match, _ = await validate_semantic_match("Submit", page=page, locator="div.btn")
         assert is_match
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Test: CDP fallback node fast path gate
-# ─────────────────────────────────────────────────────────────────────────────
-
-
-class TestCDPFallbackFastPathGate:
-    """
-    get_dom_element_at_coordinates returns two node types:
-      - Cache-hit:     children_nodes is a list (possibly empty for leaf elements)
-      - CDP fallback:  children_nodes is None, ax_node is None
-
-    The fast path in find_unique_locator_at_coordinates only uses the node-based
-    validate_semantic_match when children_nodes is not None.  A CDP fallback node
-    has no AX data and no children text — validate_semantic_match would see an
-    empty haystack and fire the Probe 18 carve-out, accepting ANY interactive
-    element regardless of expected_text.  The gate prevents that.
-    """
-
-    @pytest.mark.asyncio
-    async def test_cdp_fallback_node_probe18_danger(self):
-        """
-        Calling validate_semantic_match directly with a CDP fallback node
-        (children_nodes=None, ax_node=None, no DOM attributes) returns (True, '')
-        via Probe 18 even when expected_text does not match anything.
-        This documents WHY the fast path must gate on children_nodes is not None.
-        """
-        from browser_service.locators.smart_locator import validate_semantic_match
-
-        cdp_fallback = MagicMock()
-        cdp_fallback.tag_name = "button"
-        cdp_fallback.node_name = "button"
-        cdp_fallback.node_value = ""
-        cdp_fallback.attributes = {}
-        cdp_fallback.ax_node = None
-        cdp_fallback.children_nodes = None
-        cdp_fallback.get_meaningful_text_for_llm = MagicMock(return_value="")
-
-        is_match, observed = await validate_semantic_match(cdp_fallback, "Delete account")
-
-        # Probe 18 fires: empty haystack + interactive tag → accepts any text.
-        # This is the false-positive the fast path gate prevents.
-        assert is_match is True
-        assert observed == ""
-
-    @pytest.mark.asyncio
-    async def test_cache_hit_leaf_node_validates_correctly(self):
-        """
-        A cache-hit leaf node (children_nodes=[], e.g. <input>) has DOM attributes
-        populated.  validate_semantic_match can correctly accept or reject based on them.
-        """
-        from browser_service.locators.smart_locator import validate_semantic_match
-
-        cache_hit = _make_node(tag="input", placeholder="Search products")
-        cache_hit.children_nodes = []  # leaf node — no children, but cache-hit
-
-        is_match, _ = await validate_semantic_match(cache_hit, "Search products")
-        assert is_match
-
-        is_match, _ = await validate_semantic_match(cache_hit, "Delete account")
-        assert not is_match
-
-    def test_fast_path_gate_condition(self):
-        """
-        The gate condition used in find_unique_locator_at_coordinates Step 5 is
-        `resolved_node is not None and resolved_node.children_nodes is not None`.
-        Verify it correctly separates CDP fallback nodes from cache-hit nodes.
-        """
-
-        def _uses_fast_path(node):
-            return node is not None and node.children_nodes is not None
-
-        cdp_fallback = MagicMock()
-        cdp_fallback.children_nodes = None
-
-        cache_hit_leaf = MagicMock()
-        cache_hit_leaf.children_nodes = []
-
-        cache_hit_parent = MagicMock()
-        cache_hit_parent.children_nodes = [MagicMock()]
-
-        assert not _uses_fast_path(None)
-        assert not _uses_fast_path(cdp_fallback), "CDP fallback must use slow path"
-        assert _uses_fast_path(cache_hit_leaf), "Leaf cache node must use fast path"
-        assert _uses_fast_path(cache_hit_parent), "Parent cache node must use fast path"

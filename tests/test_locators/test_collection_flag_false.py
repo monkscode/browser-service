@@ -7,8 +7,8 @@ shipped `tbody > tr` (22 matches) for a request the agent had said is ONE elemen
 (role listitem, an "ARIA collection") was accepted with count > 1, typed `listitem` — so NLRF read it as one element
 and strict mode failed (2 of 3 sealed runs).
 
-The STEP 2.5 table detection (description words) is deliberately NOT changed: bench q06 sent a wrong False five
-times and that rescue kept all five passing — the control below pins it.
+The rows of the table around the point (``table_rows``, by description words) deliberately still answer: bench q06
+sent a wrong False five times and that rescue kept all five passing — the control below pins it.
 
 Real headless Chromium against ``locator_fixtures/collection_flag_results_table.html`` (the fixture lane).
 """
@@ -20,7 +20,6 @@ from playwright.async_api import async_playwright
 
 from browser_service.agent.actions import _refuse_one_element_for_group
 from browser_service.locators.smart_locator import (
-    _find_element_via_accessibility,
     _generate_locators_from_element_data,
     find_unique_locator_at_coordinates,
 )
@@ -108,35 +107,13 @@ async def test_step0_absent_flag_keeps_the_collection_answer(page):
     assert "flag-false-suppresses-collection" not in result["classifier_signals"]
 
 
-async def test_aria_false_refuses_a_many_match_role(page):
-    """A <li> (role listitem) matching 4 is not accepted for a request the agent called one element."""
-    x, y = await _center(page, "ul.fruit li")
-    result = await _find_element_via_accessibility(
-        page, x, y, "an item in the fruit list", None, is_collection=False
-    )
-    assert result is None or result["count"] == 1
-
-
-async def test_aria_absent_flag_keeps_the_many_match_answer(page):
-    """Control: flag absent -> the ARIA collection role still ships its count > 1 answer."""
-    x, y = await _center(page, "ul.fruit li")
-    result = await _find_element_via_accessibility(page, x, y, "an item in the fruit list", None)
-    assert result is not None
-    assert result["count"] == 4
-    assert result["locator"] == "role=listitem"
-
-
-async def test_aria_table_detection_ignores_false(page):
-    """Control (the kept q06 rescue): description words still get the rows answer under False."""
-    x, y = await _center(page, "tr.team td.name")
-    desc = "all the table rows in the search results"
-    with_false = await _find_element_via_accessibility(page, x, y, desc, None, is_collection=False)
-    with_none = await _find_element_via_accessibility(page, x, y, desc, None)
-    assert with_none is not None
-    assert with_none["element_type"] == "collection"
-    assert with_false is not None
-    assert with_false["element_type"] == "collection"
-    assert with_false["locator"] == with_none["locator"]
+async def test_table_rows_answer_whatever_the_flag(page):
+    """Control (the kept q06 rescue): without a plan mark the description words still get the rows under False."""
+    row = {"tagName": "tr", "className": "team", "xpath": FIRST_ROW, "textContent": FIRST_ROW_TEXT}
+    args = (page, row, "tr.team td.name", "all the table rows in the search results")
+    for flag in (False, None):
+        result = await _cascade(*args, flag, "words of no row")
+        assert (result["best_locator"], result["element_type"]) == ("tbody tr", "collection")
 
 
 # ---- 1d: the pointed element's own text is the evidence (full cascade) ----

@@ -30,6 +30,7 @@ ELEMENTS = [
 ]
 ASKED = {
     "candidate_locator": None,
+    "expects_count": None,
     "group_mark": None,
     "iframe_context": None,
     "is_collection": False,
@@ -47,7 +48,6 @@ KEYS = set(
     "element_type found interaction_status semantic_match stability tab unique valid validated "
     "validation_method validation_summary".split()
 )
-READ_KEYS = KEYS | {"read_address_source", "read_target_rewritten_from"}
 # element -> its index and selector, the text sent; the centre of its box, its xpath, the locator that
 # shipped, the result's keys, the line about the action, the memory line
 CALLS = {
@@ -59,13 +59,13 @@ CALLS = {
     ),
     "elem_2": (
         (6, "Buy now"),
-        ((130, 137), "html[1]/body[1]/button[1]", 'text="Buy now"', KEYS),
+        ((130, 137), "html[1]/body[1]/button[1]", 'role=button[name="Buy now"]', KEYS),
         "✅ AUTO-ACTION COMPLETE: Clicked element\n",
-        'elem_2 ✅ click performed · validated = text="Buy now"',
+        'elem_2 ✅ click performed · validated = role=button[name="Buy now"]',
     ),
     "elem_3": (
         (8, "Total 12.00"),
-        ((130, 237), "html[1]/body[1]/p[1]", "p.total", READ_KEYS),
+        ((130, 237), "html[1]/body[1]/p[1]", "p.total", KEYS),
         "",
         "elem_3 validated = p.total",
     ),

@@ -411,7 +411,16 @@ async def test_blank_text_is_no_text_for_the_cascade_rule(page, text):
 
 
 async def test_a_dropped_frame_container_with_text_is_not_refused(page, caplog):
-    with caplog.at_level(logging.INFO, logger="browser_service.locators.smart_locator"):
+    builder = "browser_service.locators.pointed_address."
+    with (
+        patch(builder + "pointed_address", AsyncMock(return_value=(None, ""))),
+        patch(builder + "worded_address", AsyncMock(return_value=None)),
+        patch(
+            "browser_service.locators.smart_locator._nothing_found",
+            AsyncMock(return_value=("", {})),
+        ),
+        caplog.at_level(logging.INFO, logger="browser_service.locators.smart_locator"),
+    ):
         result = await _cascade_call(page, element_data=CONTAINER, expected_text="Synced")
 
     assert "evidence" not in result

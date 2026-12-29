@@ -328,7 +328,10 @@ class TestWithBrowserUsesOwnAgent:
         with (
             patch("browser_service.agent.actions.find_unique_locator_action", new=engine),
             patch("playwright.async_api.async_playwright", new=_fake_playwright()),
-            patch(f"{LOGGER}._get_cdp_url_from_session", return_value="ws://127.0.0.1:1/x"),
+            patch(
+                "browser_service.browser.browser_use_link.cdp_url_of",
+                return_value="ws://127.0.0.1:1/x",
+            ),
             patch.object(BrowserSession, "cdp_client", new_callable=PropertyMock),
             patch.object(
                 BrowserSession, "is_cdp_connected", new_callable=PropertyMock, return_value=True

@@ -1,0 +1,216 @@
+"""A list the step means, sent with its first item's text, through the registered action on real Chromium.
+
+Runs of 28 Dec 2026 (gov.uk, python.org): the model sent the list's own address (count 1) and the first result's
+title. The word check set the address aside, the finder picked the title's link, the element verifier refused that,
+twice: NOT FOUND. The pages below have the structure of the real ones, not their text.
+
+    pytest tests/test_agent/test_list_named_by_first_item_live.py -m fixture
+"""
+
+import html
+
+import pytest
+
+from tests.test_agent.page_service import Service, found, open_page, shipped
+
+pytestmark = [pytest.mark.integration, pytest.mark.fixture, pytest.mark.asyncio]
+
+MORE = "How to apply, how long it takes, how much it costs and what to do when it was lost. " * 4
+GOV = (
+    "<main id='content'><div class='finder'><form><h2>Filter and sort</h2><p>6,350 results</p></form>"
+    "<div id='js-results'><div class='finder-results' data-module='track'><ul class='doc-list'>"
+    + "".join(
+        f"<li class='doc-list__item'><div><a href='#{n}'>{title}</a></div><p>{MORE}</p></li>"
+        for n, title in enumerate(
+            ["Renew your old pass", "Get your first pass", "Report a lost pass"]
+        )
+    )
+    + "</ul></div></div></div></main>"
+)
+PYTHON = (
+    "<section class='main-content'><form action='/search'><h3>Results</h3><ul class='list-recent-events menu'>"
+    + "".join(
+        f"<li><h3><a href='#{n}'>{title}</a></h3><p>{MORE}</p></li>"
+        for n, title in enumerate(["Highlights: Old 2.4", "PEP 318", "Glossary"])
+    )
+    + "</ul></form></section>"
+)
+LIST = {
+    "id": "elem_1",
+    "action": "get_text",
+    "locate_only": True,
+    "description": "search results list in the main content area",
+}
+OTHER = {"id": "elem_2"}
+GOV_CALL = {
+    "expected_text": "Renew your old pass",
+    "candidate_locator": ".finder-results, ul.gem-list, [data-module='finder-results']",
+}
+FAR = (1500, 900)
+
+
+async def _is(page, locator, selector):
+    """``locator`` finds exactly the one element ``selector`` finds."""
+    target = await page.locator(selector).element_handle()
+    return await page.locator(locator).evaluate_all(
+        "(els, t) => els.length === 1 && els[0] === t", target
+    )
+
+
+@pytest.mark.parametrize(
+    "page_html, call, want",
+    [
+        (GOV, GOV_CALL, ".finder-results"),
+        (GOV, {**GOV_CALL, "candidate_locator": "ul.doc-list"}, "ul.doc-list"),
+        (
+            PYTHON,
+            {
+                "expected_text": "Highlights: Old 2.4",
+                "candidate_locator": "css=ul.list-recent-events.menu",
+            },
+            "ul.menu",
+        ),
+    ],
+    ids=["gov-wrapper", "gov-list", "python"],
+)
+async def test_the_list_ships_when_the_verifier_says_so(page_html, call, want):
+    async with open_page(page_html) as page:
+        service = Service(page, [LIST, OTHER], verdicts=["mismatch", "match"])
+        result = await service.call(FAR, **call)
+        assert found(result), result.error
+        assert await _is(page, shipped(result), want), shipped(result)
+        assert call["expected_text"] not in shipped(result)
+        assert len(service.asked) == 2 and service.asked[0]["tag"] == "a"
+        assert result.metadata["count"] == 1 and result.metadata.get("element_type") != "link"
+        assert not {"candidate_text_refused", "named_match"} & set(result.metadata)
+
+
+async def test_the_number_of_the_container_too():
+    """9906b4d7, second try: the number and the address both name the container."""
+    async with open_page(GOV) as page:
+        service = Service(page, [LIST, OTHER], {7: "#js-results"}, ["mismatch", "match"])
+        result = await service.call(
+            "#js-results",
+            element_index=7,
+            expected_text="Renew your old pass",
+            candidate_locator="id=js-results",
+        )
+        assert shipped(result) == "id=js-results", result.error
+
+
+async def test_a_list_in_a_frame():
+    frame = (
+        "<iframe id='shop' style='width:1700px;height:900px' "
+        f'srcdoc="{html.escape(PYTHON, quote=True)}"></iframe>'
+    )
+    async with open_page(frame) as page:
+        await page.frame_locator("#shop").locator("ul.menu").wait_for()
+        service = Service(page, [LIST, OTHER], {3: "iframe"}, ["mismatch", "match"])
+        result = await service.call(
+            (800, 400), expected_text="Highlights: Old 2.4", candidate_locator="ul.menu"
+        )
+        assert found(result), result.error
+        outer, _, inner = shipped(result).partition(" >>> ")
+        assert "shop" in outer
+        assert await page.frame_locator("#shop").locator(inner).evaluate("e => e.localName") == "ul"
+
+
+# --- the other direction ---
+
+
+@pytest.mark.parametrize("style", ["display:contents", ""], ids=["contents", "floated"])
+async def test_only_the_address_is_asked_about_never_what_shows_the_text(style):
+    """The list is not visible by itself: the innermost element with the text is the refused title again."""
+    items = "".join(
+        f"<li class='it' style='float:left;width:300px'><div><a href='#{n}'><span class='t'>{title}</span></a></div>"
+        f"<p>{MORE}</p></li>"
+        for n, title in enumerate(
+            ["Renew your old pass", "Get your first pass", "Report a lost pass"]
+        )
+    )
+    async with open_page(
+        f"<main><h1>Find</h1><ul class='res' style='{style}'>{items}</ul></main>"
+    ) as page:
+        service = Service(page, [LIST, OTHER], verdicts=["mismatch", "match"])
+        result = await service.call(
+            FAR, expected_text="Renew your old pass", candidate_locator="ul.res"
+        )
+        assert not found(result), shipped(result)
+        assert len(service.asked) == 1
+
+
+@pytest.mark.parametrize("second", ["mismatch", "unsure", "skipped"])
+async def test_only_a_match_ships_and_two_refusals_are_the_end(second):
+    async with open_page(GOV) as page:
+        answers = [second] * (2 if second == "skipped" else 1)
+        service = Service(
+            page, [LIST, OTHER], verdicts=["mismatch", *answers, "mismatch", *answers]
+        )
+        first = await service.call(FAR, **GOV_CALL)
+        assert not found(first) and "call find_unique_locator again" in first.error
+        last = await service.call(FAR, **GOV_CALL)
+        assert not found(last) and "NOT FOUND" in last.extracted_content
+        # a container judged a different element is not asked about twice
+        links = [facts for facts in service.asked if facts["tag"] == "a"]
+        assert len(links) == 2
+        if second == "mismatch":
+            assert len(service.asked) == 3
+
+
+# over 500 characters: a shorter card passes the word check, as before
+CARD = (
+    "<div class='card'><h3>Blue shoes</h3><p class='was'>Was $49</p><p class='now'>Now $35</p>"
+    f"<p>{MORE * 2}</p><button>Add</button></div><div class='card2'><p>Red shoes</p></div>"
+)
+CARD_CALL = {"expected_text": "Now $35", "candidate_locator": "div.card"}
+
+
+async def test_a_value_step_never_gets_the_card():
+    """The step reads a value: the card is not even asked about."""
+    step = {"id": "elem_1", "action": "get_text", "description": "the price of the blue shoes"}
+    async with open_page(CARD) as page:
+        service = Service(page, [step, OTHER], verdicts=["mismatch", "match"])
+        result = await service.call("p.now", **CARD_CALL)
+        assert not found(result), shipped(result)
+        assert [facts["tag"] for facts in service.asked] == ["p"]
+
+
+async def test_a_card_that_the_verifier_refuses_does_not_ship():
+    """The step only waits for the price, so the card is asked about: the verifier's no stands."""
+    step = {**LIST, "description": "the price of the blue shoes"}
+    async with open_page(CARD) as page:
+        service = Service(page, [step, OTHER], verdicts=["mismatch"] * 3)
+        for _ in range(2):
+            result = await service.call("p.now", **CARD_CALL)
+            assert not found(result), shipped(result)
+        assert [facts["tag"] for facts in service.asked] == ["p", "div", "p"]
+        assert "NOT FOUND" in result.extracted_content
+
+
+@pytest.mark.parametrize(
+    "extra_step, call, index",
+    [
+        ({"group": True}, {"is_collection": True}, None),
+        ({}, {"row_anchor_text": "Renew your old pass"}, None),
+        # CANDIDATE IDENTITY REJECT: the number names another element than the address
+        ({}, {"element_index": 5, "at": "form h2"}, {5: "form h2"}),
+        # the address does not show the text sent
+        ({}, {"candidate_locator": "form"}, None),
+    ],
+    ids=["group", "row", "another-number", "another-text"],
+)
+async def test_the_other_guards_keep_their_say(extra_step, call, index):
+    async with open_page(GOV) as page:
+        service = Service(page, [{**LIST, **extra_step}, OTHER], index, ["mismatch", "match"])
+        call = {**GOV_CALL, "candidate_locator": "ul.doc-list", **call}
+        result = await service.call(call.pop("at", FAR), **call)
+        for box in ("ul.doc-list", "form"):
+            assert not found(result) or not await _is(page, shipped(result), box)
+
+
+async def test_a_pick_the_verifier_likes_is_not_asked_about_again():
+    async with open_page(GOV) as page:
+        service = Service(page, [LIST, OTHER], verdicts=["match"])
+        result = await service.call(FAR, **GOV_CALL)
+        assert found(result) and len(service.asked) == 1
+        assert "candidate_text_refused" not in result.metadata

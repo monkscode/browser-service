@@ -436,13 +436,25 @@ def _with_word(result: dict, why: str) -> dict:
 
 
 async def pick(
-    page, result: dict, *, candidate, text, action, group, search, ask, judged: set, clean
+    page,
+    result: dict,
+    *,
+    candidate,
+    text,
+    action,
+    group,
+    search,
+    ask,
+    judged: set,
+    clean,
+    by_text=True,
 ) -> tuple[dict, str | None]:
     """(the found result of the one element the model named, its frame), else (``result``, None).
 
     ``result``: the finder's "not found". ``group``: the step means several elements. ``search``: the finder,
     bound to this call. ``ask``: facts → the verifier's outcome. ``judged``: the locators it called a different
-    element; a new one is added. ``clean``: a text, or "" when it shows an org secret. Never raises."""
+    element; a new one is added. ``clean``: a text, or "" when it shows an org secret. ``by_text``: False = only
+    the element of the locator itself, never one found by the text. Never raises."""
     from browser_service.config import config
 
     reads = action in READ_ACTIONS
@@ -453,6 +465,8 @@ async def pick(
         frame, handle, how = await _find(page, candidate, text)
         if frame is None:
             return None, "", how
+        if not by_text and how != "candidate":
+            return None, "", ""
         path = await _frame_path(frame)
         if path is None or (path and not clean(path)):
             return None, "", ""

@@ -23,6 +23,8 @@ import sys
 import threading
 from typing import List, Optional, Tuple
 
+from .browser_use_link import launched_pid
+
 logger = logging.getLogger(__name__)
 
 # Port of a CDP endpoint URL, e.g. http://127.0.0.1:9222/devtools/browser/<id>.
@@ -226,9 +228,8 @@ def capture_session_pid(session) -> Optional[int]:
         # PID — LocalBrowserWatchdog.browser_pid (present in 0.12.0, 0.12.6,
         # and 0.13.7). Reading it is instant; the netstat/lsof scan below blocks
         # this task's event loop for up to 5s, so it is fallback-only.
-        watchdog = getattr(session, "_local_browser_watchdog", None)
-        watchdog_pid = getattr(watchdog, "browser_pid", None) if watchdog is not None else None
-        if isinstance(watchdog_pid, int) and watchdog_pid > 0:
+        watchdog_pid = launched_pid(session)
+        if watchdog_pid:
             logger.debug("   📍 Browser PID %s read from LocalBrowserWatchdog", watchdog_pid)
             return watchdog_pid
 

@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
 from browser_service.locators.action_fit import FIT_READ_TIMEOUT_MS
-from browser_service.locators.hidden_value import HIDES_VALUE_JS
+from browser_service.locators.hidden_value import HIDES_TEXT_JS, HIDES_VALUE_JS
 
 logger = logging.getLogger(__name__)
 
@@ -115,10 +115,10 @@ c => {
         xpath: parts.join('/'),
         backendNodeId: null,
         hasClickListener: false,
-        textContent: h ? '' : (c.innerText || '').trim().slice(0, 300)
+        textContent: HIDES_TEXT(c) ? '' : (c.innerText || '').trim().slice(0, 300)
     };
 }
-""".replace("HIDES(c)", HIDES_VALUE_JS + "(c)")
+""".replace("HIDES(c)", HIDES_VALUE_JS + "(c)").replace("HIDES_TEXT(c)", HIDES_TEXT_JS + "(c)")
 
 
 # Every text and attribute value of an element and of what is in it: what the finder may put into a log. A field that

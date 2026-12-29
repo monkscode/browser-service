@@ -56,7 +56,7 @@ the widget (``best_locator``, ``stability``, ``all_locators``, ``element_info``;
 
 Referenced by: agent/registration.py (the select branch)
 Depends on: locators/css_tokens.py, locators/frame_locator.py, locators/handlers/dropdown.py,
-locators/smart_locator.py, locators/stability.py
+locators/hidden_value.py, locators/smart_locator.py, locators/stability.py
 """
 
 import asyncio
@@ -68,6 +68,7 @@ from dataclasses import dataclass, field
 from browser_service.locators.css_tokens import css_attr, css_class, quote_value, robot_safe
 from browser_service.locators.frame_locator import add_frame, strip_frame
 from browser_service.locators.handlers.dropdown import _xpath_string_literal
+from browser_service.locators.hidden_value import HIDES_TEXT_JS
 from browser_service.locators.read_target import carries_value
 from browser_service.locators.smart_locator import _shorten_xpath
 from browser_service.locators.stability import (
@@ -130,18 +131,18 @@ OPENER_JS = """e => {
   let name = norm(e.getAttribute('aria-label'));
   if (!name) {
     const ids = (e.getAttribute('aria-labelledby') || '').split(/\\s+/).filter(i => i && i !== e.id);  // never the opener itself: its shown value is not its name
-    name = norm(ids.map(i => { const n = root.getElementById ? root.getElementById(i) : null; return n ? n.textContent : ''; }).join(' '));
+    name = norm(ids.map(i => { const n = root.getElementById ? root.getElementById(i) : null; return n && !HIDES_TEXT(n) ? n.textContent : ''; }).join(' '));
   }
   if (!name && e.id && root.querySelector) {
     const l = root.querySelector('label[for="' + CSS.escape(e.id) + '"]');
-    if (l) name = norm(l.textContent);
+    if (l && !HIDES_TEXT(l)) name = norm(l.textContent);
   }
   const owned = [e.getAttribute('aria-controls'), e.getAttribute('aria-owns')];
   const inner = e.querySelector('[aria-controls],[aria-owns]');
   if (inner) owned.push(inner.getAttribute('aria-controls'), inner.getAttribute('aria-owns'));
   const textInput = e.tagName === 'INPUT' && !e.readOnly && !e.disabled && !['button', 'submit', 'reset', 'image', 'checkbox', 'radio', 'file', 'range', 'color'].includes(e.type);
   return {shown: norm(e.innerText || e.value), name, owned: owned.filter(Boolean), textInput, id: e.id || ''};
-}"""
+}""".replace("HIDES_TEXT(", HIDES_TEXT_JS + "(")
 
 MARK = (
     "(r, v) => {"

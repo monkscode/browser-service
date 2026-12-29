@@ -21,9 +21,9 @@ from playwright.async_api import async_playwright
 from browser_service.agent.read_step_identity import read_identity_facts, read_step_verdict
 from browser_service.agent.registration import (
     _extract_dom_node_attributes,
-    _get_cdp_url_from_session,
     _select_best_page,
 )
+from browser_service.browser.browser_use_link import cdp_url_of
 
 pytestmark = pytest.mark.integration
 
@@ -64,7 +64,7 @@ async def test_browser_use_session_u07_accept_and_reverse_reject(fixture_url):
         await asyncio.sleep(1.0)
         await session.get_browser_state_summary()
         selector_map = session._dom_watchdog.selector_map
-        browser = await pw.chromium.connect_over_cdp(_get_cdp_url_from_session(session))
+        browser = await pw.chromium.connect_over_cdp(cdp_url_of(session))
         page = _select_best_page(browser)
 
         link = _find(selector_map, "a", "class", "menu-item")

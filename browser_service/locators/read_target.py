@@ -47,7 +47,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from browser_service.locators.action_fit import FIT_READ_TIMEOUT_MS, READ_ACTIONS
 from browser_service.locators.css_tokens import quote_value, robot_safe
 from browser_service.locators.frame_locator import add_frame, apply_frame_to_result, strip_frame
-from browser_service.locators.hidden_value import HIDES_VALUE_JS
+from browser_service.locators.hidden_value import HIDES_TEXT_JS, HIDES_VALUE_JS
 from browser_service.locators.stability import (
     PLACE_WORDS,
     STABLE,
@@ -157,11 +157,14 @@ def own_texts_match(texts: List[Optional[str]], observed: Optional[str]) -> bool
 # its DIRECT text: its own child text nodes only, whitespace-collapsed (a flash
 # message with a close link, a label with a required star).
 # A field that hides its value (password / secret-marked) shows NONE of its typed text: innerText,
-# value and direct child text read '' there (a React textarea keeps the text as a child).
+# value and direct child text read '' there (a React textarea keeps the text as a child). So does the
+# innerText of a box around a marked field.
 OWN_TEXT_JS = (
     "el => { const h = "
     + HIDES_VALUE_JS
-    + "(el); return [h ? '' : (el.innerText || '').trim(), h ? '' : el.value || '',"
+    + "(el); return ["
+    + HIDES_TEXT_JS
+    + "(el) ? '' : (el.innerText || '').trim(), h ? '' : el.value || '',"
     + """ el.getAttribute('placeholder') || '',
     el.getAttribute('alt') || '', el.getAttribute('title') || '', el.getAttribute('aria-label') || '',
     h ? '' : Array.from(el.childNodes).filter(n => n.nodeType === 3).map(n => n.nodeValue).join('')

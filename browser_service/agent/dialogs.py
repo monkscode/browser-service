@@ -10,14 +10,16 @@ browser-use's own handler is replaced: it also waited for the browser's reply in
 half a second for each try, for each of its sessions.
 
 Referenced by: browser_service/agent/registration.py.
-Depends on: browser-use's session (_cdp_client_root, _closed_popup_messages) and cdp-use's event registry
-(tests/test_agent/test_live_dialogs.py goes red on a bump that changes them).
+Depends on: browser/browser_use_link.py and cdp-use's event registry (tests/test_agent/test_live_dialogs.py goes red
+on a bump that changes them).
 """
 
 import asyncio
 import logging
 from collections.abc import Callable
 from typing import Any
+
+from browser_service.browser import browser_use_link
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +73,7 @@ def answer_browser_use(
 ) -> None:
     """The same over browser-use's connection, in place of its own handler. It is there before Playwright connects,
     and keeps the messages the model is shown."""
-    client = session._cdp_client_root
+    client = browser_use_link.root_client(session)
     registry = client._event_registry
     register, tasks = registry.register, set()
 
@@ -89,7 +91,7 @@ def answer_browser_use(
         # Not awaited here: the reply is read by the loop that called this.
         kind, message = event.get("type", "alert"), shown(event.get("message", ""))
         if message:
-            session._closed_popup_messages.append(f"[{kind}] {message}")
+            browser_use_link.keep_dialog_message(session, f"[{kind}] {message}")
         task = asyncio.ensure_future(send(kind, message, session_id))
         tasks.add(task)
         task.add_done_callback(tasks.discard)

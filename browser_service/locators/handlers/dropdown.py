@@ -27,7 +27,8 @@ Depends on:
     - re, typing.Optional (stdlib), structlog
     - browser_service.locators.classifier.ElementTypeInfo (type hint only)
     - browser_service.locators.action_fit (read-step fit rule)
-    - browser_service.locators.css_tokens, browser_service.locators.stability
+    - browser_service.locators.css_tokens, browser_service.locators.hidden_value,
+      browser_service.locators.stability
 """
 
 import re
@@ -37,6 +38,7 @@ import structlog
 
 from browser_service.locators.action_fit import READ_ACTIONS, check_action_fit
 from browser_service.locators.css_tokens import css_attr, robot_safe
+from browser_service.locators.hidden_value import HIDES_TEXT_JS
 from browser_service.locators.stability import STABLE, score_stability
 
 from .base import build_locator_result
@@ -294,7 +296,7 @@ _TS_LABEL_VIA_SELECT_JS = r"""
     // Method 1: label[for=selectId]
     const labelFor = document.querySelector('label[for="' + selectId + '"]');
     if (labelFor) {
-        return { label: labelFor.textContent.replace(/\s*\*\s*$/, '').trim() };
+        return { label: HIDES_TEXT(labelFor) ? '' : labelFor.textContent.replace(/\s*\*\s*$/, '').trim() };
     }
 
     // Method 2: walk up from the select element to find a label in the same container.
@@ -307,14 +309,14 @@ _TS_LABEL_VIA_SELECT_JS = r"""
     while (container && container !== document.body && depth < 6) {
         const label = container.querySelector('label');
         if (label) {
-            return { label: label.textContent.replace(/\s*\*\s*$/, '').trim() };
+            return { label: HIDES_TEXT(label) ? '' : label.textContent.replace(/\s*\*\s*$/, '').trim() };
         }
         container = container.parentElement;
         depth++;
     }
     return null;
 }
-"""
+""".replace("HIDES_TEXT(", HIDES_TEXT_JS + "(")
 
 # Label discovery via XPath: walks from the element's XPath to find
 # the nearest <label> in the containing form-group.
@@ -340,14 +342,14 @@ _TS_LABEL_VIA_XPATH_JS = r"""
         const label = container.querySelector('label');
         if (label && !container.classList.contains('ts-wrapper') &&
             !container.classList.contains('ts-control')) {
-            return { label: label.textContent.replace(/\s*\*\s*$/, '').trim() };
+            return { label: HIDES_TEXT(label) ? '' : label.textContent.replace(/\s*\*\s*$/, '').trim() };
         }
         container = container.parentElement;
         depth++;
     }
     return null;
 }
-"""
+""".replace("HIDES_TEXT(", HIDES_TEXT_JS + "(")
 
 
 async def _discover_label_from_dom(

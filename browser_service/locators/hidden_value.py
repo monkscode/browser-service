@@ -5,14 +5,17 @@ An element hides its value when it is ``<input type=password>`` (browser-use's o
 serializer never shows a password value) or is, or is INSIDE, an element carrying bs's mark
 attribute, which ``_do_interaction`` sets on a step's field right before typing an org secret
 into it (a rich-text editor keeps what was typed in child elements, D14). Only the mark is
-inherited, and only downwards: a container around a marked field is not hidden (D12).
+inherited, and only downwards. A box around a marked field keeps its attributes, but its text is
+not read either: it would show what was typed (HIDES_TEXT_JS, ``holds_secret``).
 Every bs reader of an element's text then skips the value, so a re-located field reports
 its aria-label / title / placeholder / alt -- never what was typed. React controlled inputs
 copy typed text into the ``value`` attribute, which browser-use's
 ``get_meaningful_text_for_llm`` reads first; a React textarea and a contenteditable keep it as
 CHILD text, so child text is never a fallback either (D12).
 
-Referenced by: agent/actions.py, agent/registration.py, locators/read_target.py,
+Referenced by: agent/actions.py, agent/element_verifier.py, agent/record_tier.py,
+    agent/registration.py, locators/click_target.py, locators/handlers/dropdown.py,
+    locators/pointed_address.py, locators/pointed_identity.py, locators/read_target.py,
     locators/smart_locator.py
 Depends on: nothing
 """
@@ -30,6 +33,12 @@ HIDES_VALUE_JS = (
     + "]'))"
 )
 
+# Called the same way: the element's TEXT would show a hidden value, its own or that of a marked field inside
+# it. A marked <input> is no such field: its value is no part of the text around it.
+HIDES_TEXT_JS = (
+    "(el => " + HIDES_VALUE_JS + "(el) || !!el.querySelector('[" + SECRET_MARK + "]:not(input)'))"
+)
+
 
 def hides_value(attrs: dict | None) -> bool:
     """True for a password input or a field carrying the secret mark."""
@@ -41,12 +50,22 @@ def hides_value(attrs: dict | None) -> bool:
 def node_text(node) -> str:
     """browser-use's order WITHOUT ``value`` and WITHOUT child text; always a str.
 
-    Called only for a node that hides its value, whose child text may hold what was typed."""
+    Called only for a node whose value or child text may hold what was typed."""
     attrs = getattr(node, "attributes", None) or {}
     for name in ("aria-label", "title", "placeholder", "alt"):
         if attrs.get(name):
             return str(attrs[name]).strip()
     return ""
+
+
+def holds_secret(node) -> bool:
+    """True when the text browser-use reads of the node would show what was typed: a marked element is
+    inside it, along the same walk (child nodes, no shadow root, no frame). Twin of HIDES_TEXT_JS."""
+    children = getattr(node, "children_nodes", None)
+    return isinstance(children, list) and any(
+        (SECRET_MARK in (c.attributes or {}) and c.node_name.lower() != "input") or holds_secret(c)
+        for c in children
+    )
 
 
 def node_hides_value(node) -> bool:

@@ -51,7 +51,7 @@ from browser_service.locators.frame_locator import (
     strip_frame,
 )
 from browser_service.locators.handlers import file_upload
-from browser_service.locators.hidden_value import HIDES_VALUE_JS
+from browser_service.locators.hidden_value import HIDES_TEXT_JS
 from browser_service.locators.list_read import whole_read
 from browser_service.locators.pointed_identity import (
     empty_named_target,
@@ -144,13 +144,13 @@ RETURNED_COUNT_ERROR = (
 # lowercase. nlrf falls back to element_info['tagName'] for element_type, so an
 # UPPERCASE value here would change assembler prompt text on this path alone.
 # textContent is '' for a hidden-value field (password / secret-marked): React leaves a textarea's
-# typed text as its child text (D12).
+# typed text as its child text (D12). Also for a box around such a field.
 _RESOLVED_ELEMENT_JS = (
     """el => ({
     id: typeof el.id === 'string' ? el.id : '',
     tagName: typeof el.tagName === 'string' ? el.tagName.toLowerCase() : '',
     textContent: """
-    + HIDES_VALUE_JS
+    + HIDES_TEXT_JS
     + """(el) ? '' : (el.textContent || '').trim().slice(0, 500),
     className: typeof el.className === 'string' ? el.className : '',
     ariaInvalid: el.getAttribute('aria-invalid') || '',
@@ -544,32 +544,90 @@ def _named_by_label(words: Optional[str], text: Optional[str]) -> bool:
     label = normalize_text(text)
     if not label or is_dynamic_text(text or "") or not names_text(words, text):
         return False
-    return not re.search(PLACE_WORDS + r"\b|\d", normalize_text(words).replace(label, " "))
+    rest = re.sub(rf"(?<!\w){re.escape(label)}(?!\w)", " ", normalize_text(words))
+    return not re.search(PLACE_WORDS + r"\b|\d", rest)
+
+
+def _named_by_number(words: Optional[str], text: Optional[str]) -> bool:
+    """The step's own ``words`` name the element by the number it shows, a day or a page ("day 20", "the 20th of
+    December 2026"), and by no other number than a year, and no place ("the first 20", "20 in row 4", "the 20th link")."""
+    number = (text or "").strip()
+    if not number.isdecimal():
+        return False
+    of_a_day = re.search(r"\b(?:day|date|calendar|month)|20\d\d", normalize_text(words))
+    ordinal = "(?:st|nd|rd|th)?" if of_a_day else ""
+    named = rf"(?<![\w.,:/-]){number}{ordinal}(?![\w:/-]|[.,]\d)"
+    rest, count = re.subn(named, " ", normalize_text(words))
+    return count > 0 and not re.search(PLACE_WORDS + r"\b|(?<!\d)\d{1,3}(?!\d)", rest)
 
 
 async def _by_its_words(step0, text: str, search_root, iframe_context) -> Optional[Dict[str, Any]]:
-    """STEP 0's answer with its element addressed by its tag and the words the step names it by
-    (``a:has-text("Blue Top")``: the text alone is only a part of the card), or None."""
+    """The answer ``step0`` with its element addressed by the words the step names it by, alone or with its
+    tag (``a:has-text("Blue Top")``: the text alone is only a part of the card), or None."""
     try:
         element = search_root.locator(strip_frame(step0["best_locator"], iframe_context))
         tag = await element.evaluate("e => e.localName", timeout=1000)
-        words = f"{tag}:has-text({quote_value(text, collapse=True)})"
-        for address in (words, f"{words} >> visible=true"):
+        quoted = quote_value(text, collapse=True)
+        exact, words = f"text={quoted}", f"{tag}:has-text({quoted})"
+        in_place = is_positional_locator(iframe_context or "")
+        for address in (exact, f"{exact} >> visible=true", words, f"{words} >> visible=true"):
             named = {
                 **step0,
                 "best_locator": add_frame(address, iframe_context),
-                "stability": STABLE,
+                "stability": POSITIONAL if in_place else STABLE,
             }
             # _same_element reads one match only: several raise, and are not the same
-            if robot_safe(address) and await _same_element(
-                search_root, named, step0, "", iframe_context, None
+            if (
+                quoted
+                and robot_safe(address)
+                and await search_root.locator(address).count() == 1  # none: no wait of a second
+                and await _same_element(search_root, named, step0, "", iframe_context, None)
             ):
                 entry = {**(step0.get("all_locators") or [{}])[0], "type": "text-first"}
-                entry.update(locator=named["best_locator"], stability=STABLE)
+                entry.update(locator=named["best_locator"], stability=named["stability"])
                 return {**named, "all_locators": [entry]}
     except Exception as e:
         logger.info(f"   The element could not be named by its words: {type(e).__name__}")
     return None
+
+
+async def _named_not_placed(
+    result, words, text, action, search_root, iframe_context, row_anchor_text
+) -> Dict[str, Any]:
+    """The answer of a performed step, not by a place (``//tr[4]/td[1]/a``: the 20th of this month, another day in the
+    next) but by its text, when the step names the element by that text and the page shows it once, in that element.
+
+    An id or a class before the place names the calendar, not the day: still a place. An address that shows a text, or
+    holds one item's own id or link (``#order-72 td:nth-child(3) a``), names more than a place and stays.
+    shortcut: any id with a digit counts as one item's (``#table1 tr:nth-child(4) a``), upgrade if a real page shows it."""
+    address = strip_frame(result.get("best_locator") or "", iframe_context)
+    if (
+        not result.get("found")
+        or action not in IDENTITY_ACTIONS
+        or action in ("input", "type")  # typing changes the text that such a field shows
+        or result.get("element_type") == "collection"
+        or result.get("row_anchored")
+        or row_anchor_text
+        or not is_positional_locator(address)
+        or displayed_literals(address)
+        or _ONE_ITEM_RE.search(address)
+        or not (_named_by_label(words, text) or _named_by_number(words, text))
+    ):
+        return result
+    try:
+        shown = f"text={quote_value(text, collapse=True)} >> visible=true"
+        alone = await search_root.locator(shown).count() == 1
+    except Exception:  # a text that cannot be quoted, or a page that is gone: the place stands
+        alone = False
+    named = await _by_its_words(result, text, search_root, iframe_context) if alone else None
+    if not named:
+        return result
+    logger.info(
+        f"   ↪ NAMED, NOT PLACED: '{named['best_locator']}' (same element) replaces the place "
+        f"'{result['best_locator']}' (signal: place-named-by-text)"
+    )
+    # the place too: click_address needs it when the click shows the text a second time
+    return {**named, "all_locators": [*named["all_locators"], *(result.get("all_locators") or [])]}
 
 
 async def _second_pass_flaw(new, step0, action, search_root, iframe_context) -> str:
@@ -1656,6 +1714,7 @@ async def find_unique_locator_action(
         # shortcut: locate-only steps are left to point-then-prove D4, unchanged.
         _empty_named = False
         _candidate_matches = 0  # how many elements the agent's own locator names, when several
+        _text_refused = False  # the agent's own locator passed every check but the one of its text
         if not element_data and not (expected_text or "").strip():
             provable = action in IDENTITY_ACTIONS or point_only(
                 element_data, expected_text, locate_only, action, is_collection
@@ -1990,6 +2049,7 @@ async def find_unique_locator_action(
                                 accept_empty_interactive=True,
                             )
                             if not _semantic_ok:
+                                _text_refused = True
                                 logger.info(
                                     f"⚠️ Candidate locator UNIQUE but semantically wrong "
                                     f"(expected={expected_text!r}, observed={_observed!r}); "
@@ -2144,6 +2204,15 @@ async def find_unique_locator_action(
                                         f"the step names"
                                     )
                             if not _demote_reason:
+                                candidate_result = await _named_not_placed(
+                                    candidate_result,
+                                    _step_words,
+                                    expected_text,
+                                    action,
+                                    search_root,
+                                    iframe_context,
+                                    row_anchor_text,
+                                )
                                 _accepted = await apply_read_target_policy(
                                     search_root,
                                     candidate_result,
@@ -2468,6 +2537,15 @@ async def find_unique_locator_action(
                     row_datum=_fallback_row_datum,
                     expected_text=expected_text,
                 )
+                result = await _named_not_placed(
+                    result,
+                    _step_words,
+                    expected_text,
+                    action,
+                    search_context,
+                    iframe_context,
+                    row_anchor_text,
+                )
                 result = await apply_read_target_policy(
                     search_context,
                     result,
@@ -2496,6 +2574,9 @@ async def find_unique_locator_action(
                 result["error"] = (
                     f"Your candidate_locator: {many}. {result.get('error') or ''}"
                 ).strip()
+
+            if _text_refused:  # registration: its verifier may still be asked about it
+                result["candidate_text_refused"] = True
 
             duration_ms = (time.monotonic() - _locator_timer_start) * 1000.0
             logger.info(

@@ -197,6 +197,12 @@ from browser_service.agent.own_events import keep_runs_apart
 from browser_service.agent.page_list import MAX_LIST_CHARS, show_the_whole_page
 from browser_service.agent.real_click import click_what_is_reachable
 from browser_service.browser import capture_session_pid, cleanup_browser_resources
+from browser_service.browser.browser_use_link import (
+    all_elements,
+    cdp_call,
+    cdp_session_of,
+    current_url,
+)
 from browser_service.browser.extensions import unpack_extensions_one_at_a_time
 
 # Import local modules
@@ -400,13 +406,11 @@ async def _opened_page_status(agent) -> Optional[int]:
     """
 
     async def read():
-        cdp = await agent.browser_session.get_or_create_cdp_session(focus=False)
-        answer = await cdp.cdp_client.send.Runtime.evaluate(
-            params={
-                "expression": "performance.getEntriesByType('navigation')[0]?.responseStatus",
-                "returnByValue": True,
-            },
-            session_id=cdp.session_id,
+        expression = "performance.getEntriesByType('navigation')[0]?.responseStatus"
+        answer = await cdp_call(
+            await cdp_session_of(agent.browser_session),
+            "Runtime.evaluate",
+            {"expression": expression, "returnByValue": True},
         )
         return answer["result"].get("value")
 
@@ -441,7 +445,7 @@ async def _log_opened_page(agent, address: str) -> Optional[int]:
             return parts._replace(netloc=host, query="", fragment="").geturl()
 
         error = agent.state.last_result[0].error
-        asked, landed = shown(address), shown(await agent.browser_session.get_current_page_url())
+        asked, landed = shown(address), shown(await current_url(agent.browser_session))
         # The browser writes a bare host with a slash: no redirect.
         now = f" (now at {landed})" if landed.rstrip("/") != asked.rstrip("/") else ""
         if status and status >= 400:
@@ -959,11 +963,11 @@ def process_workflow_task(
             dom_samples: list[int] = []
 
             async def _on_step_end(_agent):
-                # get_selector_map() is a cache read (session.py:2569-2584) —
+                # all_elements() is a cache read —
                 # no CDP call, so this cannot inflate agent_run_s. The unused
                 # parameter is required by AgentHookFunc (agent/service.py:130).
                 try:
-                    dom_samples.append(len(await session.get_selector_map()))
+                    dom_samples.append(len(await all_elements(session)))
                 except Exception as e:
                     # A metric must never fail a step — but it must not fail
                     # silently either: an empty sample list yields

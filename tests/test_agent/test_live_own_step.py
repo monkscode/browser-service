@@ -245,3 +245,27 @@ def test_a_secret_is_nowhere(site, caplog):
 
 def test_the_plan_ends_with_the_typing(site):
     assert nothing(went(site, "click", [FIELD], [TYPED])["elem_1"])
+
+
+def test_the_words_of_a_message_reach_the_answer():
+    """``wants_text`` through the whole service (test_message_text_live.py holds the rule)."""
+    pages = {"/": LOGIN.format(attr=""), "/checked": "<p id=flash>You are logged in</p>"}
+    elements = [
+        {"id": "elem_1", "action": "input", "value": "ann", "description": "user name field"},
+        {"id": "elem_2", "action": "click", "description": "login button"},
+        {
+            "id": "elem_3",
+            "action": "get_text",
+            "description": "success message",
+            "wants_text": True,
+        },
+    ]
+    turns = [
+        find("elem_1", "input"),
+        find("elem_2", "button"),
+        find("elem_3", expected_text="You are logged in", candidate_locator="css=#flash"),
+    ]
+    with local_site(pages) as site:
+        results, _ = run(site.url + "/", elements, turns)
+    assert results["elem_3"]["page_text"] == "You are logged in"
+    assert "page_text" not in results["elem_2"]

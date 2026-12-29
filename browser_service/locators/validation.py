@@ -20,6 +20,7 @@ This is equivalent to testing a selector in the browser's F12 Console.
 """
 
 import logging
+import re
 from typing import Any, Dict, Optional, Tuple
 
 from browser_service.locators.css_tokens import quote_value
@@ -108,6 +109,27 @@ def _attribute_selector(locator: str, attr: str, value: str) -> Tuple[str, bool]
     return (f"[{attr}={quoted}]", True)
 
 
+# What a comma in a CSS list may stand in: an escape, a quoted text, brackets. ``again``: css= written once more after it.
+_CSS_PIECE_RE = re.compile(
+    r"""\\.|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[()\[\]]|,\s*(?P<again>css=\s*)"""
+)
+
+
+def _one_css_prefix(locator: str) -> str:
+    """``css=.a, css=.b`` as ``css=.a, .b``: Playwright reads the first css= for the whole list and stops at the second."""
+    if not locator.startswith("css=") or ">>" in locator:
+        return locator
+    kept, start, depth = "", 0, 0
+    for piece in _CSS_PIECE_RE.finditer(locator):
+        if piece[0] in "([":
+            depth += 1
+        elif piece[0] in ")]":
+            depth -= 1
+        elif piece["again"] and depth == 0:
+            kept, start = kept + locator[start : piece.start("again")], piece.end()
+    return kept + locator[start:]
+
+
 def convert_to_playwright_locator(locator: str) -> Tuple[str, bool]:
     """
     Convert various locator formats to Playwright-compatible format.
@@ -123,6 +145,7 @@ def convert_to_playwright_locator(locator: str) -> Tuple[str, bool]:
     - title=value → [title='value']
     - link=text → text=text
     - tag=button → button
+    - css=.a, css=.b → css=.a, .b
     - All other attr=value → [attr='value']
 
     Playwright-native engines (id, text, css, xpath, role) are preserved as-is.
@@ -152,6 +175,9 @@ def convert_to_playwright_locator(locator: str) -> Tuple[str, bool]:
         return (locator or "", False)
 
     locator = locator.strip()
+
+    if (one := _one_css_prefix(locator)) != locator:
+        return (one, True)
 
     # If it's already a CSS/Playwright selector, return as-is
     if is_already_playwright_selector(locator):

@@ -202,7 +202,11 @@ may carry `expects_count`, that number. The agent is not told it. When the page 
 another number, the element verifier judges the group, and the result carries
 `page_count` and `page_count_sure`: true only when the verifier confirmed the group
 and the page shows all of it, more than one element, with the same number 2 seconds
-later, not scrolled.
+later, not scrolled. One whose message the test must check, while the request does not say
+its words, may carry `wants_text: true`: the result then carries `page_text`, the text of
+that one visible element, when it stays the same for a second, was not on the page before
+the last action, is no list or field and shows no secret. What the plan typed stands in it
+as `{typed}`.
 
 An element may carry `dialog`, the answer the test gives to the page's own dialogs (alert,
 confirm, prompt, beforeunload) while it is this element's turn: `{"action": "accept"}` or
@@ -217,6 +221,17 @@ typing step, the page changed by it and the test needs it, that element's result
 beside the field, or `{"action": "press Enter"}`, and its place: `instead_of: "press Enter"`
 (the plan's Enter changed nothing on the page) or `before: "elem_3"` (the plan never sent the
 form). `idle_enter: true` says that the plan's Enter changed nothing and nothing took its place.
+
+A typing step whose only `then` is `press Enter` may carry `enter_unasked: true`: the user never asked
+for that Enter. browser-service then does right after the typing what the test should do, and says it
+in `own_step` with `instead_of: "press Enter"`: a click on the field's own button when the page shows
+that it worked, or `{"action": "none"}` when the rows on the page answered the typing already or the
+plan clicks that button itself next. No such button, or no proof: the agent presses Enter, as without
+the mark, and no `own_step` says otherwise.
+
+When the address of a clicked element leads to several elements after that click ("add three
+elements"), the result carries another address of the same element that led to it alone before and
+after the click, when there is one.
 
 A finished task's `results` carry `page_status`: the HTTP status the page at `url` answered
 when it was opened, after every redirect, or `null` when it is not known.

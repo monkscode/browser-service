@@ -124,6 +124,12 @@ def then_steps(elem: Dict[str, Any], elements: List[Dict[str, Any]]) -> List[str
     return known
 
 
+def enter_is_ours(elem: Dict[str, Any], elements: List[Dict[str, Any]]) -> bool:
+    """``enter_unasked``: the one Enter after this typing is none the request asked for. browser-service clicks the
+    field's button instead when it can (agent/own_step.py); the agent hears of the Enter only when it cannot."""
+    return elem.get("enter_unasked") is True and then_steps(elem, elements) == ["press Enter"]
+
+
 def until_steps(elements: List[Dict[str, Any]]) -> int:
     """The agent steps the plan's loops of clicks may take, beside the steps every element has."""
     return UNTIL_CLICKS * sum(
@@ -314,7 +320,7 @@ def build_workflow_prompt(
     element_list = []
     goes_back = False
     for idx, elem in enumerate(elements):
-        then = then_steps(elem, elements)
+        then = [] if enter_is_ours(elem, elements) else then_steps(elem, elements)
         goes_back = goes_back or any(map(goes_back_to, then))
         element_list.extend(_render_element_lines(idx, elem, then))
 

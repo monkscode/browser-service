@@ -193,8 +193,8 @@ def test_commit_keeps_the_read_change_mark_when_the_locator_is_the_same():
 
 
 @pytest.mark.parametrize("winner, kept", [("css=#new", False), ("css=#old", True)])
-def test_commit_keeps_the_pages_number_only_with_the_address_it_was_counted_at(winner, kept):
-    number = {"page_count": 55, "page_count_sure": True}
+def test_commit_keeps_the_pages_number_and_words_only_with_their_address(winner, kept):
+    number = {"page_count": 55, "page_count_sure": True, "page_text": "Saved"}
     result = {"best_locator": "css=#old", **number, "all_locators": []}
     commit_reranked_winner(
         result, [{"locator": winner, "quality_score": 90, "stability": "stable"}]

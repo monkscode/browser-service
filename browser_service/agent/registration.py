@@ -40,6 +40,7 @@ from functools import partial
 from typing import Any, Optional
 
 from browser_service.agent import named_pick
+from browser_service.agent.click_address import ClickAddresses
 from browser_service.agent.dialogs import (
     answer_browser_use,
     answer_playwright,
@@ -117,6 +118,7 @@ from browser_service.locators.step_target import (
 )
 from browser_service.prompts.workflow import (
     _strip_rf_select_prefix,
+    enter_is_ours,
     file_name,
     goes_back_to,
     step_action,
@@ -996,6 +998,76 @@ async def _count_shown(
     except Exception as e:  # noqa: BLE001 — a number that was not read is no difference
         logger.info(f"   the group could not be counted ({type(e).__name__})")
         return None, False
+
+
+# The shown text of one message, as the test's Get Text reads it. null: it is hidden, holds a field, a list or a table,
+# or the site was not asked for English, the language of the test's own browser.
+_MESSAGE_JS = """(el) => {
+    const MORE = 'input:not([type=hidden]), textarea, select, ul, ol, dl, table, iframe, [contenteditable], '
+        + ['textbox', 'list', 'listbox', 'menu', 'table', 'grid'].map((role) => `[role=${role}]`).join(', ');
+    if (el.matches(MORE) || el.querySelector(MORE) || !el.checkVisibility()) return null;
+    return navigator.language.toLowerCase().startsWith('en') ? el.innerText : null;
+}"""
+
+# Did the page kept before the last action hold these words already, shown or not?
+_SAID_BEFORE_JS = """([html, text]) => {
+    const kept = new DOMParser().parseFromString(html, 'text/html');
+    kept.querySelectorAll('script, style, template, noscript').forEach((e) => e.remove());
+    const plain = (s) => s.replace(/\\s+/g, '').toLowerCase();
+    return plain(kept.body.textContent).includes(plain(text));
+}"""
+
+_LONGEST_MESSAGE = 300
+_TYPE_AGAIN_RE = re.compile(r'type "(.*)" into ')
+
+
+def _typed_values(specs: dict[str, dict]) -> set[str]:
+    """Every text the plan types, but a stored secret's ``{{NAME}}``."""
+    values = [spec["value"] for spec in specs.values() if spec["action"] in ("input", "type")]
+    again = [_TYPE_AGAIN_RE.match(step) for spec in specs.values() for step in spec["then"] or ()]
+    return {" ".join(str(v).split()) for v in [*values, *(m[1] for m in again if m)]} - {""}
+
+
+async def _message_text(
+    active_page,
+    tab: int,
+    locator_str: str,
+    iframe_context: str | None,
+    typed: set[str],
+    secrets: dict[str, str],
+    kept_pages: list,
+) -> str | None:
+    """The words of the message this read found, for a test that was asked to check them and not told which.
+
+    None for all that may not be the message's own words: a text that is another one a second later, one of the page
+    before our last action in this ``tab`` (or that page was not kept), more than one element, a long text, one that shows
+    a stored secret. In a tab without an action of ours it is the last one in any: that opened it. A typed text is cut out and
+    stands as ``{typed}``: it never leaves by this way, a password neither."""
+    try:
+        here = [kept for kept in kept_pages if kept[0] == tab] or kept_pages
+        before = here[-1][1] if here else ""
+        if before is None or (kept_pages and iframe_context):  # a frame's own page is not kept
+            return None
+        loc = _step_locator(active_page, locator_str, iframe_context)[1]
+        text = await loc.evaluate(_MESSAGE_JS, timeout=2000)  # raises when it finds several
+        if not text or not text.strip() or len(text) > _LONGEST_MESSAGE:
+            return None
+        await asyncio.sleep(1)
+        if text != await loc.evaluate(_MESSAGE_JS, timeout=2000):
+            return None
+        if before and await active_page.evaluate(_SAID_BEFORE_JS, [before, text]):
+            return None
+        if not _without_secret(text, secrets):
+            return None
+        for value in sorted(typed, key=len, reverse=True):
+            words = r"\s+".join(map(re.escape, value.split()))  # the page may show other blanks
+            text = re.sub(rf"(?<!\w){words}(?!\w)", "{typed}", text, flags=re.IGNORECASE)
+            if len(value) > 3 and value.casefold() in " ".join(text.split()).casefold():
+                return None  # inside a longer word: nothing sure is left of it
+        return text
+    except Exception as e:  # noqa: BLE001 — words that were not read are not given
+        logger.info(f"   the message could not be read ({type(e).__name__})")
+        return None
 
 
 async def _mark_secret_field(active_page, locator_str: str, iframe_context: str | None) -> None:
@@ -2128,12 +2200,17 @@ def register_custom_actions(
                     "dialog": dialog_rule(_elem),
                     # What the test does right after this action. The agent does it, never bs.
                     "then": then_steps(_elem, elements),
+                    # NLRF's word: the plan's Enter after this typing is one the request never asked for.
+                    "enter_unasked": enter_is_ours(_elem, elements),
                     # How many elements the test counts there; None = it counts none, or an older NLRF.
                     "expects_count": _elem["expects_count"]
                     if type(_elem.get("expects_count")) is int
                     and _elem["expects_count"] > 0
                     and step_action(_elem) in READ_ACTIONS
                     else None,
+                    # The test is to check a message whose words the request does not say.
+                    "wants_text": _elem.get("wants_text") is True
+                    and step_action(_elem) in READ_ACTIONS,
                 }
         _expected_element_ids: set = set(_element_specs.keys())
         _total_expected: int = len(_expected_element_ids)
@@ -2316,6 +2393,8 @@ def register_custom_actions(
 
         # What the agent does by itself after our typing, for the test (own_step.py).
         _own = OwnSteps(_element_specs, lambda text: _without_secret(text, _secrets))
+        # An address that led to one element until our own click on it (click_address.py).
+        _clicked = ClickAddresses(lambda text: _without_secret(text, _secrets))
 
         def _dialog_answer(kind: str):
             _own.dialog()
@@ -2463,7 +2542,12 @@ def register_custom_actions(
 
         async def _teardown_playwright():
             """Called from the workflow finally block when agent.run() returns."""
-            agent._own_steps = await _own.answers()
+            await _clicked.count_again()
+            _steps = await _own.answers()
+            agent._own_steps = {
+                e: {**_clicked.answers.get(e, {}), **_steps.get(e, {})}
+                for e in [*_clicked.answers, *_steps]
+            }
             try:
                 if pw_cache["browser"] is not None:
                     await pw_cache["browser"].close()
@@ -2593,8 +2677,19 @@ def register_custom_actions(
         _run_action = tools.registry.execute_action
 
         async def _watched_action(action_name, params, browser_session=None, **context):
+            await _clicked.count_again()
             if action_name != "find_unique_locator":
-                await _own.before(action_name, params, lambda i: _control(i, browser_session))
+                _sent = await _own.before(
+                    action_name, params, lambda i: _control(i, browser_session)
+                )
+                if _sent:
+                    logger.info(
+                        f"   ↵ {_sent}: our click did it already, no Enter is pressed (signal: enter-held-back)"
+                    )
+                    return ActionResult(
+                        extracted_content=f"The button beside the field of {_sent} was clicked right after the typing and "
+                        "the page has answered it, so no Enter is needed and none was pressed."
+                    )
             result = await _run_action(
                 action_name=action_name, params=params, browser_session=browser_session, **context
             )
@@ -3808,9 +3903,15 @@ def register_custom_actions(
                     # repeated calls for the same element overwrite rather than double-count
                     # (downgrades excepted — blocked above).
                     if params.element_id not in _completed_elements:
+                        _clicked.close()
                         await _own.found(
                             params.element_id, active_page, best_locator, iframe_context
                         )
+                    elif (best_locator, _tab) != (
+                        _completed_elements[params.element_id],
+                        _completed_tabs[params.element_id],
+                    ):
+                        _clicked.replaced(params.element_id)
                     _completed_elements[params.element_id] = best_locator
                     _completed_tabs[params.element_id] = _tab
                     _completed_quality[params.element_id] = _new_strong
@@ -3913,6 +4014,24 @@ def register_custom_actions(
                                     f"(signal: read-came-back-unchecked)"
                                 )
 
+                    if _v_spec.get("wants_text"):
+                        _said = await _message_text(
+                            active_page,
+                            _tab,
+                            best_locator,
+                            iframe_context,
+                            _typed_values(_element_specs),
+                            _secrets,
+                            _kept_pages,
+                        )
+                        if _said:
+                            result["page_text"] = _said
+                        logger.info(
+                            f"   💬 {params.element_id}: the words of the message are "
+                            f"{'given to the test' if _said else 'not sure, not given'} "
+                            f"(signal: message-text)"
+                        )
+
                     # Read before the step acts: a click may leave the page the locator is on.
                     _shipped = ""
                     if not secret_name(_v_spec.get("value", ""), _secrets):
@@ -3948,8 +4067,16 @@ def register_custom_actions(
                             best_locator,
                             hidden_input_of(result),
                         )
+                    if _f1_acts and _f1_spec_action in ("click", "submit"):
+                        await _clicked.before_click(
+                            params.element_id, active_page, iframe_context, result
+                        )
                     _types = _f1_acts and _f1_spec_action in ("input", "type")
+                    _ours = _types and _element_specs[params.element_id]["enter_unasked"]
                     if _types:
+                        if _ours:
+                            _tabs_before = _open_tabs(browser_session)
+                            _before = await look_before(active_page, lambda s: None)
                         await _own.about_to_type(params.element_id, active_page, iframe_context)
                     interaction_note, interaction_status, _action, _value = await _do_interaction(
                         browser_session,
@@ -3974,6 +4101,21 @@ def register_custom_actions(
                             params.element_id, active_page, best_locator, iframe_context
                         )
                     _effect = ""  # for the model: a change that was seen, never "nothing changed"
+                    if _ours and (_sent := await _own.send(params.element_id)):
+                        _element_specs[params.element_id]["then"] = []
+                        if _sent == "clicked":
+                            await _wait_for_page_stability(active_page)
+                            _moved = await seen_after(
+                                active_page, _before, lambda text: _without_secret(text, _secrets)
+                            )
+                            _effect = " · then the button beside it was clicked" + _moved[0]
+                            for _ in range(6 if "new tab" in _moved[0] else 0):
+                                if _open_tabs(browser_session) != _tabs_before:
+                                    break
+                                await asyncio.sleep(0.05)
+                            _note_the_opener(
+                                browser_session, active_page, _tabs_before, params.element_id
+                            )
                     if _watched and interaction_status in ("auto_ok", "auto_partial"):
                         # Playwright's click, unlike browser-use's, does not wait for the tab a link opens
                         for _ in range(6 if _tabs_before and _interaction_index is None else 0):
@@ -4181,8 +4323,9 @@ def register_custom_actions(
                         logger.info(f"{'=' * 80}")
                         logger.info("")
 
-                    # a shipped pick: the actions queued after this call run as before
-                    _own_action.terminates_sequence = False
+                    # a shipped pick: the actions queued after this call run as before. Not behind a typing whose
+                    # Enter may still be the agent's to press, or that opened another page (``_ours``).
+                    _own_action.terminates_sequence = bool(_ours)
                     action_result = ActionResult(
                         extracted_content=success_msg,
                         long_term_memory=long_term,

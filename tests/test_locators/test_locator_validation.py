@@ -127,6 +127,36 @@ class TestConvertToPlaywrightLocator:
         result, converted = convert_to_playwright_locator("aria-label=Close dialog")
         assert "Close dialog" in result
 
+    @pytest.mark.parametrize(
+        "given, made",
+        [
+            ("css=.a, css=[data-m='x']", "css=.a, [data-m='x']"),
+            ("css=main ul,css=.b , css=#c, ul.d", "css=main ul,.b , #c, ul.d"),
+            ("css=.a, css= .b", "css=.a, .b"),  # two blanks would end an argument in Robot
+            ("css=a:is(.b, .c), css=.d", "css=a:is(.b, .c), .d"),
+            (r"css=.a\,b, css=.c", r"css=.a\,b, .c"),
+        ],
+    )
+    def test_a_list_with_css_before_each_address(self, given, made):
+        """Playwright reads one css= for the whole list and stops at the second."""
+        assert convert_to_playwright_locator(given) == (made, True)
+
+    @pytest.mark.parametrize(
+        "given",
+        [
+            "css=.a, .b",
+            "css=[title='a, css=b']",
+            'css=[title="it\'s, css=b"], .c',
+            "css=a:has-text('x, css=y')",
+            "css=a:is(.b, css=.c)",
+            "css=.a, xpath=//b",
+            "css=.a >> text=b, css=c",
+            "text=a, css=b",
+        ],
+    )
+    def test_any_other_text_stays_as_it_is(self, given):
+        assert convert_to_playwright_locator(given) == (given, False)
+
 
 def test_validation_new_branches():
     """bs #60: the quote kind the value needs, never a backslash; an unquotable value is left as given."""

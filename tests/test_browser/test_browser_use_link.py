@@ -3,6 +3,8 @@
 import ast
 from pathlib import Path
 
+import pytest
+
 PACKAGE = Path(__file__).resolve().parents[2] / "browser_service"
 LINK = "browser/browser_use_link.py"
 
@@ -63,12 +65,32 @@ def test_browser_use_is_imported_only_where_listed():
 
 
 def _private_of_a_session(node) -> bool:
+    if isinstance(node, ast.Attribute):
+        owner, name = node.value, node.attr
+    elif isinstance(node, ast.Call) and getattr(node.func, "id", "") == "getattr":
+        owner, name = node.args[0], getattr(node.args[1], "value", None)
+    else:
+        return False
     return (
-        isinstance(node, ast.Attribute)
-        and node.attr.startswith("_")
-        and isinstance(node.value, ast.Name)
-        and node.value.id.endswith("session")
+        isinstance(name, str)
+        and name.startswith("_")
+        and isinstance(owner, ast.Name)
+        and owner.id.endswith("session")
     )
+
+
+@pytest.mark.parametrize(
+    "code, private",
+    [
+        ("browser_session._new", True),
+        ("getattr(browser_session, '_new', None)", True),
+        ("getattr(browser_session, 'cdp_url', None)", False),
+        ("getattr(browser_session, name)", False),
+        ("getattr(agent, '_new')", False),
+    ],
+)
+def test_a_private_name_is_seen_in_both_forms(code, private):
+    assert _private_of_a_session(ast.parse(code, mode="eval").body) is private
 
 
 def test_the_session_is_read_only_in_the_link():

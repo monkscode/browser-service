@@ -819,6 +819,27 @@ async def test_the_enter_stays_when_our_time_ends_before_the_click(monkeypatch, 
         assert "own_step" not in await run.next()
 
 
+async def test_no_click_when_only_the_last_half_second_is_left(monkeypatch):
+    """Our own limit would cut it short, and a click that never went out would count as one."""
+    monkeypatch.setattr(own_step, "_SEND_S", 3)
+    async with open_page(counts()) as page:
+        run = Run(page)
+        look, click = run.own._look, own_step._click_once
+
+        async def slow(*args):
+            if run.own._watch and run.own._watch.ends:
+                await asyncio.sleep(run.own._watch.ends - own_step.time.monotonic() - 0.3)
+            return await look(*args)
+
+        run.own._look = slow
+        monkeypatch.setattr(own_step, "_click_once", held)
+        assert await run.type() == ""
+        run.own._look = look
+        monkeypatch.setattr(own_step, "_click_once", click)
+        assert await run.enter() is True
+        assert await page.evaluate("window.n") == 1
+
+
 @pytest.mark.parametrize("then", [None, held, broken], ids=["gone", "limit", "error"])
 async def test_the_enter_stays_when_the_field_is_lost_after_a_click_that_did_nothing(
     monkeypatch, then

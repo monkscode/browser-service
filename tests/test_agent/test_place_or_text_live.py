@@ -114,7 +114,9 @@ async def test_the_place_is_kept_for_after_the_click():
     """A click that adds a second "Add row" makes the text two: click_address needs the place then."""
     async with open_page("<main><button>Add row</button></main>") as page:
         placed = {"best_locator": "//main/button[1]", "found": True}
-        placed["all_locators"] = [{"locator": "//main/button[1]", "type": "candidate"}]
+        placed["all_locators"] = [
+            {"locator": "//main/button[1]", "type": "candidate", "count": 31, "valid": False}
+        ]
         named = await _named_not_placed(
             placed, "Add row button", "Add row", "click", page, None, None
         )
@@ -123,6 +125,10 @@ async def test_the_place_is_kept_for_after_the_click():
             'text="Add row"',
             "//main/button[1]",
         ]
+        # the text was looked up on its own: a failed place before it says nothing about it
+        proof = {"count": 1, "unique": True, "valid": True, "validated": True}
+        assert proof.items() <= named["all_locators"][0].items()
+        assert named["all_locators"][1]["valid"] is False
 
 
 async def test_a_date_that_the_page_does_not_show_keeps_the_place():

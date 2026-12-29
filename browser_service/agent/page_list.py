@@ -131,6 +131,8 @@ def show_the_whole_page() -> bool:
             facts = node.original_node.ax_node
             if facts and facts.properties:  # browser-use writes a value from here unasked
                 facts.properties = [p for p in facts.properties if p.name in _FIELD_FACTS]
+            for part in node.original_node._compound_children:
+                part.pop("first_options", None)  # the texts of a list's first options
         text = write(node, include_attributes, depth)
         if not text and node and not node.excluded_by_parent and left_out(node.original_node):
             return "\t" * depth + node.original_node.node_value.strip()

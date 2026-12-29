@@ -585,6 +585,8 @@ async def _by_its_words(step0, text: str, search_root, iframe_context) -> Option
             ):
                 entry = {**(step0.get("all_locators") or [{}])[0], "type": "text-first"}
                 entry.update(locator=named["best_locator"], stability=named["stability"])
+                # its own check, not the one of the entry it was copied from
+                entry.update(count=1, unique=True, valid=True, validated=True)
                 return {**named, "all_locators": [entry]}
     except Exception as e:
         logger.info(f"   The element could not be named by its words: {type(e).__name__}")

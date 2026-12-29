@@ -10,12 +10,14 @@ import logging
 import pytest
 from browser_use.dom.serializer.serializer import DOMTreeSerializer
 from browser_use.dom.views import (
+    EnhancedAXNode,
     EnhancedDOMTreeNode,
     EnhancedSnapshotNode,
     NodeType,
 )
 
 from browser_service.agent import page_list
+from browser_service.locators.hidden_value import SECRET_MARK
 
 
 @pytest.fixture(autouse=True)
@@ -162,6 +164,19 @@ def test_only_a_shadow_root_of_the_page_is_marked():
     assert "SHADOW" not in lines["user-agent"]
     assert lines["open"].startswith("|SHADOW(open)|[")
     assert lines["closed"].startswith("|SHADOW(closed)|[")
+
+
+@pytest.mark.parametrize("marked", [False, True])
+def test_a_marked_list_shows_none_of_its_options(marked):
+    """browser-use writes the first options into the line of the <select> itself."""
+    assert page_list.show_the_whole_page()
+    more = {SECRET_MARK: ""} if marked else {}
+    select = node("SELECT", node("OPTION", text("Zq131")), title="Key", **more)
+    select.ax_node = EnhancedAXNode("1", False, "combobox", None, None, None, ["2"])
+    shown = written(select)
+    assert "compound_components" in shown
+    assert "Key" in shown
+    assert ("Zq131" in shown) is not marked
 
 
 def test_a_second_call_changes_nothing(caplog):

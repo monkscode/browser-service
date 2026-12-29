@@ -26,6 +26,7 @@ from browser_service.locators.action_fit import READ_ACTIONS
 from browser_service.locators.frame_locator import strip_frame
 from browser_service.locators.stability import (
     STABLE,
+    is_positional_locator,
     score_stability,
     stability_rank,
 )
@@ -61,10 +62,15 @@ def find_forceable_id_locator(all_locators: list[dict]) -> tuple:
     (index, entry), or (None, None). An entry the action-fitness check
     rejected (action_misfit) is never forceable — forcing it back would
     undo the rejection. With ENABLE_ACTION_FIT off no entry carries that
-    key, so this is today's behaviour."""
+    key, so this is today's behaviour. A place under an id
+    (``#cal tr:nth-child(4) a``) is not the element's own id."""
     for idx, loc in enumerate(all_locators):
         loc_str = loc.get("locator", "")
-        if (loc_str.startswith("id=") or loc_str.startswith("#")) and not loc.get("action_misfit"):
+        if (
+            loc_str.startswith(("id=", "#"))
+            and not loc.get("action_misfit")
+            and not is_positional_locator(loc_str)
+        ):
             return idx, loc
     return None, None
 

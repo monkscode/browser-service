@@ -637,7 +637,9 @@ class OwnSteps:
         thing twice."""
         page, iframe = watch.page, watch.iframe
         # Playwright gives up before our own time ends, as only its error tells whether the click went out
-        left = max(1, (watch.ends - time.monotonic()) * 1000 - 500)
+        left = (watch.ends - time.monotonic()) * 1000 - 500
+        if left < 1:
+            return "", "our time ended before the click"
         watch.clicking = step
         try:
             # the very button that was looked at, never another one its address leads to by now

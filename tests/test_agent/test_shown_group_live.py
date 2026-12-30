@@ -161,6 +161,100 @@ async def test_a_group_that_is_hidden_as_a_whole_stays():
         assert shipped(result) in (None, "p.line")
 
 
+DRAFTS = "<ul class=mail>{}</ul>".format(
+    "".join(
+        f"<li class='{'off' if i > 1 else 'on'}' style='{'visibility:hidden;' * (i == 2)}color:red'>{n}</li>"
+        for i, n in enumerate(NAMES)
+    )
+)
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["row.style.color = 'blue'", "row.classList.toggle('new')"],
+    ids=["another-colour", "another-class"],
+)
+async def test_what_was_hidden_all_along_stays_whatever_else_changes(change):
+    """The page's own styles hide three rows, one by its style and all three by a class. Our typing changes only their
+    colour or gives them one more class: that is no proof that it hid them."""
+    more = (
+        f"<style>.off{{visibility:hidden}}</style>{DRAFTS}<script>q.addEventListener('input', () => {{"
+        f" for (const row of document.querySelectorAll('.mail li')) {change}; }})</script>"
+    )
+    async with open_page(_table(more=more)) as page:
+        assert shipped(await _filtered(page, ".mail > li", ".mail li", words="all mails")) == (
+            ".mail > li"
+        )
+
+
+async def test_a_class_of_the_table_that_hides_its_rows_is_a_filter_too():
+    """The hidden rows keep their own class and style, but they were seen before our typing."""
+    rows = "".join(f"<li class={'mew' if 'Mew' in n else 'rest'}>{n}</li>" for n in NAMES)
+    html = (
+        f"<style>.few .rest{{display:none}}</style><input id=q><ul class=dex>{rows}</ul>"
+        "<script>q.addEventListener('input', () => document.querySelector('.dex').classList.add('few'))</script>"
+    )
+    async with open_page(html) as page:
+        result = await _filtered(page, ".dex > li", ".dex .mew", words="names in the list")
+        assert await page.locator(shipped(result)).all_inner_texts() == ["Mew", "Mewtwo"]
+
+
+async def _then(page, move, back=None):
+    """Type into the filter, let ``move`` happen, type again when ``back``: the answer for the names."""
+    name = ".name a >> visible=true >> nth=0"
+    steps = [
+        {"id": f"elem_{i}", "action": "input", "description": "filter box", "value": "Mew"}
+        for i in (1, 2)
+    ]
+    steps.append({"id": "elem_3", "action": "get_text", "description": "names", "group": True})
+    service = Service(page, steps, index={3: "#q", 5: name})
+    await service.call("#q", "elem_1", element_index=3)
+    await move()
+    if back:
+        await service.call("#q", "elem_2", element_index=3)
+    call = {"element_index": 5, "candidate_locator": ".name a", "is_collection": True}
+    return await service.call(name, "elem_3", **call)
+
+
+CLOSED = "".join(
+    f"<tr{' style=display:none' * (i > 1)}><td class=name><a href=#>{n}</a></td><td>5</td></tr>"
+    for i, n in enumerate(NAMES)
+)
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["one-action", "an-action-in-the-new-page"])
+@pytest.mark.parametrize("way", ["same-address", "another-address"])
+async def test_a_page_before_this_one_proves_nothing(way, back):
+    """The first page shows all five names. The next one, on the same address or not, opens with three of them folded:
+    nobody filtered them there."""
+    pages = [_table(), _table("class", rows=CLOSED)]
+    async with open_page() as page:
+
+        async def serve(route):
+            await route.fulfill(body=pages.pop(0), content_type="text/html")
+
+        await page.route("http://shop.test/**", serve)
+        await page.goto("http://shop.test/list")
+
+        async def move():
+            if way == "same-address":
+                await page.reload()
+            else:
+                await page.goto("http://shop.test/archive")
+
+        assert shipped(await _then(page, move, back)) == ".name a"
+
+
+async def test_a_new_address_without_a_new_page_keeps_the_proof():
+    async with open_page(url="about:blank") as page:
+        await page.route(
+            "http://shop.test/**", lambda r: r.fulfill(body=_table(), content_type="text/html")
+        )
+        await page.goto("http://shop.test/list")
+        result = await _then(page, lambda: page.evaluate("history.pushState(0, '', '/mew')"))
+        assert await page.locator(shipped(result)).all_inner_texts() == ["Mew", "Mewtwo"]
+
+
 async def test_an_item_without_a_height_is_seen_by_the_user():
     """What floats in it is shown, though Playwright calls it hidden: `visible=true` would lose it."""
     rows = "".join(

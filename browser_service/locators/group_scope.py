@@ -7,8 +7,8 @@ its box lies in a box of another kind: not around it, not a copy of it (same cla
 two meet).
 
 A group with hidden matches keeps them, too (a closed menu, a tab that is not open, a list folded on purpose), unless
-the shown ones are just the number the test counts, or each hidden one was shown on a page kept before one of our own
-actions (``shown_group``).
+the shown ones are just the number the test counts, or each hidden one was itself seen in this very document before one
+of our own actions (``keep_shown``, ``shown_group``). Nothing else is proof: no look, no text, no earlier page.
 
 Referenced by: agent/actions.py, agent/registration.py
 Depends on: locators/css_tokens.py, locators/list_read.py, locators/read_target.py, locators/stability.py
@@ -123,43 +123,68 @@ async def scoped_group(
     return None
 
 
-# null: every match is shown, or none. Else {shown: how many are, proven}: the test counts just those, or each hidden
-# one stood on a page kept before our actions, there with another class or style and not hidden.
-_SHOWN_JS = """
-(matches, {expects, pages}) => {
-    const shows = (e) => e.checkVisibility({visibilityProperty: true});
+_SHOWS_JS = "const shows = (e) => e.checkVisibility({visibilityProperty: true});"
+
+# The elements that show now go into `seen`. Weak: what the page drops is not held.
+_KEEP_SHOWN_JS = f"""
+(seen) => {{
+    {_SHOWS_JS}
+    for (const e of document.querySelectorAll('*')) if (shows(e)) seen.add(e);
+    return seen;
+}}
+"""
+
+# null: every match is shown, or none. Else {shown: how many are, proven}: the test counts just those, or what hides
+# each hidden one was seen before our actions.
+_SHOWN_JS = f"""
+(matches, {{expects, seen}}) => {{
+    {_SHOWS_JS}
     const hidden = matches.filter((e) => !shows(e)), shown = matches.length - hidden.length;
     if (!hidden.length || !shown) return null;
-    if (shown === expects) return {shown, proven: true};
+    if (shown === expects) return {{shown, proven: true}};
     const hider = (e) => e.parentElement && !shows(e.parentElement) ? hider(e.parentElement) : e;
-    const hiders = [...new Set(hidden.map(hider))], tags = [...new Set(hiders.map((e) => e.localName))];
-    const name = (e) => e.localName + (e.textContent.replace(/\\s+/g, ' ').trim() || e.innerHTML);
-    const look = (e) => [e.getAttribute('class') || '', e.getAttribute('style') || '', e.hidden].join('|');
-    const off = (e) => e && (e.hidden || e.style?.display === 'none' || off(e.parentElement));
-    const kept = pages.map((html) => {
-        const page = new DOMParser().parseFromString(html, 'text/html');
-        return Map.groupBy(tags.flatMap((tag) => [...page.getElementsByTagName(tag)]), name);
-    });
-    const hidSince = (e) => kept.some((page) => page.get(name(e))?.every((was) => !off(was) && look(was) !== look(e)));
-    return {shown, proven: hiders.every(hidSince)};
-}
+    return {{shown, proven: !!seen && hidden.every((e) => seen.has(hider(e)))}};
+}}
 """
 _SHOWN_TIMEOUT_S = 3.0
 SHOWN = " >> visible=true"
 
 
-async def shown_group(
-    root, locator: str, expects: int | None, pages: list[str]
-) -> tuple[str, int] | None:
+async def keep_shown(page, seen=None):
+    """The elements that ``page`` shows now, added to ``seen``, those of the calls before: a set that lives in the
+    page. It ends with its document, so a new page or a reload starts a new one, a new address alone does not. None when
+    the page cannot be read: nothing is proven then. Never raises."""
+    try:
+        if seen is not None and await _is_alive(seen):
+            await asyncio.wait_for(seen.evaluate(_KEEP_SHOWN_JS), _SHOWN_TIMEOUT_S)
+            return seen
+        new = page.evaluate_handle(f"() => ({_KEEP_SHOWN_JS})(new WeakSet())")
+        return await asyncio.wait_for(new, _SHOWN_TIMEOUT_S)
+    except Exception as e:  # noqa: BLE001 — never in the way of the action
+        logger.info(f"   The elements the page shows could not be kept: {type(e).__name__}")
+        return None
+
+
+async def _is_alive(seen) -> bool:
+    """Is the document of ``seen`` still the page's?"""
+    try:
+        return await asyncio.wait_for(seen.evaluate("() => true"), _SHOWN_TIMEOUT_S)
+    except Exception:
+        return False
+
+
+async def shown_group(root, locator: str, expects: int | None, seen=None) -> tuple[str, int] | None:
     """(the address of the shown ones of a group, how many it finds), or None: ``locator`` stands.
 
     ``root``: the page or the frame ``locator`` (without a frame hop) is counted in. ``expects``: the number of
-    elements the test counts. ``pages``: the HTML kept before each of our actions. Never raises.
-    shortcut: a row that a filter hides by a class of the table around it has kept its own look, so it stays in the
-    group; upgrade when a real page shows it."""
+    elements the test counts. ``seen``: what ``keep_shown`` gave before our actions. Never raises.
+    shortcut: rows that a page draws anew and hides at once were not seen, so they stay in the group; upgrade when a
+    real page shows it."""
+    if seen is not None and not await _is_alive(seen):
+        seen = None
     try:
         found = await asyncio.wait_for(
-            root.locator(locator).evaluate_all(_SHOWN_JS, {"expects": expects, "pages": pages}),
+            root.locator(locator).evaluate_all(_SHOWN_JS, {"expects": expects, "seen": seen}),
             _SHOWN_TIMEOUT_S,
         )
         if not found:

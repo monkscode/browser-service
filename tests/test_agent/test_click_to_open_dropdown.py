@@ -29,6 +29,7 @@ from playwright.async_api import async_playwright
 from browser_service.agent.registration import (
     _do_interaction,
     _do_interaction_playwright,
+    _option_in_opened,
     _record_tier_step,
 )
 
@@ -497,6 +498,38 @@ async def test_a_scope_lost_after_the_list_opened_leaves_the_step_to_the_click_t
     assert record_out["outcome"] == "nothing_opened"
     assert status == "auto_ok" and "(click-to-open, exact)" in note, note
     assert await page.evaluate("() => window.__picks") == ["ship:Germany"]
+
+
+@pytest.mark.parametrize("value, how", [("Rio", "exact"), ("Ri", 2), ("Oslo", 0)])
+async def test_lists_that_change_places_are_not_mixed_up(page, value, how):
+    """The page moves its lists all the time. The option comes from the list the click opened, never from the one that
+    stood open before, also when that one holds the only such option."""
+    await page.set_content(
+        "<div><ul id=old role=listbox><li role=option>Rio</li><li role=option>Oslo</li></ul></div>"
+    )
+    before = await page.locator("#old").element_handles()
+    await page.evaluate("""() => {
+        const own = old.cloneNode(true);
+        own.id = 'own';
+        own.lastElementChild.textContent = 'Riga';
+        old.after(own);
+        setInterval(() => old.parentNode.append(old.parentNode.firstElementChild), 1);
+    }""")
+    for _ in range(1 if how != "exact" else 20):
+        option, said = await _option_in_opened(page, before, value)
+        assert said == how
+        if option:
+            assert await option.evaluate("(o) => o.parentElement.id") == "own"
+
+
+async def test_an_option_a_web_component_draws_is_in_its_list(page):
+    await page.set_content("<div id=at></div>")
+    await page.evaluate("""() => {
+        at.innerHTML = '<ul role=listbox style=display:block><li role=option><x-text></x-text></li></ul>';
+        at.querySelector('x-text').attachShadow({mode: 'open'}).innerHTML = '<b>Rio</b>';
+    }""")
+    option, how = await _option_in_opened(page, [], "Rio")
+    assert how == "exact" and await option.inner_text() == "Rio"
 
 
 async def test_a_non_select_step_value_is_not_normalised(page):

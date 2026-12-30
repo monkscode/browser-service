@@ -14,7 +14,7 @@ from playwright.async_api import async_playwright
 from browser_service.agent.actions import find_unique_locator_action
 from browser_service.locators.click_target import ELEMENT_DATA_JS
 from browser_service.locators.css_tokens import robot_safe
-from browser_service.locators.pointed_address import _own_candidates, _shows_words
+from browser_service.locators.pointed_address import _own_candidates, _shows_words, _text_at
 from tests.test_locators.live_ship import NUMBER, POINT, ship
 
 pytestmark = [pytest.mark.integration, pytest.mark.fixture]
@@ -559,3 +559,19 @@ def test_every_address_is_one_robot_leaves_alone(value):
 def test_words_that_are_only_signs_are_compared_as_they_stand():
     assert _shows_words(_facts(texts=["+"] + [""] * 6), "+")
     assert not _shows_words(_facts(texts=["-"] + [""] * 6), "+")
+
+
+async def test_texts_that_change_places_are_not_mixed_up():
+    """The page moves its cells all the time: the text at the point is the one that lies there."""
+    cell = "<div class=c style='position:absolute;left:{}px;width:90px;height:40px'><i style=pointer-events:none>9.99</i></div>"
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=True)
+        try:
+            page = await browser.new_page()
+            await page.set_content(f"<div id=all>{cell.format(0)}{cell.format(300)}</div>")
+            await page.evaluate("() => { setInterval(() => all.append(all.firstElementChild), 1) }")
+            for _ in range(20):
+                at = await _text_at(page, page, None, "9.99", (310, 15))
+                assert (await at.bounding_box())["x"] >= 300
+        finally:
+            await browser.close()

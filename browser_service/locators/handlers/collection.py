@@ -265,7 +265,9 @@ _WALK_TO_COLLECTION_JS = """
                     (tag !== 'tr' || s.querySelector('td')));  // a heading row is no item
                 if (!lone && structural && !beside.length) {
                     lone = current;
-                    isAlike = (e) => meaningful.every(c => e.classList.contains(c));
+                    const byRole = tag !== 'tr' && tag !== 'li';
+                    isAlike = (e) => meaningful.every(c => e.classList.contains(c)) &&
+                        (!byRole || e.getAttribute('role') === role);
                 }
                 continue;
             }

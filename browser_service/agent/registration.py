@@ -72,12 +72,13 @@ from browser_service.locators.action_fit import (
     READ_ACTIONS,
 )
 from browser_service.locators.frame_locator import (
+    FRAME_SEPARATOR,
     add_frame,
     frame_root,
     frame_selector,
     strip_frame,
 )
-from browser_service.locators.group_scope import SHOWN, shown_group, with_scope
+from browser_service.locators.group_scope import SHOWN, keep_shown, shown_group, with_scope
 from browser_service.locators.hidden_value import (
     HIDES_VALUE_JS,
     SECRET_MARK,
@@ -346,6 +347,54 @@ def _dom_node_text(dom_node) -> str:
     return ""
 
 
+_FRAME_TAGS = ("iframe", "frame")
+
+
+def _document_of(node):
+    """The document that ``node`` stands in, in browser-use's own tree: the parent of a document is the frame it is
+    shown in. None when the parents do not lead to one (a test's node)."""
+    above = getattr(node, "parent_node", None)
+    while isinstance(name := getattr(above, "node_name", None), str) and name != "#document":
+        above = getattr(above, "parent_node", None)
+    return above if name == "#document" else None
+
+
+def _frame_hop(frame, indexed=()) -> tuple[str, int]:
+    """The selector of a frame in its own document, and its place among the frames of its tag there. All of them
+    count, also those the agent is not shown; those in a closed shadow root last, no address reaches them.
+    ``indexed``: the frames to count when the tree does not say."""
+    tag, document = frame.node_name.lower(), _document_of(frame)
+    alike = [] if document else [o for o in indexed if o.node_name.lower() == tag]
+    todo: list = [document] if document else []
+    closed: list = []
+    while todo or closed:
+        node = (todo or closed).pop()
+        if node.node_name.lower() == tag:
+            alike.append(node)
+        for root in reversed(node.shadow_roots or ()):
+            (closed if root.shadow_root_type == "closed" else todo).append(root)
+        todo += reversed(node.children_nodes or ())
+    at = [o is frame for o in alike].index(True)
+    attrs = [getattr(o, "attributes", None) or {} for o in alike]
+    return frame_selector(attrs[at], attrs[:at] + attrs[at + 1 :], at, tag), at
+
+
+def _home_of(node) -> tuple[str, Any] | None:
+    """The hops to the document a numbered ``node`` stands in ("" for the page itself), and that document; of a
+    frame, the document in it. None when browser-use's tree does not say: then the point decides."""
+    document = _document_of(node)
+    if document is None:
+        return None
+    is_frame = node.node_name.lower() in _FRAME_TAGS
+    home, hops = document, []
+    if is_frame:
+        home, hops = node.content_document, [_frame_hop(node)[0]]
+    while (frame := document.parent_node) is not None:
+        hops.insert(0, _frame_hop(frame)[0])
+        document = _document_of(frame)
+    return FRAME_SEPARATOR.join(hops), home
+
+
 def _detect_iframe_context(selector_map, coords: tuple) -> tuple:
     """
     Detect if element coordinates are inside an iframe's bounding box.
@@ -366,19 +415,15 @@ def _detect_iframe_context(selector_map, coords: tuple) -> tuple:
 
     x, y = coords
 
-    def _attrs_of(node) -> dict:
-        return node.attributes if hasattr(node, "attributes") else {}
-
-    # Collect iframes first (selector_map order = ordinal parity with the
-    # pre-G6 behavior) so title/class uniqueness can be checked against
-    # the other iframes browser-use indexed.
-    # A <frame> of a frameset is one too (bs #92).
-    # shortcut: the outermost frame at the point is the answer; a call with a number goes on from it to the
-    # frame its element is in (named_pick.innermost_frame), one without a number is not found by its point.
+    # A <frame> of a frameset is one too (bs #92). One hop names a frame of the page itself, never one in a frame.
+    # shortcut: a call without a number, pointed into a frame of that frame, is not found by its point; one with a
+    # number does not come here (_home_of).
     iframes = [
         elem
         for elem in selector_map.values()
-        if hasattr(elem, "node_name") and elem.node_name.lower() in ("iframe", "frame")
+        if hasattr(elem, "node_name")
+        and elem.node_name.lower() in _FRAME_TAGS
+        and getattr(_document_of(elem), "parent_node", None) is None
     ]
 
     for elem in iframes:
@@ -389,12 +434,8 @@ def _detect_iframe_context(selector_map, coords: tuple) -> tuple:
         if not (pos.x <= x <= pos.x + pos.width and pos.y <= y <= pos.y + pos.height):
             continue
 
-        attrs, tag = _attrs_of(elem), elem.node_name.lower()
-        alike = [o for o in iframes if o.node_name.lower() == tag]
-        iframe_ordinal = alike.index(elem)
-        iframe_locator = frame_selector(
-            attrs, [_attrs_of(o) for o in alike if o is not elem], iframe_ordinal, tag
-        )
+        iframe_locator, iframe_ordinal = _frame_hop(elem, iframes)
+        attrs = getattr(elem, "attributes", None) or {}
         logger.info(f"🖼️ IFRAME DETECTED: Element at ({x}, {y}) is inside {iframe_locator}")
         names = (attrs.get("id"), attrs.get("name"), (attrs.get("title") or "").strip())
         identifier = next(filter(None, names), str(iframe_ordinal))
@@ -539,14 +580,17 @@ def _find_smallest_containing_element(selector_map, coords, viewport_area, skip_
 
 
 async def _index_against_point(
-    active_page, selector_map, indexed_data, centre, point, text, viewport_area
+    active_page, selector_map, indexed_data, centre, point, text, viewport_area, home=None
 ) -> tuple[Optional[str], Optional[int]]:
     """``index_or_point`` for one call: its verdict and, for "both", the pointed element's own number
-    when it has one. ``centre``: the middle of the numbered element's box. Two documents (one of them
-    in a frame) or a page that cannot be read: the number stands. Never raises."""
+    when it has one. ``centre``: the middle of the numbered element's box, for its frame when its
+    ``home`` (``_home_of``) is not known. Two documents (one of them in a frame) or a page that cannot
+    be read: the number stands. Never raises."""
     try:
         frame = _detect_iframe_context(selector_map, point)[0]
-        if frame != _detect_iframe_context(selector_map, centre)[0]:
+        if (frame or "") != (
+            home[0] if home else _detect_iframe_context(selector_map, centre)[0] or ""
+        ):
             return None, None
         root = frame_root(active_page, frame)
         numbered = root.locator(f"xpath={indexed_data['xpath']}")
@@ -1114,10 +1158,14 @@ _RECORD_REFUSED = {
 }
 
 
-# The lists the click opened, the outermost ones: one inside another holds the same options.
-_OPENED_JS = """(els, before) => {
-    const ours = els.filter((e) => !before.includes(e));
-    return ours.filter((e) => !ours.some((o) => o !== e && o.contains(e))).map((e) => els.indexOf(e));
+# Of the lists that show now, the click opened those not in `before`; the outermost ones: one inside another holds the
+# same options. [how many, the places of the options that stand in one]. One look at the elements themselves: a list
+# found again by its place may be another one by then.
+_OPENED_JS = """(_, [lists, before, options]) => {
+    const inside = (e, box) => box.contains(e) || !!e.getRootNode().host && inside(e.getRootNode().host, box);
+    const ours = lists.filter((e) => !before.includes(e));
+    const opened = ours.filter((e) => !ours.some((o) => o !== e && o.contains(e)));
+    return [opened.length, options.flatMap((e, i) => opened.some((o) => o !== e && inside(e, o)) ? [i] : [])];
 }"""
 
 
@@ -1131,18 +1179,15 @@ async def _option_in_opened(scope, before: list, value: str):
     until = time.monotonic() + TOTAL_S
     while True:
         late = time.monotonic() >= until
-        opened = [lists.nth(i) for i in await lists.evaluate_all(_OPENED_JS, before)]
         for how in ("exact", "partial") if late else ("exact",):
-            options = [
-                option
-                for each in opened
-                for option in await each.get_by_text(value, exact=how == "exact")
-                .filter(visible=True)
-                .element_handles()
-            ]
-            if options:
-                one = len(options) == 1 or (how == "exact" and len(opened) == 1)
-                return (options[0], how) if one else (None, len(options))
+            texts = scope.get_by_text(value, exact=how == "exact").filter(visible=True)
+            options, shown = await texts.element_handles(), await lists.element_handles()
+            if not options:
+                continue
+            opened, ours = await options[0].evaluate(_OPENED_JS, [shown, before, options])
+            if ours:
+                one = len(ours) == 1 or (how == "exact" and opened == 1)
+                return (options[ours[0]], how) if one else (None, len(ours))
         if late:
             return None, 0
         await asyncio.sleep(POLL_S)
@@ -2293,6 +2338,8 @@ def register_custom_actions(
         # was performed and no page was kept), and the reads flagged so far. A re-query of a
         # read REPLACES its earlier result, so a flag must live here, not only in the result.
         _kept_pages: list = []
+        # tab -> the elements its page has shown before our actions (group_scope.keep_shown)
+        _shown_before: dict = {}
         _came_back_flagged: set = set()
 
         # The element of the latest call: its step may open a dialog, and so may what the agent does after it.
@@ -2583,9 +2630,10 @@ def register_custom_actions(
             box = node.absolute_position
             centre = (int(box.x + box.width / 2), int(box.y + box.height / 2))
             data = {**_extract_dom_node_attributes(node), "textContent": _dom_node_text(node)}
+            if home := _home_of(node):
+                return data, centre, home[0] or None
             elements = await browser_use_link.all_elements(browser_session)
-            frame = _detect_iframe_context(elements, centre)[0]
-            return data, centre, frame
+            return data, centre, _detect_iframe_context(elements, centre)[0]
 
         _run_action = tools.registry.execute_action
 
@@ -2677,6 +2725,7 @@ def register_custom_actions(
                 # 3. Much higher accuracy for locator generation
 
                 element_data_from_index = None
+                _home = None  # the numbered element's own frame and document (_home_of)
                 confirmed_coords = None
                 selector_map = (
                     None  # Will be populated either from element_index lookup or CDP fallback
@@ -2733,6 +2782,7 @@ def register_custom_actions(
                             element_data_from_index = _extract_dom_node_attributes(dom_node)
 
                             element_data_from_index["textContent"] = _dom_node_text(dom_node)
+                            _home = _home_of(dom_node)
 
                             # Get confirmed coordinates from bounding box
                             if (
@@ -2878,6 +2928,7 @@ def register_custom_actions(
                         (scaled_x, scaled_y),
                         params.expected_text,
                         viewport_w * viewport_h,
+                        _home,
                     )
                     if _means == "point":
                         logger.info(
@@ -2890,7 +2941,7 @@ def register_custom_actions(
                             f"used instead. "
                         )
                         params = params.model_copy(update={"element_index": None})
-                        element_data_from_index = confirmed_coords = None
+                        element_data_from_index = confirmed_coords = _home = None
                     elif _means == "both":
                         _named = (
                             f", [{_other}] <{selector_map[_other].node_name.lower()}>"
@@ -3027,7 +3078,11 @@ def register_custom_actions(
                 iframe_context = None
                 frame_box_swapped = False
                 if selector_map:
-                    iframe_context, _ = _detect_iframe_context(selector_map, (final_x, final_y))
+                    # A numbered element is in its own frame, whatever lies over its middle.
+                    if _home:
+                        iframe_context = _home[0] or None
+                    else:
+                        iframe_context, _ = _detect_iframe_context(selector_map, (final_x, final_y))
                     if iframe_context:
                         logger.info(f"   Element will be searched inside iframe: {iframe_context}")
 
@@ -3058,7 +3113,18 @@ def register_custom_actions(
                             if selector_map:
                                 viewport_area = viewport_w * viewport_h
                                 idx, dom_node = _find_smallest_containing_element(
-                                    selector_map,
+                                    {
+                                        i: node
+                                        for i, node in selector_map.items()
+                                        if not _home
+                                        or node.node_name.lower() not in _FRAME_TAGS
+                                        and _document_of(node) is _home[1]
+                                        and (
+                                            i == params.element_index
+                                            or indexed
+                                            and indexed["tagName"] in _FRAME_TAGS
+                                        )
+                                    },
                                     (final_x, final_y),
                                     viewport_area,
                                     skip_tag="FRAME"
@@ -3102,8 +3168,13 @@ def register_custom_actions(
                             logger.warning(f"   ⚠️ Element lookup failed: {e}")
                             logger.debug("   Full error:", exc_info=True)
 
-                # The numbered element may lie in a frame of that frame (j02): the search goes there.
-                if iframe_context and indexed and indexed["tagName"] not in ("iframe", "frame"):
+                # Where the tree does not say (_home), the numbered element may lie in a frame of that frame (j02).
+                if (
+                    iframe_context
+                    and not _home
+                    and indexed
+                    and indexed["tagName"] not in _FRAME_TAGS
+                ):
                     iframe_context = await named_pick.innermost_frame(
                         active_page, iframe_context, (final_x, final_y), indexed["xpath"]
                     )
@@ -3376,10 +3447,8 @@ def register_custom_actions(
                         frame_root(active_page, iframe_context),
                         strip_frame(result["best_locator"], iframe_context),
                         (_step or {}).get("expects_count"),
-                        # a frame's own page is not kept
-                        []
-                        if iframe_context
-                        else [html for tab, html in _kept_pages if html and tab == _tab],
+                        # a frame's own elements are not kept
+                        None if iframe_context else _shown_before.get(_tab),
                     )
                     if _shown_only:
                         _only, _many = _shown_only
@@ -3954,6 +4023,10 @@ def register_custom_actions(
                                 for eid, spec in _element_specs.items()
                             )
                             _html = await snapshot_html(active_page) if _read_remains else None
+                            if _read_remains:
+                                _shown_before[_tab] = await keep_shown(
+                                    active_page, _shown_before.get(_tab)
+                                )
                             _f1_html = _html
                             _f1_pending = (
                                 params.element_id if _html is not None else None,

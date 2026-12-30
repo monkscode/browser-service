@@ -409,17 +409,7 @@ async def pointed_target_or_raise(
         try:
             node = root.locator(f"xpath={xpath}")
             if await node.count():  # an svg or shadow path never resolves: do not wait for it
-                target = await _kept(await node.element_handle(timeout=XPATH_TIMEOUT_MS))
-                # The number may name an element of a frame inside this one: its path starts anew there and
-                # finds another element here (bs #92).
-                if target and iframe_context and point is not None:
-                    hit = await hit_at(page, iframe_context, point)
-                    if hit and await hit.evaluate(
-                        "(h, t) => ['iframe', 'frame'].includes(h.localName) && !t.contains(h)",
-                        target,
-                    ):
-                        return None
-                return target
+                return await _kept(await node.element_handle(timeout=XPATH_TIMEOUT_MS))
         except Exception:  # unresolvable xpath (svg, shadow, re-render): the point decides
             pass
     return None if point is None else await _hit_at(page, iframe_context, point)

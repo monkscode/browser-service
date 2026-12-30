@@ -311,7 +311,8 @@ async def _frame_path(frame) -> str | None:
 
 async def innermost_frame(page, path, point, xpath) -> str:
     """The hops to the frame that holds the element at ``point`` with that ``xpath``: ``path``, or a frame in it.
-    An element of ``path`` itself that is around a frame there stays in ``path``."""
+    An element of ``path`` itself that is around a frame there stays in ``path``. Only for a node whose parents do not
+    say its frame (registration._home_of): a frame that lies over the element looks the same from here."""
     try:
         while (hit := await hit_at(page, path, point)) and (frame := await hit.content_frame()):
             own = frame_root(page, path).locator(f"xpath={xpath}")

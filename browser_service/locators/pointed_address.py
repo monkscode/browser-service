@@ -119,7 +119,7 @@ _EXACT_JS = "(all, t) => [all.some((e) => t.contains(e)), all.some((e) => !t.con
 
 # The places of those that are seen at the point, in or around the element the page names there.
 _HOLDS_POINT_JS = f"""
-(all, {{hit, dx, dy}}) => {{
+(hit, {{all, dx, dy}}) => {{
     {PAINTED_JS}
     const box = hit.getBoundingClientRect(), x = box.left + dx, y = box.top + dy;
     const holds = (r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
@@ -480,11 +480,11 @@ async def _text_at(page, ctx, frame: str | None, text: str, point: tuple[float, 
     try:
         hit = await hit_at(page, frame, point)
         box = await hit.bounding_box()
-        shown = ctx.get_by_text(text, exact=True).filter(visible=True)
+        shown = await ctx.get_by_text(text, exact=True).filter(visible=True).element_handles()
         # from the corner of the hit: in a frame the point is not in its page's own pixels
-        at = {"hit": hit, "dx": point[0] - box["x"], "dy": point[1] - box["y"]}
-        held = await shown.evaluate_all(_HOLDS_POINT_JS, at)
-        return await shown.nth(held[0]).element_handle(timeout=1000) if len(held) == 1 else None
+        at = {"all": shown, "dx": point[0] - box["x"], "dy": point[1] - box["y"]}
+        held = await hit.evaluate(_HOLDS_POINT_JS, at)
+        return shown[held[0]] if len(held) == 1 else None
     except Exception:
         return None
 

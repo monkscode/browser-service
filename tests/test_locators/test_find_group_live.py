@@ -264,6 +264,28 @@ async def test_a_badge_only_one_card_has_is_no_group(page):
     assert (result["best_locator"], result["count"]) == (".shop > div.card", 3)
 
 
+ITEM = "<div role=listitem><a href=#>{}</a></div>"
+
+
+@pytest.mark.parametrize(
+    "card, listed",
+    [
+        (f"<div class=card><div role=list>{ITEM}</div><div>£5</div></div>", ".shop > div.card"),
+        # the other cards hold two items or none of that role: no part that each card has
+        (None, '[role="listitem"]'),
+    ],
+    ids=["one-in-each", "only-here"],
+)
+async def test_a_lone_item_known_by_its_role_is_compared_by_its_role(page, card, listed):
+    other = "<div class=card><div>{}</div><div>£5</div></div>"
+    first = f"<div class=card><div role=list>{ITEM}</div></div>"
+    cards = "".join((card or (other if i else first)).format(n) for i, n in enumerate(NAMES))
+    if card is None:
+        cards += f"<div role=list>{ITEM.format('Dee')}</div>"
+    result = await _find(page, f"<div class=shop>{cards}</div>", "a", None, "all people")
+    assert result["best_locator"] == listed
+
+
 async def test_the_rows_stay_the_group_for_a_lone_item_inside_one(page):
     """Only the first person has one tag, the others have two or none: the rows are the rows."""
     tags = ("<li><a href=#>new</a></li>", "<li>old</li><li>big</li>", "")

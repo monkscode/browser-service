@@ -23,10 +23,18 @@ PAGES = {
     "/left": PANE.format("Left"),
     "/right": PANE.format("Right"),
     # a frame, and an iframe, whose page holds an iframe: each page has a button at the same path
-    "/deep": "<frameset cols='50%,50%'><frame name=main src=/host><frame name=side src=/left></frameset>",
+    "/deep": "<frameset cols='50%,50%'><frame name=main src=/host><frame name=side src=/side></frameset>",
     "/deep-iframe": "<iframe name=main width=900 height=900 src=/host></iframe>",
     "/host": "<body><button id=other>Other</button><br><iframe width=400 height=200 src=/in></iframe></body>",
-    "/in": "<body><button id=ping>Ping</button></body>",
+    "/side": "<body>Side</body>",
+    "/deep-twin": "<iframe name=main width=900 height=900 src=/host-twin></iframe>",
+    "/host-twin": "<body><button id=other>Ping</button><br><iframe width=400 height=200 src=/in></iframe></body>",
+    "/deep-icon": "<iframe name=main width=900 height=900 src=/host-icon></iframe>",
+    "/host-icon": "<body><button id=other>Close</button><br><iframe width=400 height=200 src=/icon></iframe></body>",
+    "/icon": "<body><button id=ping aria-label=Close onclick=\"this.textContent='In done'\">x</button></body>",
+    "/deep-box": "<iframe name=main width=900 height=900 src=/box></iframe>",
+    "/box": "<body><div id=box style='width:440px;padding:9px'>Card<iframe width=400 height=200 src=/in></iframe></div></body>",
+    "/in": "<body><button id=ping onclick=\"this.textContent='In done'\">Ping</button></body>",
 }
 
 
@@ -87,18 +95,63 @@ class _Deep(Service):
         return root.locator(inner).first
 
 
-@pytest.mark.parametrize("path, tag", [("/deep", "frame"), ("/deep-iframe", "iframe")])
-async def test_a_number_in_a_frame_of_a_frame_is_no_element_of_the_outer_one(path, tag):
+async def _two_frames_down(page, tag, inner="#ping", verdict="match", **more):
+    """The service, its answer, and what the two buttons say after a click by the number of ``inner``."""
     main = f"{tag}[name='main']"
+    index = {7: f"{main} >>> iframe >>> {inner}", 20: main, 21: f"{main} >>> iframe"}
+    step = {"id": "elem_1", "description": "the one", "action": "click"}
+    service = _Deep(page, [step], index=index, verdicts=[verdict])
+    result = await service.call(index[7], element_index=7, **more)
+    says = [
+        await service.find(at).inner_text()
+        for at in (f"{main} >>> iframe >>> #ping", f"{main} >>> #other")
+    ]
+    return service, result, says
+
+
+@pytest.mark.parametrize(
+    "path, tag, text",
+    [
+        ("/deep", "frame", "Ping"),
+        ("/deep-iframe", "iframe", "Ping"),
+        ("/deep-iframe", "iframe", None),
+        ("/deep-twin", "iframe", "Ping"),  # the words stand on the button around its frame too
+    ],
+)
+async def test_a_number_in_a_frame_of_a_frame_is_the_element_there(path, tag, text):
+    """j02, 30 Dec 2026: refused, "a frame inside a frame is not supported"; the model gave up."""
     async with _pages(path) as page:
-        index = {7: f"{main} >>> iframe >>> #ping", 8: f"{main} >>> #other"}
-        index |= {20: main, 21: f"{main} >>> iframe"}
-        for number, want in ((7, None), (8, f'{tag}[name="main"] >>> #other')):
-            step = {"id": "elem_1", "description": "the one", "action": "click"}
-            result = await _Deep(page, [step], index=index).call(
-                index[number], element_index=number
-            )
-            assert shipped(result) == want
+        other = await page.frame_locator(f"{tag}[name='main']").locator("#other").inner_text()
+        more = {"expected_text": text} if text else {}
+        _, result, says = await _two_frames_down(page, tag, **more)
+        assert shipped(result) == f'{tag}[name="main"] >>> iframe >> nth=0 >>> #ping', result.error
+        assert says == ["In done", other]
+
+
+async def test_the_words_of_another_button_do_not_move_it():
+    """An icon two frames down is numbered; its label is the text of a button around its frame."""
+    async with _pages("/deep-icon") as page:
+        service, result, says = await _two_frames_down(page, "iframe", expected_text="Close")
+        assert shipped(result) == 'iframe[name="main"] >>> iframe >> nth=0 >>> #ping'
+        assert says == ["In done", "Close"] and service.asked[0]["id"] == "ping"
+
+
+@pytest.mark.parametrize("text, verdict, asked", [("Ping", "mismatch", 1), ("Pong", "match", 0)])
+async def test_other_words_or_the_checker_still_refuse_it(text, verdict, asked):
+    async with _pages("/deep-iframe") as page:
+        service, result, says = await _two_frames_down(
+            page, "iframe", verdict=verdict, expected_text=text
+        )
+        assert not found(result) and len(service.asked) == asked
+        assert says == ["Ping", "Other"]
+
+
+async def test_a_box_around_a_frame_stays_in_its_own_frame():
+    async with _pages("/deep-box") as page:
+        index = {7: "iframe[name='main'] >>> #box", 20: "iframe[name='main']"}
+        step = {"id": "elem_1", "description": "the one", "action": "click"}
+        result = await _Deep(page, [step], index=index).call(index[7], element_index=7)
+        assert shipped(result) == 'iframe[name="main"] >>> #box'
 
 
 async def test_the_frame_itself_is_never_the_answer():

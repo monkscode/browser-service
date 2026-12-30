@@ -373,8 +373,8 @@ def _detect_iframe_context(selector_map, coords: tuple) -> tuple:
     # pre-G6 behavior) so title/class uniqueness can be checked against
     # the other iframes browser-use indexed.
     # A <frame> of a frameset is one too (bs #92).
-    # shortcut: the outermost frame at the point is the answer, so a frame in a frame is not entered here
-    # (not found); upgrade when a real page needs a click by number there.
+    # shortcut: the outermost frame at the point is the answer; a call with a number goes on from it to the
+    # frame its element is in (named_pick.innermost_frame), one without a number is not found by its point.
     iframes = [
         elem
         for elem in selector_map.values()
@@ -3101,6 +3101,12 @@ def register_custom_actions(
                         except Exception as e:
                             logger.warning(f"   ⚠️ Element lookup failed: {e}")
                             logger.debug("   Full error:", exc_info=True)
+
+                # The numbered element may lie in a frame of that frame (j02): the search goes there.
+                if iframe_context and indexed and indexed["tagName"] not in ("iframe", "frame"):
+                    iframe_context = await named_pick.innermost_frame(
+                        active_page, iframe_context, (final_x, final_y), indexed["xpath"]
+                    )
 
                 # Point-then-prove D1: for a performed or read step an index-less smallest box
                 # (STEP A or the frame lookup) stands only when it IS the element under the

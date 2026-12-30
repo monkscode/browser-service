@@ -48,6 +48,7 @@ from browser_service.locators.frame_locator import (
 from browser_service.locators.handlers.base import build_locator_result
 from browser_service.locators.hidden_value import HIDES_VALUE_JS
 from browser_service.locators.list_read import _COLUMN_RE, _ONE_IN_EACH_JS, _moved
+from browser_service.locators.pointed_identity import hit_at
 from browser_service.locators.read_target import (
     STRUCTURAL_CANDIDATES_JS,
     _unique_same,
@@ -306,6 +307,22 @@ async def _frame_path(frame) -> str | None:
         hops.insert(0, hop)
         frame = outer
     return FRAME_SEPARATOR.join(hops)
+
+
+async def innermost_frame(page, path, point, xpath) -> str:
+    """The hops to the frame that holds the element at ``point`` with that ``xpath``: ``path``, or a frame in it.
+    An element of ``path`` itself that is around a frame there stays in ``path``."""
+    try:
+        while (hit := await hit_at(page, path, point)) and (frame := await hit.content_frame()):
+            own = frame_root(page, path).locator(f"xpath={xpath}")
+            if await own.evaluate_all("(els, hit) => els.some((e) => e.contains(hit))", hit):
+                break
+            if not (inner := await _frame_path(frame)):
+                break
+            path = inner
+    except Exception as e:  # noqa: BLE001 — a frame that cannot be read: the search says so
+        logger.info(f"   The frames under {point} could not be read: {type(e).__name__}")
+    return path
 
 
 async def _read_result(root, frame, handle, path, text, result) -> dict | None:

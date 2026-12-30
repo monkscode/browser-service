@@ -23,6 +23,13 @@ from browser_service.locators.group_scope import names_one_box
         "table rows in the web tables grid",
         "the visible rows inside the table grid in the main content area",
         "the cell in the first row and second column of the first table (Table 1)",
+        "the product results grid or list",
+        "all rows of the results table with all columns",
+        "the results table with every column",
+        "all rows of the results table showing all orders",
+        "all rows in the table that match both filters",
+        "each table cell in the results table",
+        "every list entry in the todo list",
     ],
 )
 def test_one(words):
@@ -46,6 +53,8 @@ def test_one(words):
         "all rows of all tables in the grid",
         "all rows of the first table and every other table",
         "all rows of the first table and the second table",
+        "the rows in the first and second table",
+        "rows in the users and orders table",
         "all rows of the table in each section",
         "all items of the list on every card",
         "every table row on the page",

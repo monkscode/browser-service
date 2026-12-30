@@ -23,15 +23,16 @@ logger = logging.getLogger(__name__)
 # "the results table" and "in Table 1" name one box: an opening word, then plain words up to the noun. "every row
 # of the table" does too; "every table row on the page", "all links" and "all rows per table" name none.
 _OPENS = r"(?:the|this|that|of|in|on|from|inside|within)"
-_PLAIN = rf"(?:(?!(?:{_OPENS}|an?|each|every|any|all|both|either|per)\b)[^\s,;:.()]+\s+)*"
+_PLAIN = rf"(?:(?!(?:{_OPENS}|an?|each|every|any|all|both|either|per|and)\b)[^\s,;:.()]+\s+)*"
 _BOX = r"(?:list|table|grid|listbox)\b(?!\s+(?:rows?|items?)\b)"
 _ONE_BOX_RE = re.compile(rf"\b{_OPENS}\s+{_PLAIN}{_BOX}(?!\s+of\b)", re.I)
-# ... and these speak of more than one: "every table", "all tables" (not "the web tables grid"), "the table in
-# each section", "the first table and the second table".
+# ... and these speak of more than one: "every table" (not "each table cell"), "all tables" (not "the web tables
+# grid"), "the table in each section" (not "the table with all columns"), "the first table and the second table".
 _MORE_BOXES_RE = re.compile(
-    rf"\b(?:each|every|any|both|either|per)\s+{_PLAIN}{_BOX}"
+    rf"\b(?:each|every|any|both|either|per)\s+{_PLAIN}{_BOX}(?!\s+(?!(?:{_OPENS}|and|or)\b)\w)"
     rf"|\b(?:lists|tables|grids|listboxes)\b(?!\s+{_BOX})"
-    rf"|\b{_BOX}(?!\s+of\s+all\b)[^,;:.()]*\b(?:each|every|any|all|both|per|and\s+(?:the\s+)?{_PLAIN}{_BOX})\b",
+    rf"|\b{_BOX}(?!\s+of\s+all\b)[^,;:.()]*\b(?:(?:in|on|of|for|from|under|inside|within|and)\s+"
+    rf"(?:each|every|any|all|both)|per|and\s+(?:the\s+)?{_PLAIN}{_BOX})\b",
     re.I,
 )
 

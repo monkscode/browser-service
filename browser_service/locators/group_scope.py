@@ -152,8 +152,8 @@ SHOWN = " >> visible=true"
 
 async def keep_shown(page, seen=None):
     """The elements that ``page`` shows now, added to ``seen``, those of the calls before: a set that lives in the
-    page. It ends with its document, so a new page or a reload starts a new one, a new address alone does not. None when
-    the page cannot be read: nothing is proven then. Never raises."""
+    page. It ends with its document, so a new page or a reload starts a new one, a new address alone does not. When the
+    page cannot be read, ``seen`` as it was: what it holds was shown. Never raises."""
     try:
         if seen is not None and await _is_alive(seen):
             await asyncio.wait_for(seen.evaluate(_KEEP_SHOWN_JS), _SHOWN_TIMEOUT_S)
@@ -162,7 +162,7 @@ async def keep_shown(page, seen=None):
         return await asyncio.wait_for(new, _SHOWN_TIMEOUT_S)
     except Exception as e:  # noqa: BLE001 — never in the way of the action
         logger.info(f"   The elements the page shows could not be kept: {type(e).__name__}")
-        return None
+        return seen
 
 
 async def _is_alive(seen) -> bool:

@@ -294,6 +294,14 @@ async def test_the_rows_stay_the_group_for_a_lone_item_inside_one(page):
     assert (result["best_locator"], result["count"]) == ("tbody > tr", 3)
 
 
+async def test_a_pointed_element_that_cannot_be_looked_up_does_not_stop_the_search(page):
+    """The frame may be gone in that moment: the group is searched without it."""
+    await page.set_content(_table(NAMES, " class=person"))
+    data = {"tagName": "tr", "className": "person", "xpath": "//tr[["}
+    result = await find_group(page, None, data, ROWS)
+    assert (result["locator"], result["count"]) == ("tbody tr", 3)
+
+
 MENU = f"<ul>{_each(('Shoes', 'Bags', 'Hats', 'Belts'), 'li')}</ul>"
 GRID = _each(NAMES, "li", "class='col-xs-6 col-sm-4'")
 COLUMNS = _each(NAMES, "div", "class='col-xs-6 col-sm-4'")

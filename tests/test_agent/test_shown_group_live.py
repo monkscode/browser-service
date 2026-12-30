@@ -10,6 +10,7 @@ Everything runs through the registered action on real pages.
 
 import pytest
 
+from browser_service.locators import group_scope
 from tests.test_agent.page_service import Service, found, open_page, shipped
 
 pytestmark = pytest.mark.integration
@@ -197,6 +198,16 @@ async def test_a_class_of_the_table_that_hides_its_rows_is_a_filter_too():
     async with open_page(html) as page:
         result = await _filtered(page, ".dex > li", ".dex .mew", words="names in the list")
         assert await page.locator(shipped(result)).all_inner_texts() == ["Mew", "Mewtwo"]
+
+
+async def test_a_look_that_fails_keeps_what_was_seen_before(monkeypatch):
+    async with open_page(_table()) as page:
+
+        async def move():
+            monkeypatch.setattr(group_scope, "_KEEP_SHOWN_JS", "() => { throw Error('busy') }")
+
+        result = await _then(page, move, back=True)
+        assert shipped(result) == f".name a{VISIBLE}" and result.metadata["count"] == 2
 
 
 async def _then(page, move, back=None):

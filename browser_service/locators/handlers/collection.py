@@ -120,7 +120,10 @@ async def _find_collection_locator(page, element_data: dict) -> Optional[dict]:
     # the first row of a table without a tbody is its header
     ways = {"tr": ["tbody tr", "table tr:not(:first-child)"], "li": ["ul li", "ol li"]}.get(tag, [])
     xpath = element_data.get("xpath")
-    pointed = await page.locator(f"xpath={xpath}").element_handles() if xpath else []
+    try:
+        pointed = await page.locator(f"xpath={xpath}").element_handles() if xpath else []
+    except Exception:  # its frame went away, say: the group is searched without it
+        pointed = []
     for locator in [*ways, f".{collection_class}"]:
         try:
             count = await page.locator(locator).count()

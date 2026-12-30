@@ -319,6 +319,66 @@ async def test_a_real_row_stays_a_row(name):
         assert await _ask(page, words, at, row_anchor_text=row, **call) == ships
 
 
+# --- the name in the cell beside: the row the agent happens to point at (run c5b309c5) ---
+
+OFFICES = (("Airi Satou", "Accountant", "Tokyo"), ("Bruno Nash", "Engineer", "Tokyo"))
+OFFICE = "office column cell in the table row"
+
+
+def _staff():
+    rows = "".join(f"<tr>{''.join(f'<td>{c}</td>' for c in row)}</tr>" for row in OFFICES)
+    return f"<style>td{{padding:12px}}</style><table class=staff><tbody>{rows}</tbody></table>"
+
+
+@pytest.mark.parametrize("flag", [None, False, True])
+@pytest.mark.parametrize(
+    "said", [None, "office cell in the row with 'Airi Satou'"], ids=["row-text", "in-its-words"]
+)
+async def test_a_name_read_off_the_row_makes_no_row(flag, said):
+    """ "Check that every row shows Tokyo" got the cell of one row, and stayed green for the others."""
+    async with open_page(_staff()) as page:
+        call = {"expected_text": "Tokyo", "is_collection": flag, "said": said}
+        call |= {} if said else {"row_anchor_text": "Airi Satou"}
+        got = await _ask(page, OFFICE, "td:nth-child(3)", **call)
+        assert got[1] == len(OFFICES), got
+        assert "Airi" not in got[0]
+
+
+@pytest.mark.parametrize(
+    "words, row",
+    [
+        ("cells in the row of Airi Satou", "Airi Satou"),
+        ("cells in the first row", "Airi Satou"),
+        ("cells in the row of the Accountant", "Airi Satou"),
+        (OFFICE, "Nobody Here"),
+    ],
+    ids=["named", "counted", "named-by-another-cell", "not-in-the-row"],
+)
+async def test_a_row_the_plan_means_stays(words, row):
+    async with open_page(_staff()) as page:
+        call = {"expected_text": "Tokyo", "row_anchor_text": row}
+        _, count = await _ask(page, words, "td:nth-child(3)", **call)
+        assert count <= 1
+
+
+@pytest.mark.parametrize("flag", [None, True])
+@pytest.mark.parametrize(
+    "words, row",
+    [
+        ("cells in the row of Airi", "Airi Satou"),
+        ("cells in the row for employee Satou", "Airi Satou"),
+        ("cells of the row of order 1001", "#1001"),
+        ("cells in the row of 2 January 2026", "2026-01-02"),
+    ],
+)
+async def test_a_part_of_the_name_names_the_row(words, row, flag):
+    html = _staff().replace("Airi Satou", row)
+    async with open_page(html) as page:
+        call = {"expected_text": "Tokyo", "row_anchor_text": row, "is_collection": flag}
+        got = await _ask(page, words, "td:nth-child(3)", **call)
+        assert got == (f'tr:has-text("{row}") >> td:nth-of-type(3)', 1)
+
+
 # --- what the rule never touches ---
 
 

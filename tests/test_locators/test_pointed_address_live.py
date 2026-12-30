@@ -51,6 +51,25 @@ async def test_what_the_element_alone_has_tells_it_from_its_like(name, by):
     assert await address(html, "main > :first-child", "Open", by=by) == want
 
 
+@pytest.mark.parametrize("by", [NUMBER, POINT])
+@pytest.mark.parametrize("hook", ["data-qa", "data-cy"])
+@pytest.mark.parametrize("tag, action", [("button", "click"), ("input", "input")])
+async def test_a_test_hook_names_an_icon_and_a_field_without_words(hook, tag, action, by):
+    """bs #59: they shipped by their place in the page."""
+    inner = "" if tag == "input" else f"{ICON}</button>"
+    html = "".join(f"<{tag} {hook}={name} class=b>{inner}" for name in ("one", "two"))
+    if by == NUMBER:
+        assert await address(html, f"{tag} >> nth=1", None, action=action) == f'[{hook}="two"]'
+    else:
+        result, same = await ship(html, f"{tag} >> nth=1", None, action=action, by=by)
+        assert not result["found"] or same  # a bare point names nothing: as before
+
+
+async def test_a_test_hook_two_elements_share_is_not_taken():
+    html = "".join(f"<button data-cy=save aria-label={n}>{ICON}</button>" for n in ("One", "Two"))
+    assert await address(html, "button >> nth=1", None) == '[aria-label="Two"]'
+
+
 async def test_a_picture_is_named_by_its_alt_text_and_so_is_the_link_around_it():
     html = "<img alt=Chart width=50 height=50><img alt=Logo width=50 height=50>"
     assert await address(html, "img >> nth=1", "Logo", by=POINT) == '[alt="Logo"]'

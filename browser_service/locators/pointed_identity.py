@@ -43,8 +43,11 @@ from browser_service.locators.css_tokens import robot_safe
 from browser_service.locators.frame_locator import frame_element, frame_root, strip_frame
 from browser_service.locators.hidden_value import HIDES_VALUE_JS
 from browser_service.locators.read_target import (
+    _BESIDE_JS,
+    _ROW_PLACE_RE,
     OWN_TEXT_JS,
     PAINTED_JS,
+    names_text,
     normalize_text,
     own_texts_match,
     structural_address,
@@ -61,14 +64,14 @@ _HIT_JS = f"""
 }}
 """
 
-# The target ``el`` names, or null: a body, html or iframe names no element (empty page, or a
+# The target ``el`` names, or null: a body, html or a frame names no element (empty page, or a
 # frame bs did not enter) — except a contenteditable body, an editor and so a control (TinyMCE
 # q09), which a point on its html below a short body names too.
 _TARGET_JS = """
 el => {
     const t = el.localName === 'html' ? el.ownerDocument.body || el : el;
     if (t.localName === 'body' && t.isContentEditable) return t;
-    return ['body', 'html', 'iframe'].includes(t.localName) ? null : t;
+    return ['body', 'html', 'iframe', 'frame', 'frameset'].includes(t.localName) ? null : t;
 }
 """
 
@@ -347,7 +350,7 @@ el => {{
 
 
 async def _kept(handle):
-    """The element ``handle`` names (``_TARGET_JS``), or None for none, body, html, an iframe."""
+    """The element ``handle`` names (``_TARGET_JS``), or None for none, body, html, a frame."""
     if handle is None:
         return None
     return (await handle.evaluate_handle(_TARGET_JS)).as_element()
@@ -406,7 +409,17 @@ async def pointed_target_or_raise(
         try:
             node = root.locator(f"xpath={xpath}")
             if await node.count():  # an svg or shadow path never resolves: do not wait for it
-                return await _kept(await node.element_handle(timeout=XPATH_TIMEOUT_MS))
+                target = await _kept(await node.element_handle(timeout=XPATH_TIMEOUT_MS))
+                # The number may name an element of a frame inside this one: its path starts anew there and
+                # finds another element here (bs #92).
+                if target and iframe_context and point is not None:
+                    hit = await hit_at(page, iframe_context, point)
+                    if hit and await hit.evaluate(
+                        "(h, t) => ['iframe', 'frame'].includes(h.localName) && !t.contains(h)",
+                        target,
+                    ):
+                        return None
+                return target
         except Exception:  # unresolvable xpath (svg, shadow, re-render): the point decides
             pass
     return None if point is None else await _hit_at(page, iframe_context, point)
@@ -517,6 +530,24 @@ async def shows_row_text(target, text: str | None) -> bool:
         return own_texts_match([*texts, *re.split(r"[\n\t]", texts[0])], text)
     except Exception:
         return False
+
+
+async def is_sample_row(target, row_text: str | None, words: str) -> bool:
+    """True when ``row_text`` stands beside ``target`` in its row, and ``words``, the plan's and the user's, name no row:
+    they count none ("the first row") and hold no text that stands beside it and no word of ``row_text`` ("the row of
+    Airi"). The agent then read the name of the row it happens to point at off the page. Never raises."""
+    try:
+        beside = await target.evaluate(
+            f"el => {{ const row = el.closest('tr, li, [role=row], [role=listitem]'); "
+            f"return row && row !== el ? ({_BESIDE_JS})(row, el) : []; }}"
+        )
+    except Exception:
+        return False
+    return (
+        own_texts_match(beside, row_text)
+        and not _ROW_PLACE_RE.search(words)
+        and not any(names_text(words, t) for t in [*beside, *re.findall(r"\w+", row_text or "")])
+    )
 
 
 async def text_belongs(target, text: str, row_anchor: str | None, box_step: bool) -> dict | None:

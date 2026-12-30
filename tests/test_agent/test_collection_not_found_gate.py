@@ -170,6 +170,8 @@ async def test_action_passes_the_unique_cascade_answer_without_the_flag(page, ca
         ("id=card-2", False),
         ("#card-2", False),
         ('[data-testid="row-3"]', False),
+        ('[data-qa="row-3"]', False),
+        ('[data-cy="result-line"]', True),
         ("xpath=//*[@id='row3']/td", False),
         ("xpath=//a[contains(@href, '/item/blue-shirt')]", False),
     ],

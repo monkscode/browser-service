@@ -50,7 +50,9 @@ from browser_service.agent.dialogs import (
 from browser_service.agent.own_step import OwnSteps
 from browser_service.agent.record_tier import (
     OPTION_SELECTORS,
+    POLL_S,
     REFUSAL_ERRORS,
+    TOTAL_S,
     _click_once,
     _dispose,
     _escape,
@@ -75,6 +77,7 @@ from browser_service.locators.frame_locator import (
     frame_selector,
     strip_frame,
 )
+from browser_service.locators.group_scope import SHOWN, shown_group, with_scope
 from browser_service.locators.hidden_value import (
     HIDES_VALUE_JS,
     SECRET_MARK,
@@ -88,6 +91,7 @@ from browser_service.locators.pointed_identity import (
     box_is_hit,
     count_inner_controls,
     index_or_point,
+    is_sample_row,
     point_only,
     pointed_target,
     shown_target,
@@ -101,7 +105,7 @@ from browser_service.locators.read_change import (
     read_changed_since,
     snapshot_html,
 )
-from browser_service.locators.read_target import names_text, normalize_text
+from browser_service.locators.read_target import _ROW_PLACE_RE, names_text, normalize_text
 from browser_service.locators.smart_locator import (
     _derive_row_anchor_text_from_description,
     _should_treat_as_collection,
@@ -272,9 +276,9 @@ def _extract_dom_node_attributes(dom_node) -> dict:
     attrs = dom_node.attributes if hasattr(dom_node, "attributes") else {}
     # Carry WHICH test attribute produced the value — an element with only
     # data-test must not be looked up as [data-testid=...] (0 matches, hook lost).
-    data_test_attr = (
-        "data-test" if (not attrs.get("data-testid") and attrs.get("data-test")) else "data-testid"
-    )
+    # The same four, in the same order, as ELEMENT_DATA_JS (locators/click_target.py).
+    test_attrs = ("data-testid", "data-test", "data-qa", "data-cy")
+    data_test_attr = next(filter(attrs.get, test_attrs), "data-testid")
     # Task G parent scan: Bootstrap-3-style conventions mark invalid fields
     # on the PARENT div (form-group has-error) while the field's own class
     # list stays clean — carry the immediate parent's classes as evidence.
@@ -301,7 +305,7 @@ def _extract_dom_node_attributes(dom_node) -> dict:
         "title": attrs.get("title", ""),
         "href": "" if node_hides_value(dom_node) else attrs.get("href", ""),
         "role": attrs.get("role", ""),
-        "dataTestId": attrs.get("data-testid", "") or attrs.get("data-test", ""),
+        "dataTestId": attrs.get(data_test_attr, ""),
         "dataTestAttr": data_test_attr,
         "type": attrs.get("type", ""),  # For input elements
         # A password / secret-marked field never reports what it holds (D8).
@@ -368,13 +372,16 @@ def _detect_iframe_context(selector_map, coords: tuple) -> tuple:
     # Collect iframes first (selector_map order = ordinal parity with the
     # pre-G6 behavior) so title/class uniqueness can be checked against
     # the other iframes browser-use indexed.
+    # A <frame> of a frameset is one too (bs #92).
+    # shortcut: the outermost frame at the point is the answer, so a frame in a frame is not entered here
+    # (not found); upgrade when a real page needs a click by number there.
     iframes = [
         elem
         for elem in selector_map.values()
-        if hasattr(elem, "node_name") and elem.node_name.lower() == "iframe"
+        if hasattr(elem, "node_name") and elem.node_name.lower() in ("iframe", "frame")
     ]
 
-    for iframe_ordinal, elem in enumerate(iframes):
+    for elem in iframes:
         if not (hasattr(elem, "absolute_position") and elem.absolute_position):
             continue
         pos = elem.absolute_position
@@ -382,9 +389,11 @@ def _detect_iframe_context(selector_map, coords: tuple) -> tuple:
         if not (pos.x <= x <= pos.x + pos.width and pos.y <= y <= pos.y + pos.height):
             continue
 
-        attrs = _attrs_of(elem)
+        attrs, tag = _attrs_of(elem), elem.node_name.lower()
+        alike = [o for o in iframes if o.node_name.lower() == tag]
+        iframe_ordinal = alike.index(elem)
         iframe_locator = frame_selector(
-            attrs, [_attrs_of(o) for o in iframes if o is not elem], iframe_ordinal
+            attrs, [_attrs_of(o) for o in alike if o is not elem], iframe_ordinal, tag
         )
         logger.info(f"🖼️ IFRAME DETECTED: Element at ({x}, {y}) is inside {iframe_locator}")
         names = (attrs.get("id"), attrs.get("name"), (attrs.get("title") or "").strip())
@@ -952,6 +961,30 @@ async def _message_text(
         return None
 
 
+# The label of the one option that fits the plan's value by its text or its value attribute, any letter case, when it is
+# the one selected now and no other option reads the same. Tom Select draws its box right behind the <select>.
+_PICKED_JS = f"""(el, value) => {{
+    const select = el.matches('select') ? el : el.closest('.ts-wrapper')?.previousElementSibling;
+    if (!select?.matches('select') || {HIDES_VALUE_JS}(select)) return '';
+    const flat = (s) => s.replace(/\\s+/g, ' ').trim().toLowerCase(), options = [...select.options];
+    const fits = options.filter((o) => [o.label, o.text, o.value].some((s) => flat(s) === flat(value)));
+    const label = fits.length === 1 && fits[0].selected ? fits[0].label.trim() : '';
+    return options.filter((o) => o.label.trim() === label).length === 1 ? label : '';
+}}"""
+
+
+async def _picked_label(
+    active_page, locator_str: str, iframe_context: str | None, value: str
+) -> str:
+    """The page's own words of the option a select step picked for ``value``; "" when they are not sure."""
+    try:
+        loc = _step_locator(active_page, locator_str, iframe_context)[1]
+        return await loc.evaluate(_PICKED_JS, value, timeout=1000)
+    except Exception as e:  # noqa: BLE001 — the pick may have opened another page
+        logger.info(f"   the picked option could not be read ({type(e).__name__})")
+        return ""
+
+
 async def _mark_secret_field(active_page, locator_str: str, iframe_context: str | None) -> None:
     """Mark the step's field before a secret is typed, so no later read of it shows the value (D8).
 
@@ -1081,6 +1114,40 @@ _RECORD_REFUSED = {
 }
 
 
+# The lists the click opened, the outermost ones: one inside another holds the same options.
+_OPENED_JS = """(els, before) => {
+    const ours = els.filter((e) => !before.includes(e));
+    return ours.filter((e) => !ours.some((o) => o !== e && o.contains(e))).map((e) => els.indexOf(e));
+}"""
+
+
+async def _option_in_opened(scope, before: list, value: str):
+    """The option that shows ``value`` in the lists of ``scope`` that the click opened (not in ``before``), whole
+    text first, then a part of it, and how it was matched. Twice the whole text in the one opened list: the first.
+    Else (None, how many) when it is not there exactly once: another list of the page is another field's, and a
+    wrong click is worse than a failed step (bs #51).
+    The list and its options have TOTAL_S to show."""
+    lists = scope.locator(_VISIBLE_CONTAINERS)
+    until = time.monotonic() + TOTAL_S
+    while True:
+        late = time.monotonic() >= until
+        opened = [lists.nth(i) for i in await lists.evaluate_all(_OPENED_JS, before)]
+        for how in ("exact", "partial") if late else ("exact",):
+            options = [
+                option
+                for each in opened
+                for option in await each.get_by_text(value, exact=how == "exact")
+                .filter(visible=True)
+                .element_handles()
+            ]
+            if options:
+                one = len(options) == 1 or (how == "exact" and len(opened) == 1)
+                return (options[0], how) if one else (None, len(options))
+        if late:
+            return None, 0
+        await asyncio.sleep(POLL_S)
+
+
 def _skip_record_tier(reason: str, element_id: str) -> None:
     """The fixed line for a select step the record tier does not run on or gives back (never a value)."""
     logger.info(f"   record_tier=skipped reason={reason} element={element_id}")
@@ -1117,8 +1184,8 @@ async def _record_tier_step(
     read proof's listed candidates.
 
     Returns ``(done, pre_clicked)``: ``done`` is ``(note, status)`` when the tier ended the
-    step; otherwise the step goes on as before and ``pre_clicked`` holds the click-to-open
-    tier's two counts, taken before the tier's click, when that click was made."""
+    step; otherwise the step goes on as before and ``pre_clicked`` holds the option lists that
+    showed before the tier's click, for the click-to-open tier, when that click was made."""
     try:
         root, loc = _step_locator(active_page, locator_str, iframe_context)
         tag = await loc.evaluate("e => e.tagName", timeout=2000)
@@ -1138,11 +1205,8 @@ async def _record_tier_step(
                 performed_actions,
                 record_out,
             )
-        # Tier 2's two counts, only for a non-native element: a native select makes today's calls
-        counts = (
-            await loc.locator("..").locator(_VISIBLE_CONTAINERS).count(),
-            await root.locator(_VISIBLE_CONTAINERS).count(),
-        )
+        # For Tier 2, only for a non-native element: a native select makes today's calls
+        before = await root.locator(_VISIBLE_CONTAINERS).element_handles()
     except Exception as e:
         logger.debug("   record tier: step (%s)", type(e).__name__)
         _skip_record_tier("error", element_id)
@@ -1182,7 +1246,7 @@ async def _record_tier_step(
             f"Do not retry it or select it yourself; move to the next element.",
             "auto_failed",
         ), None
-    return None, counts if res.clicked else None
+    return None, before if res.clicked else None
 
 
 async def _hidden_select_step(
@@ -1395,7 +1459,7 @@ async def _do_interaction_playwright(
     datepicker_framework: str = "",
     iframe_context: str | None = None,
     secret: str | None = None,
-    pre_clicked: tuple[int, int] | None = None,
+    pre_clicked: list | None = None,
     fill_raised: bool = False,
     refused_actions: set | None = None,
     hidden_input: str | None = None,
@@ -1409,9 +1473,8 @@ async def _do_interaction_playwright(
     ``<NAME>`` where it would show the value or the field's read-back, and an exception
     by its type only.
 
-    pre_clicked is set when the record tier already clicked the opener: the two counts the
-    click-to-open tier takes before its own click, taken before that one. The tier then
-    skips its click and uses them.
+    pre_clicked is set when the record tier already clicked the opener: the option lists that
+    showed before that click. The click-to-open tier then skips its own click and uses them.
 
     fill_raised is True when ``fill()`` raised for this field just before: it is not tried again.
 
@@ -1656,63 +1719,30 @@ async def _do_interaction_playwright(
 
             # Tier 2: click-to-open — last resort for Tom Select, primary UI path for all others
             # (Select2, ARIA listbox, Bootstrap select, any custom dropdown).
-            option_selectors = OPTION_SELECTORS
-            visible_containers = _VISIBLE_CONTAINERS
             parent = loc.locator("..")
             dropdown_opened = False
             try:
-                if pre_clicked is not None:
-                    # The record tier's click opened it; its counts were taken before that click.
-                    visible_in_parent, visible_before = pre_clicked
-                else:
-                    # Counted before the click: the dropdown that opened is a container the click
-                    # made visible — a container already showing is never taken for it.
-                    visible_in_parent = await parent.locator(visible_containers).count()
-                    visible_before = await root.locator(visible_containers).count()
+                # The lists that show before the click: a list already showing is never taken for ours.
+                # pre_clicked: the record tier's click opened it, and it looked before that click.
+                before = pre_clicked
+                if before is None:
+                    before = await root.locator(_VISIBLE_CONTAINERS).element_handles()
                     await _click_once(loc, timeout=3000)
                 dropdown_opened = True
 
-                # Wait for THIS dropdown's container, not the first one in the page (#40): one
-                # beside the control when its parent holds any, else anywhere (a portal).
-                # Let the wait raise on timeout — the outer except catches it and
-                # falls through to the final auto_failed return below.
-                if await parent.locator(", ".join(option_selectors)).count():
-                    opened = parent.locator(visible_containers).nth(visible_in_parent)
-                else:
-                    opened = root.locator(visible_containers).nth(visible_before)
-                await opened.first.wait_for(state="visible", timeout=2000)
-
-                # Exact match — parent-scoped first to avoid multi-dropdown ambiguity,
-                # then root-wide as fallback. .first.click() directly — no count() check
-                # needed; absent/uninteractable raises and except continues to next strategy.
-                for scope in [parent, root]:
-                    for sel in option_selectors:
-                        try:
-                            option = scope.locator(f"{sel}:visible").get_by_text(value, exact=True)
-                            await _click_once(option.first, timeout=1500)
-                            dropdown_opened = False
-                            performed_actions.add(element_id)
-                            return (
-                                f"\n✅ AUTO-SELECT: Selected '{shown}' (click-to-open, exact, {sel})",
-                                "auto_ok",
-                            )
-                        except Exception:
-                            continue
-
-                # Partial match — handles minor whitespace/casing differences in option text
-                for scope in [parent, root]:
-                    for sel in option_selectors:
-                        try:
-                            option = scope.locator(f"{sel}:visible").get_by_text(value)
-                            await _click_once(option.first, timeout=1500)
-                            dropdown_opened = False
-                            performed_actions.add(element_id)
-                            return (
-                                f"\n✅ AUTO-SELECT: Selected '{shown}' (click-to-open, partial, {sel})",
-                                "auto_ok",
-                            )
-                        except Exception:
-                            continue
+                # THIS dropdown's list, not the first one in the page (#40): one beside the control when its
+                # parent holds any, else anywhere (a portal).
+                near = await parent.locator(", ".join(OPTION_SELECTORS)).count()
+                option, how = await _option_in_opened(parent if near else root, before, value)
+                if option is not None:
+                    await _click_once(option, timeout=3000)
+                    dropdown_opened = False
+                    performed_actions.add(element_id)
+                    return f"\n✅ AUTO-SELECT: Selected '{shown}' (click-to-open, {how})", "auto_ok"
+                logger.info(
+                    f"   the opened list holds the option {how} times, not once: nothing is picked "
+                    f"(signal: opened-list-not-once)"
+                )
 
             except Exception:
                 pass
@@ -2053,7 +2083,7 @@ def register_custom_actions(
 
         # Import the action implementation
         from browser_service.agent import element_verifier
-        from browser_service.agent.actions import find_unique_locator_action
+        from browser_service.agent.actions import _ships_a_group, find_unique_locator_action
 
         # ========================================
         # COMPLETION TRACKING (closure variables)
@@ -3031,7 +3061,9 @@ def register_custom_actions(
                                     selector_map,
                                     (final_x, final_y),
                                     viewport_area,
-                                    skip_tag="IFRAME",
+                                    skip_tag="FRAME"
+                                    if iframe_context.startswith("frame")
+                                    else "IFRAME",
                                 )
 
                                 if dom_node is not None:
@@ -3169,11 +3201,13 @@ def register_custom_actions(
                             _pixels,
                             params.expected_text,
                         )
-                        if not await shows_row_text(_item, _row_text):
+                        if not await shows_row_text(_item, _row_text) and not await is_sample_row(
+                            _item, _row_text, f"{_step['description']}\n{user_query}"
+                        ):
                             break  # a real row: the finder takes the row text before the description
                         logger.info(
                             f"   📌 {params.element_id}: the row text '{_row_text}' is the pointed "
-                            f"item's own, the plan means a group: no row (signal: group-sample-is-no-row)"
+                            f"item's, the plan means a group: no row (signal: group-sample-is-no-row)"
                         )
                         params = params.model_copy(update={_field: _group_value})
 
@@ -3259,7 +3293,8 @@ def register_custom_actions(
                 if (
                     _part is not None
                     and result.get("found")
-                    and _completed_elements.get(params.element_id) == _part["best_locator"]
+                    and (_completed_elements.get(params.element_id) or "").removesuffix(SHOWN)
+                    == _part["best_locator"]
                     and _part["best_locator"].startswith(result["best_locator"] + " >> ")
                     and _list_answers[params.element_id].get(
                         await _part_seen(active_page, iframe_context, _part["best_locator"])
@@ -3282,7 +3317,6 @@ def register_custom_actions(
                     and _step is not None
                     and _step_action is not None
                     and _is_collection is not None
-                    and params.element_id not in _completed_elements
                     and not (params.row_anchor_text or "").strip()
                     and not any(
                         _derive_row_anchor_text_from_description(words)
@@ -3318,6 +3352,7 @@ def register_custom_actions(
                 if (
                     not result.get("found")
                     and _by_name is not None
+                    and params.element_id not in _completed_elements
                     and (
                         indexed is None or indexed["tagName"] in ("iframe", "frame") or _other_field
                     )
@@ -3326,6 +3361,28 @@ def register_custom_actions(
                     if result.get("found"):
                         iframe_context = _its_frame
                         params = params.model_copy(update={"element_index": None})
+
+                # A group leaves out what a filter hid: the user counts and reads the shown rows.
+                if result.get("found") and _ships_a_group(
+                    result, {"is_collection": _is_collection, "group_mark": _group_mark}
+                ):
+                    _shown_only = await shown_group(
+                        frame_root(active_page, iframe_context),
+                        strip_frame(result["best_locator"], iframe_context),
+                        (_step or {}).get("expects_count"),
+                        # a frame's own page is not kept
+                        []
+                        if iframe_context
+                        else [html for tab, html in _kept_pages if html and tab == _tab],
+                    )
+                    if _shown_only:
+                        _only, _many = _shown_only
+                        if iframe_context:
+                            _only = add_frame(_only, iframe_context)
+                        result = {
+                            **with_scope(result, _only, _many),
+                            "visibility_filtered": True,
+                        }
 
                 # Convert result to ActionResult format
                 action_result = None
@@ -3663,9 +3720,23 @@ def register_custom_actions(
                         # A list named by its first item: the model's own address was set aside for its text
                         # alone, and the finder's pick by that text is no match. The address is asked about
                         # once. Only for a step that reads no value: one value never gets the box around it.
+                        _v_missed = (
+                            _v_refused and _v_verdict == "mismatch" and _prev_locator is None
+                        )
+                        # The pick may pass for the list. So a list with the pick among its items is asked about
+                        # too, but not when the step or the user names the text, or the step counts the items ("the
+                        # first search result"): then that one item is meant.
+                        _v_item = (
+                            not _v_refused
+                            and _v_verdict in ("match", "unsure")
+                            and not _ROW_PLACE_RE.search(_v_spec.get("description") or "")
+                            and not element_verifier.words_agree(
+                                params.expected_text,
+                                {"text": _v_spec.get("description"), "title": user_query},
+                            )
+                        )
                         if (
-                            _v_refused
-                            and _v_verdict == "mismatch"
+                            (_v_missed or _v_item)
                             and _text_refused
                             and _by_name is not None
                             and _locate_only
@@ -3678,7 +3749,13 @@ def register_custom_actions(
                                 "found": False,
                                 "coordinates": result.get("coordinates"),
                             }
-                            _own_pick, _its_frame = await _by_name(_missed, by_text=False)
+                            _own_pick, _its_frame = await _by_name(
+                                _missed,
+                                by_text=False,
+                                item=_step_locator(active_page, best_locator, iframe_context)[1]
+                                if _v_item
+                                else None,
+                            )
                             if _own_pick.pop("named_match", False):
                                 result, iframe_context = _own_pick, _its_frame
                                 best_locator, _new_strong = result["best_locator"], True
@@ -3998,6 +4075,21 @@ def register_custom_actions(
                         hidden_input=hidden_input_of(result),
                     )
                     result["interaction_status"] = interaction_status
+                    if (
+                        _action == "select"
+                        and interaction_status == "auto_ok"
+                        and not _record_out.get("outcome")
+                        and not secret_name(_value, _secrets)
+                    ):
+                        _label = await _picked_label(
+                            active_page, best_locator, iframe_context, _value
+                        )
+                        if _without_secret(_label, _secrets) and _label != _value:
+                            result["option_label"] = _label
+                            logger.info(
+                                f"   🏷️ {params.element_id}: the option picked for '{_value}' reads "
+                                f"'{_label}' (signal: option-label)"
+                            )
                     if _types and _action in ("input", "type") and interaction_status == "auto_ok":
                         await _own.typed(
                             params.element_id, active_page, best_locator, iframe_context

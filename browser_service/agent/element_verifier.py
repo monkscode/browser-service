@@ -82,19 +82,35 @@ ELEMENT_FACTS_JS = (
     if (h && h.tagName === 'TH') header = safeText(h, 80);
   }
   // item: the nearest repeated ancestor-or-self (<= 6 levels) when the element is in no table row (row facts cover rows).
-  let itemText = '', itemPos = '';
+  // Boxes that only share a class are a list when another one holds the element's kind too, or that of the box it stands
+  // in: two sections of a page are no "1 of 2" (a cart's total was refused as the first price). Then the words beside it.
+  // shortcut: an element directly in such a section still gets its place; upgrade on a real case.
+  let itemText = '', itemPos = '', lone = false;
   if (!row) {
+    // one shared class is enough: the price of the one card on sale is "price sale"
+    const kind = (n) => CSS.escape(n.localName)
+      + (n.classList.length ? ':is(' + [...n.classList].map((c) => '.' + CSS.escape(c)).join() + ')' : '');
+    const isIn = (n, peers) => n === el || n === el.parentElement
+      || peers.some((p) => p !== n && p.querySelector(kind(el) + ',' + kind(el.parentElement)));
     const sameKind = (a, b) => a.tagName === b.tagName && (a.tagName === 'LI' || a.tagName === 'ARTICLE'
       || (a.getAttribute('role') === 'listitem' && b.getAttribute('role') === 'listitem')
       || ((a.getAttribute('class') || '').trim() !== '' && (a.getAttribute('class') || '').trim() === (b.getAttribute('class') || '').trim()));
     for (let n = el, d = 0; n && n.parentElement && d <= 6 && n !== document.body; n = n.parentElement, d++) {
       const peers = [...n.parentElement.children].filter((s) => sameKind(s, n));
       const listy = n.tagName === 'LI' || n.tagName === 'ARTICLE' || n.getAttribute('role') === 'listitem';
-      if (listy || peers.length >= 2) {
+      if (!listy && peers.length >= 2 && !isIn(n, peers)) {
+        lone = true;
+      } else if (listy || peers.length >= 2) {
         itemText = safeText(n, 120);
         itemPos = (peers.indexOf(n) + 1) + ' of ' + peers.length;
         break;
       }
+    }
+    if (lone && !itemPos) {
+      let n = el;
+      // up to the first words beside it: another figure ("$9.99 $1.00") does not say what it is
+      while (!/\\p{L}/u.test(safeText(n, 120).replace(safeText(el, 120), '')) && n.parentElement) n = n.parentElement;
+      itemText = safeText(n, 120);
     }
   }
   const facts = {

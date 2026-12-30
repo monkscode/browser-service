@@ -2,15 +2,18 @@
 
 Runs of 28 Dec 2026 (gov.uk, python.org): the model sent the list's own address (count 1) and the first result's
 title. The word check set the address aside, the finder picked the title's link, the element verifier refused that,
-twice: NOT FOUND. The pages below have the structure of the real ones, not their text.
+twice: NOT FOUND. In three more runs (one of 29 Dec, d152d5bd) the verifier called the link a match, and it shipped for
+the list. The pages below have the structure of the real ones, not their text.
 
     pytest tests/test_agent/test_list_named_by_first_item_live.py -m fixture
 """
 
 import html
+from functools import partial
 
 import pytest
 
+from tests.test_agent import page_service
 from tests.test_agent.page_service import Service, found, open_page, shipped
 
 pytestmark = [pytest.mark.integration, pytest.mark.fixture, pytest.mark.asyncio]
@@ -208,9 +211,154 @@ async def test_the_other_guards_keep_their_say(extra_step, call, index):
             assert not found(result) or not await _is(page, shipped(result), box)
 
 
-async def test_a_pick_the_verifier_likes_is_not_asked_about_again():
+# --- the verifier takes the first item for the list ---
+
+ROWS = "".join(
+    f"<tr><td>{name}</td><td>Sales</td><td>{MORE}</td></tr>"
+    for name in ("Ann Low", "Bo Hay", "Cy Dun")
+)
+TABLE = (
+    "<main><h1>Staff</h1><table id='staff'><thead><tr><th>Name</th><th>Team</th><th>Notes</th></tr></thead>"
+    f"<tbody>{ROWS}</tbody></table></main>"
+)
+TABLE_CALL = {"expected_text": "Ann Low", "candidate_locator": "id=staff"}
+PYTHON_CALL = {"expected_text": "Highlights: Old 2.4", "candidate_locator": "css=ul.menu"}
+
+
+@pytest.mark.parametrize("first", ["match", "unsure"])
+@pytest.mark.parametrize(
+    "page_html, call, want",
+    [
+        (GOV, GOV_CALL, ".finder-results"),
+        (GOV, {**GOV_CALL, "candidate_locator": "ul.doc-list"}, "ul.doc-list"),
+        (PYTHON, PYTHON_CALL, "ul.menu"),
+        (PYTHON, {**PYTHON_CALL, "expected_text": "PEP 318"}, "ul.menu"),
+        (TABLE, TABLE_CALL, "#staff"),
+    ],
+    ids=["gov-wrapper", "gov-list", "python", "python-second-item", "table"],
+)
+async def test_the_list_wins_over_its_item(page_html, call, want, first):
+    async with open_page(page_html) as page:
+        service = Service(page, [LIST, OTHER], verdicts=[first, "match"])
+        result = await service.call(FAR, **call)
+        assert await _is(page, shipped(result), want), shipped(result)
+        assert call["expected_text"] not in shipped(result)
+        assert len(service.asked) == 2
+        # asked for once more, the list stays
+        service.verdicts = [first, "match"]
+        again = await service.call(FAR, **call)
+        assert not found(again) or await _is(page, shipped(again), want), shipped(again)
+
+
+async def test_the_list_wins_in_a_frame():
+    frame = (
+        "<iframe id='shop' style='width:1700px;height:900px' "
+        f'srcdoc="{html.escape(PYTHON, quote=True)}"></iframe>'
+    )
+    async with open_page(frame) as page:
+        await page.frame_locator("#shop").locator("ul.menu").wait_for()
+        service = Service(page, [LIST, OTHER], {3: "iframe"}, ["match", "match"])
+        result = await service.call((800, 400), **PYTHON_CALL)
+        inner = shipped(result).partition(" >>> ")[2]
+        assert await page.frame_locator("#shop").locator(inner).evaluate("e => e.localName") == "ul"
+
+
+@pytest.mark.parametrize("second", ["mismatch", "unsure", "skipped"])
+async def test_the_item_ships_as_before_when_the_list_is_no_match(second):
+    """Say "the passport result": the verifier knows that the list is not meant."""
     async with open_page(GOV) as page:
-        service = Service(page, [LIST, OTHER], verdicts=["match"])
+        service = Service(page, [LIST, OTHER], verdicts=["match", second, second])
         result = await service.call(FAR, **GOV_CALL)
-        assert found(result) and len(service.asked) == 1
-        assert "candidate_text_refused" not in result.metadata
+        assert await _is(page, shipped(result), "li:first-child a"), shipped(result)
+        assert [facts["tag"] for facts in service.asked[:2]] == ["a", "div"]
+
+
+@pytest.mark.parametrize("words", ["the first results list", "the second results list"])
+async def test_a_place_of_the_list_itself_means_the_list(words):
+    async with open_page(PYTHON) as page:
+        service = Service(page, [{**LIST, "description": words}, OTHER], verdicts=["match"] * 2)
+        result = await service.call(FAR, **PYTHON_CALL)
+        assert await _is(page, shipped(result), "ul.menu"), shipped(result)
+
+
+WIDE = f"<main id='top'><ul>{PYTHON.partition('menu')[2].partition('>')[2].partition('</ul>')[0]}</ul></main>"
+# two lines alike among other things are no list
+PLAIN = f"<div class='card'><h3>Blue shoes</h3><b>New</b><p>Now $35</p><p>{MORE * 2}</p><button>Add</button></div>"
+# the fields of a form stand in it like the items of a list
+FIELDS = "".join(
+    f"<div class='col'><label>{name}</label><input name='f{n}'><p>{MORE}</p></div>"
+    for n, name in enumerate(["First name", "Last name", "Company", "City"])
+)
+SECTIONS = (
+    "<div id='page'><section><h2>News</h2><p>Order 7 was sent</p></section>"
+    f"<section><h2>Help</h2><div>{MORE * 2}</div></section><section><h2>Shop</h2></section></div>"
+)
+
+
+@pytest.mark.parametrize(
+    "page_html, text, address, step, query",
+    [
+        (PYTHON, "Highlights: Old 2.4", "section.main-content", {}, ""),
+        (GOV, "Renew your old pass", "id=content", {}, ""),
+        (WIDE, "Highlights: Old 2.4", "id=top", {}, ""),
+        (WIDE, "Highlights: Old 2.4", "css=body", {}, ""),
+        (SECTIONS, "Order 7 was sent", "id=page", {}, ""),
+        (CARD, "Now $35", "div.card", {}, ""),
+        (PLAIN, "Now $35", "div.card", {}, ""),
+        (TABLE, "Name", "id=staff", {}, ""),
+        (f"<form class='row'>{FIELDS}</form>", "Last name", "form.row", {}, ""),
+        (f"<fieldset>{FIELDS}</fieldset>", "Last name", "css=fieldset", {}, ""),
+        # the step counts the items: the one at that place is meant
+        (PYTHON, "Highlights: Old 2.4", "ul.menu", {"description": "the first search result"}, ""),
+        (PYTHON, "PEP 318", "ul.menu", {"description": "result 2 on the search page"}, ""),
+        # the step, or the user, names the text itself: that one item is meant
+        (PYTHON, "PEP 318", "ul.menu", {"description": "the result 'pep 318' in the list"}, ""),
+        (
+            PYTHON,
+            "PEP 318",
+            "ul.menu",
+            {},
+            "search for enhancements and check that PEP 318 is shown",
+        ),
+        (PYTHON, "PEP 318", "ul.menu", {"locate_only": False}, ""),
+        (PYTHON, "PEP 318", "ul.menu", {"locate_only": False, "action": "click"}, ""),
+    ],
+    ids=[
+        "section",
+        "content",
+        "main",
+        "body",
+        "sections",
+        "card",
+        "plain-card",
+        "table-head",
+        "form",
+        "fieldset",
+        "first-result",
+        "result-2",
+        "named-by-the-step",
+        "named-by-the-user",
+        "value",
+        "click",
+    ],
+)
+async def test_the_inner_one_stays(monkeypatch, page_html, text, address, step, query):
+    register = partial(page_service.register_custom_actions, user_query=query)
+    monkeypatch.setattr(page_service, "register_custom_actions", register)
+    async with open_page(page_html) as page:
+        service = Service(page, [{**LIST, **step}, OTHER], verdicts=["match"])
+        at = page.get_by_text(text, exact=True)
+        box = await at.bounding_box()
+        at = (box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        result = await service.call(at, expected_text=text, candidate_locator=address)
+        assert found(result), result.error
+        assert len(service.asked) == 1
+        assert await page.locator(shipped(result)).inner_text() == text
+        assert not {"candidate_text_refused", "named_match"} & set(result.metadata)
+
+
+async def test_a_list_that_shows_a_secret_is_not_asked_about():
+    async with open_page(PYTHON.replace("<p>How", "<p>s3cret-word", 1)) as page:
+        service = Service(page, [LIST, OTHER], verdicts=["match"], secrets={"PW": "s3cret-word"})
+        result = await service.call(FAR, **PYTHON_CALL)
+        assert len(service.asked) == 1 and await _is(page, shipped(result), "li:first-child a")

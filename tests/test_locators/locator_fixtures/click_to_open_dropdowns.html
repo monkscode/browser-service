@@ -133,6 +133,35 @@ var SHAPES = {
     return page(["<form id='f'><div id='size-trigger' ondblclick=\"openMenu(this,'size')\">Pick size</div>" +
       menu('size', SZ) + menu('stock', SZ, {shown: true, role: 'listbox', cls: 'stock'}) + "</form>", '']);
   },
+  // another list of the page is open; ours, opened by the click, holds the words once, twice, longer, or not
+  'other-open': function () { return page(STOCK_VISIBLE, box('size', SZ, {portal: true})); },
+  'other-open-twice': function () { return page(STOCK_VISIBLE, box('size', ['Small', 'Large', 'Large'], {portal: true})); },
+  'other-open-longer': function () { return page(STOCK_VISIBLE, box('size', ['Small', 'Large (L)'], {portal: true})); },
+  'other-open-two-longer': function () { return page(STOCK_VISIBLE, box('size', ['Large - 40', 'Large - 42'], {portal: true})); },
+  'other-open-without': function () { return page(STOCK_VISIBLE, box('size', ['Small', 'Medium'], {portal: true})); },
+  'other-open-near-twice': function () { return page(STOCK_VISIBLE, box('size', ['Small', 'Large', 'Large'])); },
+  // the other list stands behind ours in the page
+  'other-open-behind': function () { return page(box('size', SZ, {portal: true}), ['', STOCK_VISIBLE[0]]); },
+  // the click that opens ours closes the other one
+  'other-closes': function () {
+    return page(STOCK_VISIBLE, ["<div id='size-box'><div id='size-trigger' onclick=\"openMenu(this,'size');" +
+      "document.getElementById('stock-menu').style.display='none'\">Pick size</div></div>", menu('size', SZ)]);
+  },
+  // ours shows after 3 s; ours is there at once, its options after 3 s
+  'other-open-late': function () {
+    return page(STOCK_VISIBLE, ["<div id='size-box'><div id='size-trigger' onclick=\"var t=this;" +
+      "setTimeout(function(){openMenu(t,'size')},3000)\">Pick size</div></div>", menu('size', SZ)]);
+  },
+  'other-open-late-options': function () {
+    return page(STOCK_VISIBLE, ["<div id='size-box'><div id='size-trigger' onclick=\"openMenu(this,'size');setTimeout(function(){" +
+      "document.getElementById('size-menu').innerHTML=items('size',SZ,'div')},3000)\">Pick size</div></div>", menu('size', ['Loading'])]);
+  },
+  // one list inside another, as Bootstrap-select draws it
+  'nested': function () {
+    return page(STOCK_VISIBLE, ["<div id='size-box'><div id='size-trigger' onclick=\"openMenu(this,'size')\">Pick size</div>" +
+      "<div id='size-menu' class='dropdown-menu' data-menu='1' style='display:none'><div role='listbox'>" +
+      "<ul class='dropdown-menu'>" + items('size', SZ, 'li') + "</ul></div></div></div>", '']);
+  },
   // the control IS a visible listbox; the click point is on its bottom padding
   'always-visible-listbox': function () {
     return page(["<div id='lb-box'><ul id='lb-menu' role='listbox' class='lb' data-menu='1' " +

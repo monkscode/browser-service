@@ -30,6 +30,9 @@ from browser_service.locators.group_scope import names_one_box
         "all rows in the table that match both filters",
         "each table cell in the results table",
         "every list entry in the todo list",
+        'all rows of the "Income and Expenses" table',
+        "all rows in the 'Income and Expenses' table",
+        "all rows of the “Income and Expenses” table",
     ],
 )
 def test_one(words):
@@ -55,6 +58,9 @@ def test_one(words):
         "all rows of the first table and the second table",
         "the rows in the first and second table",
         "rows in the users and orders table",
+        'rows in the "users" and "orders" table',
+        "rows in the 'users' and 'orders' table",
+        "the rows of the user's table and the seller's table",
         "all rows of the table in each section",
         "all items of the list on every card",
         "every table row on the page",

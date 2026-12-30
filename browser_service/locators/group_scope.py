@@ -1,15 +1,20 @@
 """
-A group stays inside the table or list the agent pointed at.
+A group stays inside the table or list the agent pointed at, and leaves out the rows a filter hid.
 
 Refuses by default: the group's address stays as it was (with a log line) unless the step's words name one list or
 table, the pointed row is proven (the agent's number; a text it sent must be in that row), and every match outside
 its box lies in a box of another kind: not around it, not a copy of it (same class, same tags up to where the
 two meet).
 
-Referenced by: agent/actions.py
+A group with hidden matches keeps them, too (a closed menu, a tab that is not open, a list folded on purpose), unless
+the shown ones are just the number the test counts, or each hidden one was shown on a page kept before one of our own
+actions (``shown_group``).
+
+Referenced by: agent/actions.py, agent/registration.py
 Depends on: locators/css_tokens.py, locators/list_read.py, locators/read_target.py, locators/stability.py
 """
 
+import asyncio
 import logging
 import re
 
@@ -36,6 +41,9 @@ _MORE_BOXES_RE = re.compile(
     re.I,
 )
 
+# A name in quotes is one name: "Income and Expenses". An apostrophe opens none.
+_QUOTED_RE = re.compile(r"\"[^\"]*\"|“[^”]*”|(?<!\w)'[^']*'(?!\w)")
+
 # null: nothing lies outside the pointed row's box. Else {up: the steps from the target to the box, inside: how many
 # matches it holds, proven}.
 _SCOPE_JS = f"""
@@ -60,6 +68,7 @@ _HELD_JS = "(matches, box) => matches.every((m) => box.contains(m)) ? matches.le
 
 def names_one_box(words: str) -> bool:
     """Do the ``words`` speak of one list or table, and of no other?"""
+    words = _QUOTED_RE.sub(lambda name: re.sub(r"\band\b", "&", name[0], flags=re.I), words)
     return bool(_ONE_BOX_RE.search(words)) and not _MORE_BOXES_RE.search(words)
 
 
@@ -111,6 +120,66 @@ async def scoped_group(
     logger.info(
         f"   GROUP LEFT WIDE: '{locator}' finds {wide} elements, not proven to be one list's (signal: group-scope-kept)"
     )
+    return None
+
+
+# null: every match is shown, or none. Else {shown: how many are, proven}: the test counts just those, or each hidden
+# one stood on a page kept before our actions, there with another class or style and not hidden.
+_SHOWN_JS = """
+(matches, {expects, pages}) => {
+    const shows = (e) => e.checkVisibility({visibilityProperty: true});
+    const hidden = matches.filter((e) => !shows(e)), shown = matches.length - hidden.length;
+    if (!hidden.length || !shown) return null;
+    if (shown === expects) return {shown, proven: true};
+    const hider = (e) => e.parentElement && !shows(e.parentElement) ? hider(e.parentElement) : e;
+    const hiders = [...new Set(hidden.map(hider))], tags = [...new Set(hiders.map((e) => e.localName))];
+    const name = (e) => e.localName + (e.textContent.replace(/\\s+/g, ' ').trim() || e.innerHTML);
+    const look = (e) => [e.getAttribute('class') || '', e.getAttribute('style') || '', e.hidden].join('|');
+    const off = (e) => e && (e.hidden || e.style?.display === 'none' || off(e.parentElement));
+    const kept = pages.map((html) => {
+        const page = new DOMParser().parseFromString(html, 'text/html');
+        return Map.groupBy(tags.flatMap((tag) => [...page.getElementsByTagName(tag)]), name);
+    });
+    const hidSince = (e) => kept.some((page) => page.get(name(e))?.every((was) => !off(was) && look(was) !== look(e)));
+    return {shown, proven: hiders.every(hidSince)};
+}
+"""
+_SHOWN_TIMEOUT_S = 3.0
+SHOWN = " >> visible=true"
+
+
+async def shown_group(
+    root, locator: str, expects: int | None, pages: list[str]
+) -> tuple[str, int] | None:
+    """(the address of the shown ones of a group, how many it finds), or None: ``locator`` stands.
+
+    ``root``: the page or the frame ``locator`` (without a frame hop) is counted in. ``expects``: the number of
+    elements the test counts. ``pages``: the HTML kept before each of our actions. Never raises.
+    shortcut: a row that a filter hides by a class of the table around it has kept its own look, so it stays in the
+    group; upgrade when a real page shows it."""
+    try:
+        found = await asyncio.wait_for(
+            root.locator(locator).evaluate_all(_SHOWN_JS, {"expects": expects, "pages": pages}),
+            _SHOWN_TIMEOUT_S,
+        )
+        if not found:
+            return None
+        only = locator + SHOWN
+        # Playwright calls an element without a height hidden, though what floats in it is seen.
+        if found["proven"] and await root.locator(only).count() == found["shown"]:
+            logger.info(
+                f"   GROUP SHOWN: '{locator}' finds hidden elements too — using '{only}', "
+                f"{found['shown']} elements (signal: group-shown-only)"
+            )
+            return only, found["shown"]
+        logger.info(
+            f"   GROUP KEPT: '{locator}' finds hidden elements too, not proven that a filter hid them "
+            f"(signal: group-hidden-kept)"
+        )
+    except Exception as e:
+        logger.info(
+            f"   The hidden ones of the group could not be read: {type(e).__name__} (signal: group-hidden-unread)"
+        )
     return None
 
 

@@ -161,7 +161,8 @@ LATE = (
 )
 CLOSED = "ol.row{max-height:0;overflow:hidden}"
 NOT_WHOLE = {
-    "35 hidden": (books(55, style="ol.row>li:nth-child(n+21){display:none}"), 55, None, {}),
+    # 21 shown; with just the expected 20 shown the hidden ones are left out (test_shown_group_live.py)
+    "34 hidden": (books(55, style="ol.row>li:nth-child(n+22){display:none}"), 55, None, {}),
     "35 see-through": (books(55, style="ol.row>li:nth-child(n+21){opacity:0}"), 55, None, {}),
     "35 cut off by a closed panel": (
         books(55, style="ol.row{height:180px;overflow:hidden}"),
@@ -211,6 +212,19 @@ async def test_a_number_the_page_does_not_really_show_is_not_sure(case):
         )
     assert _answer(result) == {"page_count": seen, "page_count_sure": False}
     assert len(service.asked) == 1
+
+
+async def test_one_result_beside_another_list_is_not_sure():
+    """bs #47: `ol > li` finds the one result and the 3 items of the other panel. A sure 4 would go into the test."""
+    items = "".join(f"<li>{i} items</li>" for i in range(3))
+    html = (
+        "<div class=dash><div class=card><h2>Results</h2><ol><li><a href=#>Ann Lee</a></li></ol></div>"
+        f"<div class=card><h2>Other</h2><ol>{items}</ol></div></div>"
+    )
+    step = counted(1, description="all result items")
+    result, _ = await _find(html, ["match"], step, at="a", candidate_locator=None)
+    assert shipped(result) == "ol > li"
+    assert _answer(result) == {"page_count": 4, "page_count_sure": False}
 
 
 async def test_a_list_whose_last_rows_arrive_in_time_holds_the_expected_number():

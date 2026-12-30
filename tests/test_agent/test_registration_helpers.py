@@ -293,8 +293,44 @@ class TestDomNodeText:
         assert isinstance(self._get_fn()(node), str)
 
 
+@pytest.mark.parametrize(
+    "attributes, want",
+    [
+        ({"data-qa": "save"}, ("data-qa", "save")),
+        ({"data-cy": "save"}, ("data-cy", "save")),
+        ({"data-cy": "c", "data-qa": "q", "data-test": "t"}, ("data-test", "t")),
+        ({"data-cy": "c", "data-qa": "q", "data-testid": ""}, ("data-qa", "q")),
+        ({"data-automation-id": "save"}, ("data-testid", "")),
+        ({}, ("data-testid", "")),
+    ],
+)
+def test_the_test_hook_is_told_with_its_own_name(attributes, want):
+    """bs #59: an icon or a field with only data-qa or data-cy lost its hook when the call held no words."""
+    from browser_service.agent.registration import _extract_dom_node_attributes
+
+    node = MagicMock(node_name="BUTTON", attributes=attributes)
+    data = _extract_dom_node_attributes(node)
+    assert (data["dataTestAttr"], data["dataTestId"]) == want
+
+
 class TestDetectIframeContext:
     """Tests for _detect_iframe_context."""
+
+    def test_a_frame_of_a_frameset(self):
+        """bs #92: a click by number in a <frame> was looked for in the page around it."""
+        frames = [self._make_iframe_element(x, 0, 500, 900) for x in (0, 500)]
+        for frame in frames:
+            frame.node_name = "FRAME"
+        fn = self._get_fn()
+        assert fn(dict(enumerate(frames)), (700, 50))[0] == "frame >> nth=1"
+        frames[1].attributes["name"] = "right"
+        assert fn(dict(enumerate(frames)), (700, 50))[0] == 'frame[name="right"]'
+        # an <iframe> before them does not move the place among the <frame>s
+        frames[1].attributes["name"] = ""
+        frames.insert(0, self._make_iframe_element(0, 950, 10, 10))
+        assert fn(dict(enumerate(frames)), (700, 50))[0] == "frame >> nth=1"
+        assert fn(dict(enumerate(frames)), (5, 955))[0] == "iframe >> nth=0"
+        assert fn(dict(enumerate(frames)), (1200, 50)) == (None, None)
 
     def _get_fn(self):
         from browser_service.agent.registration import _detect_iframe_context

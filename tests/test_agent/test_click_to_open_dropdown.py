@@ -97,6 +97,24 @@ MAIN_SHAPES = [
         None,
         id="wide-parent-nothing-opens",
     ),
+    *(
+        pytest.param(shape, "#size-trigger", "Large", {}, expected, id=shape)
+        for shape, expected in (
+            ("other-open", "size:Large"),
+            ("other-open-longer", "size:Large (L)"),
+            ("other-open-behind", "size:Large"),
+            ("other-closes", "size:Large"),
+            ("other-open-late", "size:Large"),
+            ("other-open-late-options", "size:Large"),
+            ("nested", "size:Large"),
+            # twice the same words in the one list we opened: the first, never the other list's (bs #51)
+            ("other-open-twice", "size:Large"),
+            ("other-open-near-twice", "size:Large"),
+            # not there, or only as a part of two options: nobody can say which
+            ("other-open-two-longer", None),
+            ("other-open-without", None),
+        )
+    ),
     # Pins an ACCEPTED COST of the design (an honest failure where main selects), not the ideal.
     pytest.param(
         "always-visible-listbox", "#lb-menu", "Large", {}, None, id="always-visible-listbox"
@@ -108,6 +126,10 @@ FRAME_SHAPES = [
     pytest.param("portal-same", "#to-trigger", "Beta", {}, "to:Beta", id="portal-same"),
     pytest.param("shared-parent", "#size-trigger", "Beta", {}, "size:Beta", id="shared-parent"),
     pytest.param("tom-select", "#ts2-ts-control", "Beta", TOM_SELECT, "ts2:Beta", id="tom-select"),
+    pytest.param("other-open", "#size-trigger", "Large", {}, "size:Large", id="other-open"),
+    pytest.param(
+        "other-open-twice", "#size-trigger", "Large", {}, "size:Large", id="other-open-twice"
+    ),
     pytest.param(
         "nothing-opens-listbox-after",
         "#size-trigger",
@@ -160,7 +182,7 @@ def _assert_outcome(picks, note, status, performed, value, expected):
     if expected:
         # Which loop matched: exact when the value is the whole option text, else partial.
         loop = "exact" if value == expected.split(":")[1] else "partial"
-        assert f"(click-to-open, {loop}," in note, note
+        assert f"(click-to-open, {loop})" in note, note
 
 
 @pytest.mark.parametrize("shape, trigger, value, flags, expected", MAIN_SHAPES)
@@ -249,7 +271,7 @@ async def test_a_partial_value_falls_through_with_the_record_click_shared(page):
     note, status, _, _ = await _orchestrate(page, "#to-trigger", "Bet", record_out=record_out)
 
     assert await page.locator(":root").evaluate("() => window.__picks") == ["to:Beta"], note
-    assert status == "auto_ok" and "(click-to-open, partial," in note, note
+    assert status == "auto_ok" and "(click-to-open, partial)" in note, note
     assert record_out["outcome"] == "no_match"
 
 
@@ -444,7 +466,7 @@ async def test_the_opener_is_clicked_once_on_a_widget_that_toggles(page):
     note, status, _, _ = await _orchestrate(page, "#ship", "Germany", record_out=record_out)
 
     assert record_out["outcome"] == "nothing_opened"
-    assert status == "auto_ok" and "(click-to-open, exact," in note, note
+    assert status == "auto_ok" and "(click-to-open, exact)" in note, note
     assert await page.evaluate("() => window.__picks") == ["ship:Germany"]
 
 
@@ -473,7 +495,7 @@ async def test_a_scope_lost_after_the_list_opened_leaves_the_step_to_the_click_t
     note, status, _, _ = await _orchestrate(page, "#ship", "Germany", record_out=record_out)
 
     assert record_out["outcome"] == "nothing_opened"
-    assert status == "auto_ok" and "(click-to-open, exact," in note, note
+    assert status == "auto_ok" and "(click-to-open, exact)" in note, note
     assert await page.evaluate("() => window.__picks") == ["ship:Germany"]
 
 

@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 
+@pytest.hookimpl(wrapper=True)
 def pytest_collection_modifyitems(config, items):
     """Sub-classify the `integration` umbrella into `fixture` vs `live`.
 
@@ -23,6 +24,9 @@ def pytest_collection_modifyitems(config, items):
       CI-safe. Everything else marked integration.
 
     Kept here (not per-file) so the taxonomy has a single source of truth.
+
+    TEST_GROUP="2/6" then keeps every sixth of the tests that -m selected, from the second on: ci.yml runs
+    the six groups side by side, together they are every test once.
     """
     for item in items:
         if item.get_closest_marker("integration") is None:
@@ -32,6 +36,14 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.live)
         else:
             item.add_marker(pytest.mark.fixture)
+    result = yield  # -m has selected
+    if group := os.environ.get("TEST_GROUP"):
+        number, groups = map(int, group.split("/"))
+        config.hook.pytest_deselected(
+            items=[item for i, item in enumerate(items) if i % groups != number - 1]
+        )
+        items[:] = items[number - 1 :: groups]
+    return result
 
 
 # ---------------------------------------------------------------------------

@@ -275,7 +275,7 @@ STRUCTURAL_CANDIDATES_JS = """(el, volatile) => {
   const stepTokens = n => { const c = firstClass(n); return c ? [['class', c]] : []; };
   // The shortest selector that finds exactly el inside container a: tag.class, tag, then the
   // hop path with R2 pins.
-  const innerSel = a => {
+  const innerSel = (a, fromTop) => {
     const tries = [];
     const c = firstClass(el);
     if (c) tries.push([`${tag}${clsSel(c)}`, [['class', c]]]);
@@ -290,6 +290,7 @@ STRUCTURAL_CANDIDATES_JS = """(el, volatile) => {
       hopTokens.push(...stepTokens(n));
     }
     tries.push([hops.join(' > '), hopTokens]);
+    if (fromTop) tries.push([':scope > ' + hops.join(' > '), hopTokens]);
     for (const [s, t] of tries) {
       const m = a.querySelectorAll(s);
       if (m.length === 1 && m[0] === el) return [s, t];
@@ -356,6 +357,11 @@ STRUCTURAL_CANDIDATES_JS = """(el, volatile) => {
       cardFound = true;
       break;
     }
+  }
+  // Its place inside each row around it, for a row that is found by its words (structural_address).
+  for (let a = el.parentElement; a; a = a.parentElement) {
+    const inside = ['TR', 'LI'].includes(a.tagName) && innerSel(a, true);
+    if (inside) add('in-row', ...inside);
   }
   const cls = classesOf(el).filter(okClass);
   for (const c of cls) add('class', `${tag}${clsSel(c)}`, [['class', c]]);
@@ -425,6 +431,13 @@ async def _volatile_tokens(handle) -> List[List[str]]:
     return volatile
 
 
+def _may_ship(cand: Dict[str, Any], observed: str) -> bool:
+    """A candidate without the value, without a volatile token (a backstop), and one Robot Framework can read (bs #60)."""
+    if any(_is_volatile_token(kind, value) for kind, value in cand["tokens"]):
+        return False
+    return not carries_value(cand["locator"], observed) and robot_safe(cand["locator"])
+
+
 async def structural_address(
     search_context, handle, observed: str, row: str = ""
 ) -> Optional[Dict[str, Any]]:
@@ -436,18 +449,19 @@ async def structural_address(
         logger.info(f"   ⚠️ Read-address candidate read failed: {e}")
         return None
     in_row_too = row and not carries_value(row, observed)
-    for cand in candidates or []:
-        locator = cand.get("locator") or ""
-        # Backstop: never ship a candidate built on a volatile token.
-        if any(_is_volatile_token(kind, value) for kind, value in cand.get("tokens") or []):
-            continue
-        if carries_value(locator, observed) or not robot_safe(locator):  # bs #60
+    candidates = [c for c in candidates or [] if _may_ship(c, observed)]
+    places = [c["locator"] for c in candidates if c["kind"] == "in-row"]
+    for cand in candidates:
+        locator = cand["locator"]
+        if cand["kind"] == "in-row":
             continue
         alone = await _unique_same(search_context, locator, handle)
         if in_row_too and not (alone and cand.get("kind") in ("id", "test-id")):
-            in_row = f"{row} >> {locator.rpartition(' >> ')[2]}"
-            if await _unique_same(search_context, in_row, handle):
-                return {"locator": in_row, "kind": "named-row"}
+            # Its like may stand in the row twice: then its place there, before a place on the whole page.
+            for inside in (locator.rpartition(" >> ")[2], *(places if alone else ())):
+                in_row = f"{row} >> {inside}"
+                if await _unique_same(search_context, in_row, handle):
+                    return {"locator": in_row, "kind": "named-row"}
         if alone:
             return {"locator": locator, "kind": cand.get("kind", "")}
         # A hidden copy (display:none menu, responsive twin) makes an otherwise

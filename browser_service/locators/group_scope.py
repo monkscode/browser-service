@@ -20,8 +20,20 @@ from browser_service.locators.stability import classify_locator
 
 logger = logging.getLogger(__name__)
 
-# "the results table" names one box; "both tables", "every table row on the page" and "all links" do not.
-_ONE_BOX_RE = re.compile(r"\b(?:list|table|grid|listbox)\b(?!\s+(?:of|rows?|items?)\b)", re.I)
+# "the results table" and "in Table 1" name one box: an opening word, then plain words up to the noun. "every row
+# of the table" does too; "every table row on the page", "all links" and "all rows per table" name none.
+_OPENS = r"(?:the|this|that|of|in|on|from|inside|within)"
+_PLAIN = rf"(?:(?!(?:{_OPENS}|an?|each|every|any|all|both|either|per)\b)[^\s,;:.()]+\s+)*"
+_BOX = r"(?:list|table|grid|listbox)\b(?!\s+(?:rows?|items?)\b)"
+_ONE_BOX_RE = re.compile(rf"\b{_OPENS}\s+{_PLAIN}{_BOX}(?!\s+of\b)", re.I)
+# ... and these speak of more than one: "every table", "all tables" (not "the web tables grid"), "the table in
+# each section", "the first table and the second table".
+_MORE_BOXES_RE = re.compile(
+    rf"\b(?:each|every|any|both|either|per)\s+{_PLAIN}{_BOX}"
+    rf"|\b(?:lists|tables|grids|listboxes)\b(?!\s+{_BOX})"
+    rf"|\b{_BOX}(?!\s+of\s+all\b)[^,;:.()]*\b(?:each|every|any|all|both|per|and\s+(?:the\s+)?{_PLAIN}{_BOX})\b",
+    re.I,
+)
 
 # null: nothing lies outside the pointed row's box. Else {up: the steps from the target to the box, inside: how many
 # matches it holds, proven}.
@@ -43,6 +55,11 @@ _SCOPE_JS = f"""
 }}
 """
 _HELD_JS = "(matches, box) => matches.every((m) => box.contains(m)) ? matches.length : -1"
+
+
+def names_one_box(words: str) -> bool:
+    """Do the ``words`` speak of one list or table, and of no other?"""
+    return bool(_ONE_BOX_RE.search(words)) and not _MORE_BOXES_RE.search(words)
 
 
 def _inner_forms(locator: str) -> list[str]:
@@ -75,7 +92,7 @@ async def scoped_group(
         return None
     wide = await root.locator(locator).count()
     counted = {expects, *map(int, re.findall(r"\b\d{1,5}\b", words))}
-    if found["proven"] and _ONE_BOX_RE.search(words) and wide not in counted:
+    if found["proven"] and names_one_box(words) and wide not in counted:
         box = (await target.evaluate_handle(ANCESTOR_AT_JS, found["up"])).as_element()
         address = (await structural_address(root, box, "") or {}).get("locator")
         for inner in _inner_forms(locator) if address else ():

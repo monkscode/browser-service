@@ -74,7 +74,8 @@ t => {{
         return (c.textContent || '').replace(/\\s+/g, ' ').trim();
     }};
     const own = ({OWN_TEXT_JS})(t);
-    if (t.querySelector(marked)) [own[0], own[1], own[6]] = [textOf(t), '', ''];
+    // a marked one that holds another keeps none of its text: it was typed, too
+    if (!t.closest(marked) && t.querySelector(marked)) [own[0], own[1], own[6]] = [textOf(t), '', ''];
     const byId = (t.getAttribute('aria-labelledby') || '').split(/\\s+/).filter(Boolean)
         .map((id) => t.ownerDocument.getElementById(id)).filter(Boolean);
     const captioned = t.localName === 'input' && ['button', 'submit', 'reset'].includes(t.type);

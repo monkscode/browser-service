@@ -136,6 +136,42 @@ async def test_boxes_inside_the_row():
         assert await _reads(page, best, "£2.20")
 
 
+CHIP = "<div class='chip'><span class='v'>{}</span></div>"
+TWO_ALIKE = {
+    "list": ("<ul>{}</ul>", "<li><b>{}</b>{}{}</li>", "li:nth-of-type(2) .chip >> nth={} >> .v"),
+    "table": (
+        "<table><tbody>{}</tbody></table>",
+        "<tr><td>{}</td><td>{}{}</td></tr>",
+        "tr:nth-of-type(2) .chip >> nth={} >> .v",
+    ),
+    "deeper-twin": (
+        "<ul>{}</ul>",
+        "<li><b>{}</b>{}<section>{}</section></li>",
+        "li:nth-of-type(2) .chip >> nth={} >> .v",
+    ),
+}
+
+
+@pytest.mark.parametrize("child", [0, 1], ids=["first", "second"])
+@pytest.mark.parametrize("page_kind", TWO_ALIKE)
+async def test_two_like_children_of_the_named_row(page_kind, child):
+    """The row by its name, the child by its place inside it: after a new sort it is still Bob's."""
+    around, row, at = TWO_ALIKE[page_kind]
+    prices = {"Ann": ("£1.10", "£1.20"), "Bob": ("£2.10", "£2.20"), "Cy": ("£3.10", "£3.20")}
+
+    def html(*names):
+        return around.format(
+            "".join(row.format(n, *(CHIP.format(p) for p in prices[n])) for n in names)
+        )
+
+    price = prices["Bob"][child]
+    async with open_page(html("Ann", "Bob", "Cy")) as page:
+        best = shipped(await _ask(page, at.format(child), price, "Bob", words="its price"))
+        assert 'has-text("Bob")' in best and "£" not in best
+        await page.set_content(html("Bob", "Cy", "Ann"))
+        assert await _reads(page, best, price)
+
+
 # --- a step that counts -------------------------------------------------------------------------------------------
 
 

@@ -1067,11 +1067,17 @@ class TestTheProvenLocatorShips:
         result = self._ship(workflow_harness, best, entries, element_info={"id": "total"})
         assert result["best_locator"] == best
 
-    def test_only_unique_and_valid_addresses_are_listed_beside_it(self, workflow_harness):
+    @pytest.mark.parametrize(
+        "unique, valid, listed",
+        [(False, True, []), (True, False, []), (False, False, []), (True, True, ["td.x"])],
+    )
+    def test_only_unique_and_valid_addresses_are_listed_beside_it(
+        self, workflow_harness, unique, valid, listed
+    ):
         best = "id=a"
-        entries = [loc("td.x", "css", unique=False, valid=False), loc(best, "id")]
+        entries = [loc("td.x", "css", unique=unique, valid=valid), loc(best, "id")]
         result = self._ship(workflow_harness, best, entries)
-        assert [e["locator"] for e in result["all_locators"]] == [best]
+        assert [e["locator"] for e in result["all_locators"]] == [best, *listed]
 
     def test_a_group_keeps_its_address_of_many(self, workflow_harness):
         entries = [loc("tr.row", "collection", unique=False)]

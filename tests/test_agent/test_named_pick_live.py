@@ -690,9 +690,9 @@ async def test_a_shadow_root(mode, count):
     )
     async with open_page("<x-y></x-y><p>Bye</p>") as page:
         await page.evaluate(make)
-        if count:  # it stands once, and its address finds that one
-            _, result = await _ask(page, expected_text="Saved")
-            assert found(result) and await page.locator(shipped(result)).count() == 1
+        if count:  # it stands once, and its address finds that one, not the host around it
+            best, text, _ = await _named(page, expected_text="Saved")
+            assert text == "Saved" and await page.locator(best).evaluate("e => e.localName") == "p"
         else:
             service, _ = await _nothing(page, expected_text="Saved")
             assert service.asked == []

@@ -39,7 +39,7 @@ dependencies = [
     # browser-use exact-pins its own tree (openai, mcp, pydantic, google-genai,
     # aiohttp) — never co-install with crewai in one venv.
     "browser-use==0.13.7",
-    "playwright>=1.40.0",
+    "playwright>=1.51.0",  # the first with locator.filter(visible=...)
     "pydantic>=2.0.0",
     "pydantic-settings>=2.0.0",
     "aiohttp>=3.9.0",

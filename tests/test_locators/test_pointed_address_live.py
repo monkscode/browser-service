@@ -465,6 +465,23 @@ async def test_a_marked_part_is_never_repeated(html, words, caplog):
 
 
 @pytest.mark.parametrize("words", [None, "Nope"])
+@pytest.mark.parametrize("by", [NUMBER, POINT])
+@pytest.mark.parametrize(
+    "html, at",
+    [
+        ("<div contenteditable nlrf-secret>hush-7 <b nlrf-secret>hush-8</b></div>", "div"),
+        ("<div contenteditable nlrf-secret><p>hush-7 <b nlrf-secret>hush-8</b></p></div>", "p"),
+    ],
+    ids=["marked", "inside-a-marked"],
+)
+async def test_a_marked_editor_that_holds_a_marked_field(html, at, by, words, caplog):
+    """Its other text is a typed secret too: only a box that is not marked itself shows the rest of its text."""
+    caplog.set_level(logging.DEBUG)
+    result, _ = await ship(html, at, words, by=by)
+    assert "hush" not in str(result) and "hush" not in caplog.text
+
+
+@pytest.mark.parametrize("words", [None, "Nope"])
 @pytest.mark.parametrize(
     "label",
     [

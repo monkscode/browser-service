@@ -159,6 +159,10 @@ KEPT = {
     ),
     "every-row-of-the-page": (TWO, ".B tr", "tr", 5, "every table row on the page", "tbody tr"),
     "rows-of-both-tables": (TWO, ".B tr", "tr", 5, "all rows of both tables", "tbody tr"),
+    "rows-of-every-table": (TWO, ".B tr", "tr", 5, "all rows from every table", "tbody tr"),
+    "items-of-each-list": (NAV + LIST, "main li", "li", 5, "all items from each list", "li"),
+    "rows-of-every-table-of-the-grid": (TWO, ".B tr", "tr", 5)
+    + ("all rows of every table in the grid", "tbody tr"),
     "tags-of-every-product": (f"<ul class=shop>{TAGS}</ul>", ".tag", ".tag", 4, "the tags", ".tag"),
     "orders-under-two-days": (DAYS, ".orders li", ".orders li", 5, "all orders", ".orders li"),
     "one-list-in-two-columns": (CUT, ".col li", ".col li", 5, ITEMS, ".col li"),

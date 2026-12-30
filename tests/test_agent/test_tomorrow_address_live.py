@@ -90,7 +90,7 @@ LAPTOPS, PLACE = "#item >> nth=1", "xpath=//div[1]/a[3]"
 async def test_a_click_ships_the_label_not_the_place():
     async with open_page(MENU) as page:
         best = await _call(page, LAPTOPS, "Laptops", "Laptops link in the menu", action="click")
-        assert best == 'text="Laptops"'
+        assert best == 'role=link[name="Laptops"]'
 
 
 @pytest.mark.parametrize(
@@ -128,7 +128,7 @@ async def test_a_link_in_a_frame_ships_its_words():
             "'Full plan' link in the frame at the bottom of the page",
             action="click",
         )
-        assert best == 'iframe[id="shop"] >>> text="Full plan" >> visible=true'
+        assert best == 'iframe[id="shop"] >>> role=link[name="Full plan"]'
 
 
 # --- a row the step names ----------------------------------------------------------------------------------------
@@ -227,11 +227,11 @@ async def test_a_card_the_step_names():
         assert " >> nth=1 >> " in await _call(page, at, "$7", "price of the second product")
 
 
-async def test_a_card_the_step_does_not_name_is_still_found():
-    """The text finds only the title in the card, and the step's words are no label: today's address stays."""
+async def test_a_card_the_step_does_not_name_ships_the_words_sent():
+    """The step names no product; the words the agent sent do, and today's id would be gone tomorrow."""
     async with open_page(SHOP) as page:
         best = await _call(page, "a.card >> nth=1", "Long Nose", "second product", action="click")
-        assert best == f'[data-test="item-{ULIDS[1]}"]'
+        assert best == 'a:has-text("Long Nose")'
 
 
 async def test_a_named_row_in_a_frame():

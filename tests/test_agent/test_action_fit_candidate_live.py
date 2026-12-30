@@ -121,7 +121,7 @@ async def test_volatile_candidate_yields_to_a_stable_locator(page, action_fit_on
     out = await _pick_option(
         page, "id=react-select-3-option-2", "#react-select-3-option-2", "Purple", "click"
     )
-    assert out["best_locator"] == 'text="Purple"'
+    assert out["best_locator"] == 'role=option[name="Purple"]'
     assert out["stability"] == "stable"
 
 
@@ -215,7 +215,7 @@ async def test_demoted_icon_link_candidate_yields_to_the_same_element_by_its_tit
     page, action_fit_on
 ):
     out = await _click_icon_link(page, ICON_TITLED_PAGE, "Save")
-    assert out["best_locator"] == 'role=link[name="Save"]'
+    assert out["best_locator"] == '[title="Save"]'
     assert out["stability"] == "stable"
     assert await page.locator(out["best_locator"]).get_attribute("id") == "mainForm:j_idt45"
 
@@ -250,5 +250,5 @@ async def test_demoted_icon_link_candidate_yields_to_the_same_element_inside_a_f
         is_collection=False,
         action="click",
     )
-    assert out["best_locator"] == f'{frame} >>> role=link[name="Save"]'
+    assert out["best_locator"] == f'{frame} >>> [title="Save"]'
     assert out["stability"] == "stable"

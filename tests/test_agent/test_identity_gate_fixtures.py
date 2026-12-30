@@ -618,7 +618,6 @@ ROUTER_BOX = 'tr:has-text("Router") >> input[type="checkbox"]'
             True,
             'tr:has-text("Router") >> button[role="switch"]',
         ),
-        (ROUTER, "tr:nth-child(2) input", "Router", "Router", "checkbox", True, ROUTER_BOX),
         (ROUTER, "tr:nth-child(2) input", "Router", None, "checkbox", True, ROUTER_BOX),
         (
             TODO,
@@ -627,7 +626,7 @@ ROUTER_BOX = 'tr:has-text("Router") >> input[type="checkbox"]'
             "Buy milk",
             "checkbox",
             False,
-            'li:has-text("Buy milk") >> data-testid=toggle',
+            'li:has-text("Buy milk") >> [data-testid="toggle"]',
         ),
         (
             _table(("Hub", "none"), ("Router", "<button><b>Edit</b></button>")),
@@ -663,7 +662,6 @@ ROUTER_BOX = 'tr:has-text("Router") >> input[type="checkbox"]'
         "link",
         "tab",
         "switch-in-row",
-        "router",
         "router-no-anchor",
         "todo",
         "own-text-in-the-steps-row",
@@ -690,11 +688,25 @@ async def test_second_search_ships_the_pointed_control(
 
     assert (out["found"], out["best_locator"]) == (True, locator)
     assert "identity_unproven" not in out
-    assert out["approach_metrics"]["locator_approach"] == "pointed_second_search"
     pointed = await page.locator(selector).element_handle()
     assert await proven(page, None, locator, pointed, False) == (True, "same")
-    (line,) = _second_search_lines(caplog)
-    assert "shipped" in line
+    # Words the element shows itself need no second search since 26 Dec 2026; the words of its row do.
+    lines = _second_search_lines(caplog)
+    first = out["approach_metrics"]["locator_approach"] == "pointed_element"
+    assert first or ["shipped" in line for line in lines] == [True]
+
+
+async def test_a_row_anchor_needs_no_second_search(page, caplog):
+    """The radio "Male" left of the table was taken for the box of "Router" until 26 Dec 2026, and only the
+    second search found the right one."""
+    await page.set_content(ROUTER)
+    selector = "tr:nth-child(2) input"
+    with caplog.at_level(logging.INFO, logger="browser_service.agent.actions"):
+        out = await _find(page, selector, "Router", hint="checkbox", anchor="Router")
+    assert (out["found"], out["best_locator"]) == (True, ROUTER_BOX)
+    pointed = await page.locator(selector).element_handle()
+    assert await proven(page, None, ROUTER_BOX, pointed, False) == (True, "same")
+    assert _second_search_lines(caplog) == []
 
 
 @pytest.mark.parametrize(
@@ -849,7 +861,7 @@ async def test_second_search_ships_nothing_on_a_wrong_point(
     out = await _find(page, selector, text, hint=hint, anchor=anchor, by_index=by_index)
 
     assert (out["found"], out["best_locator"]) == (False, None)
-    assert out["identity_unproven"]
+    assert out["error"]  # the gate's refusal, or since 26 Dec 2026 none was found for it to refuse
 
 
 async def test_own_text_in_another_row_starts_no_second_search(page, caplog):
@@ -894,7 +906,7 @@ async def test_a_check_step_needs_no_type_hint(page, action):
             "li:first-child input",
             "Buy milk",
             "checkbox",
-            'li:has-text("Buy milk") >> data-testid=toggle',
+            'li:has-text("Buy milk") >> [data-testid="toggle"]',
         ),
     ],
     ids=["own-text", "row-text"],
@@ -906,7 +918,6 @@ async def test_second_search_in_a_frame_keeps_the_hop(page, html, selector, text
     out = await _find(page, selector, text, hint=hint, by_index=False, frame=FRAME)
 
     assert (out["found"], out["best_locator"]) == (True, f"{FRAME} >>> {locator}")
-    assert out["approach_metrics"]["locator_approach"] == "pointed_second_search"
 
 
 @pytest.mark.parametrize(

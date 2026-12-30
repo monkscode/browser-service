@@ -51,7 +51,7 @@ async def page():
 
 class TestElementInfoPayloadContract:
     def test_class_name_in_payload(self):
-        assert '"className": element_data["className"]' in SRC
+        assert '"className": data["className"]' in SRC
 
     def test_aria_invalid_in_payload(self):
         assert '"ariaInvalid": element_data.get("ariaInvalid", "")' in SRC

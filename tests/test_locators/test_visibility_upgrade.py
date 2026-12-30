@@ -12,18 +12,14 @@ The fix: when a candidate matches >1 elements but exactly one is
 visible, upgrade it to `{locator} >> visible=true` instead of
 discarding. Covered seams:
   - _upgrade_to_visible_only(): the shared helper
-  - _validate_strategy_candidates(): STEP-3 strategy validation
   - _generate_locators_from_element_data(): STEP-0 candidate loop
-  - _find_element_by_description(): description fallback
-  - _find_element_by_expected_text(): text-first without coordinates
+  - _find_box_by_label(): text-first without coordinates
 """
 
 from browser_service.locators.smart_locator import (
-    _find_element_by_description,
-    _find_element_by_expected_text,
+    _find_box_by_label,
     _generate_locators_from_element_data,
     _upgrade_to_visible_only,
-    _validate_strategy_candidates,
 )
 
 
@@ -107,71 +103,6 @@ class TestUpgradeToVisibleOnly:
         )
 
 
-class TestStrategyValidatorUpgrade:
-    """STEP-3: a duplicated-id strategy must validate as unique via the
-    visible-only composite instead of being recorded not-unique."""
-
-    @staticmethod
-    def make_strategies() -> list:
-        return [
-            {"type": "id", "locator": "#export", "priority": 1, "strategy": "Native ID attribute"},
-            {
-                "type": "text",
-                "locator": 'text="Export"',
-                "priority": 6,
-                "strategy": "Visible text content",
-            },
-        ]
-
-    async def test_hidden_duplicate_id_upgrades_and_early_exits(self):
-        ctx = FakeSearchContext(
-            {
-                "#export": FakeLocator(2),
-                "#export >> visible=true": FakeLocator(1, "Export"),
-                'text="Export"': FakeLocator(2),
-            }
-        )
-        result = await _validate_strategy_candidates(
-            ctx, self.make_strategies(), expected_text="Export"
-        )
-        # Upgraded priority-1 id is unique + semantically right -> early exit
-        assert len(result) == 1
-        entry = result[0]
-        assert entry["locator"] == "#export >> visible=true"
-        assert entry["unique"] and entry["valid"]
-        assert entry["count"] == 1
-        assert entry["visibility_filtered"] is True
-
-    async def test_multiple_visible_stays_not_unique(self):
-        """Two VISIBLE matches: genuinely ambiguous — no upgrade."""
-        ctx = FakeSearchContext(
-            {
-                "#export": FakeLocator(2),
-                "#export >> visible=true": FakeLocator(2),
-                'text="Export"': FakeLocator(0),
-            }
-        )
-        result = await _validate_strategy_candidates(ctx, self.make_strategies())
-        id_entry = [r for r in result if r["type"] == "id"][0]
-        assert id_entry["locator"] == "#export"
-        assert not id_entry["unique"]
-        assert id_entry["count"] == 2
-        assert "visibility_filtered" not in id_entry
-
-    async def test_naturally_unique_candidate_untouched(self):
-        ctx = FakeSearchContext(
-            {
-                "#export": FakeLocator(1, "Export"),
-                'text="Export"': FakeLocator(1, "Export"),
-            }
-        )
-        result = await _validate_strategy_candidates(
-            ctx, self.make_strategies(), expected_text="Export"
-        )
-        assert result[0]["locator"] == "#export"
-        assert "visibility_filtered" not in result[0]
-
-
 class TestElementDataLoopUpgrade:
     """STEP-0: the duplicated-id candidate from element_data must come
     back as a visible-only composite with the flag in the payload."""
@@ -233,40 +164,3 @@ class TestElementDataLoopUpgrade:
             expected_text="Export",
         )
         assert result is None  # unchanged pre-fix behavior
-
-
-class TestDescriptionFallbackUpgrade:
-    """Description-derived selectors get the same rescue."""
-
-    async def test_text_selector_upgrades(self):
-        ctx = LenientFakeContext(
-            {
-                'text="Save"': FakeLocator(2),
-                'text="Save" >> visible=true': FakeLocator(1, "Save"),
-            }
-        )
-        result = await _find_element_by_description(ctx, "Save button")
-        assert result == {"locator": 'text="Save" >> visible=true'}
-
-
-class TestTextFirstNoCoordsUpgrade:
-    """Text-first without coordinates: with coords the existing
-    disambiguator already applies a visible filter; without coords the
-    upgrade is the only rescue."""
-
-    async def test_upgrade_without_coordinates(self):
-        ctx = LenientFakeContext(
-            {
-                'text="Save"': FakeLocator(2),
-                'text="Save" >> visible=true': FakeLocator(1, "Save"),
-            }
-        )
-        result = await _find_element_by_expected_text(
-            ctx,
-            "Save",
-            "Save button",
-            x=None,
-            y=None,
-        )
-        assert result is not None
-        assert result["locator"] == 'text="Save" >> visible=true'

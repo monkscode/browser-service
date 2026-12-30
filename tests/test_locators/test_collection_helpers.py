@@ -2,12 +2,11 @@
 
 Covers the classification and selector-derivation logic in
 browser_service.locators.handlers.collection that runs before any live
-page work: _is_collection_element, _extract_collection_class, and the
-tag/class strategies of _find_collection_locator (driven by a counting
-page stub, no browser).
+page work: _extract_collection_class and the tag / class strategies of
+_find_collection_locator (driven by a counting page stub, no browser).
+The finder as a whole: test_find_group_live.py.
 """
 
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -16,8 +15,6 @@ from browser_service.locators.handlers.collection import (
     _extract_collection_class,
     _find_collection_by_text_traversal,
     _find_collection_locator,
-    _is_collection_element,
-    find_locator,
 )
 
 
@@ -31,24 +28,6 @@ class _CountPage:
         m = MagicMock()
         m.count = AsyncMock(return_value=self._counts.get(selector, 0))
         return m
-
-
-class TestIsCollectionElement:
-    def test_description_keyword_detects(self):
-        assert _is_collection_element({}, "get all visible rows") is True
-
-    def test_standard_collection_tag_detects(self):
-        assert _is_collection_element({"tagName": "TR"}, "a cell") is True
-
-    def test_class_pattern_detects(self):
-        assert _is_collection_element({"className": "product record"}, "x") is True
-
-    def test_nav_prefixed_class_is_not_a_collection(self):
-        # nav-item must not read as the 'item' collection pattern
-        assert _is_collection_element({"className": "nav-item"}, "menu link") is False
-
-    def test_plain_element_is_not_a_collection(self):
-        assert _is_collection_element({"tagName": "button", "className": "btn"}, "submit") is False
 
 
 class TestExtractCollectionClass:
@@ -69,28 +48,23 @@ class TestExtractCollectionClass:
 
 class TestFindCollectionLocator:
     @pytest.mark.asyncio
-    async def test_table_row_strategy(self):
-        page = _CountPage({"tbody tr": 5})
-        result = await _find_collection_locator(page, {"tagName": "tr"}, "row")
-        assert result == "tbody tr"
-
-    @pytest.mark.asyncio
-    async def test_list_item_strategy(self):
-        page = _CountPage({"ul li": 3})
-        result = await _find_collection_locator(page, {"tagName": "li"}, "item")
-        assert result == "ul li"
-
-    @pytest.mark.asyncio
-    async def test_class_based_strategy(self):
-        page = _CountPage({".product-row": 8})
-        result = await _find_collection_locator(page, {"tagName": "div"}, "product-row")
-        assert result == ".product-row"
-
-    @pytest.mark.asyncio
-    async def test_no_multiple_matches_returns_none(self):
-        page = _CountPage({})  # every selector counts 0
-        result = await _find_collection_locator(page, {"tagName": "div"}, "row")
-        assert result is None
+    @pytest.mark.parametrize(
+        "counts, tag, cls, address",
+        [
+            ({"tbody tr": 5, ".row": 9}, "tr", "row", "tbody tr"),
+            ({"table tr:not(:first-child)": 4}, "tr", "row", "table tr:not(:first-child)"),
+            ({"ul li": 3}, "li", "item", "ul li"),
+            ({"ol li": 3}, "li", "item", "ol li"),
+            ({".product-row": 8}, "div", "product-row", ".product-row"),
+            ({".product-row": 1}, "div", "product-row", None),
+            ({"tbody tr": 5}, "tr", "", None),  # a row without a class: the walk finds it
+        ],
+    )
+    async def test_the_kind_of_the_pointed_element(self, counts, tag, cls, address):
+        data = {"tagName": tag, "className": cls}
+        found = await _find_collection_locator(_CountPage(counts), data)
+        assert (found and found["locator"]) == address
+        assert not found or found["count"] == counts[address]
 
 
 class _TravLocator:
@@ -167,35 +141,3 @@ class TestFindCollectionByTextTraversal:
     @pytest.mark.asyncio
     async def test_short_text_is_skipped(self):
         assert await _find_collection_by_text_traversal(_TraversalPage(1, {}, 1), "a") is None
-
-
-class TestFindLocatorEntryPoint:
-    @pytest.mark.asyncio
-    async def test_text_traversal_result_is_built_into_collection_result(self):
-        """find_locator's primary path returns a built collection result when the
-        text-traversal beacon resolves a multi-row locator."""
-        type_info = SimpleNamespace(confidence=0.9, signals=["collection"], framework="native")
-        row_info = {
-            "tag": "tr",
-            "className": "product-row",
-            "parentAnchor": "tbody",
-            "role": "",
-            "siblingCount": 5,
-        }
-        search_context = _TraversalPage(beacon_count=1, row_info=row_info, validate_count=5)
-
-        result = await find_locator(
-            page=None,
-            element_data={"tagName": "tr", "className": "product-row"},
-            type_info=type_info,
-            element_id="elem_1",
-            element_description="first product row",
-            expected_text="Cierra",
-            search_context=search_context,
-            iframe_context=None,
-            confirmed_coords=None,
-        )
-
-        assert result is not None
-        assert result["best_locator"] == "tbody > tr.product-row"
-        assert result["count"] == 5

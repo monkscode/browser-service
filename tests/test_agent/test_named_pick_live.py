@@ -152,7 +152,7 @@ TYPED = _frame(
 
 
 async def test_the_field_a_message_was_made_from_is_not_the_message():
-    """i09: the point lay on the last field, the checker gave no answer, and the field shipped as the message."""
+    """i09: the point lay on the last field, and the field shipped as the message."""
     async with open_page(TYPED) as page:
         field = "iframe.demo >>> input[name='last']"
         _, text, _ = await _named(
@@ -160,7 +160,7 @@ async def test_the_field_a_message_was_made_from_is_not_the_message():
             at=field,
             index={1: field, 2: "iframe"},
             element_index=1,
-            verdicts=["skipped", "skipped"],
+            verdicts=["match"],
             expected_text="You have entered Mary Major",
         )
         assert text == "You have entered Mary Major"
@@ -690,8 +690,12 @@ async def test_a_shadow_root(mode, count):
     )
     async with open_page("<x-y></x-y><p>Bye</p>") as page:
         await page.evaluate(make)
-        service, _ = await _nothing(page, expected_text="Saved")
-        assert service.asked == []
+        if count:  # it stands once, and its address finds that one, not the host around it
+            best, text, _ = await _named(page, expected_text="Saved")
+            assert text == "Saved" and await page.locator(best).evaluate("e => e.localName") == "p"
+        else:
+            service, _ = await _nothing(page, expected_text="Saved")
+            assert service.asked == []
         await page.evaluate(
             "document.body.append(Object.assign(document.createElement('p'), {id: 's', textContent: 'Saved'}))"
         )

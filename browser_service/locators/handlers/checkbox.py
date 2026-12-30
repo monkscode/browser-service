@@ -15,11 +15,11 @@ Strategy order:
      ``smart_locator.py``. Walks ``<label>`` / nested input / adjacent
      input patterns from the visible label text. Re-
      exported so the existing text-first call site in
-     ``_find_element_by_expected_text`` keeps working unchanged.
+     ``_find_box_by_label`` keeps working unchanged.
   3. Custom-widget anchors for ``role=checkbox|radio|switch`` —
      aria-label, id, or name attribute lookup.
   4. Always-fallback contract: return ``None`` so the orchestrator runs
-     the generic 21-strategy.
+     the generic path.
 
 Public functions:
     find_locator(...) -> Optional[dict]
@@ -406,7 +406,7 @@ async def _build_result(
 # ======================================================================
 # Shared label-walk finder — used by find_locator() Strategy 2 above and
 # by the evidence-gated text-first detour in smart_locator.py
-# (_find_element_by_expected_text). Exact label match is tried before
+# (_find_box_by_label). Exact label match is tried before
 # substring; there is deliberately NO positional (nth) fallback.
 # ======================================================================
 
@@ -537,11 +537,9 @@ async def _resolve_by_label(page, text: str) -> Optional[dict]:
 
 
 async def _resolve_adjacent_input(page, text: str) -> Optional[dict]:
-    """Strategy 2: a text element with an adjacent checkbox/radio."""
+    """Strategy 2: a text element with a checkbox/radio before it, under the same parent."""
     try:
         adjacent_patterns = [
-            f'input[type="checkbox"]:left-of(:text("{text}"):visible)',
-            f'input[type="radio"]:left-of(:text("{text}"):visible)',
             f':text("{text}") >> xpath=preceding-sibling::input[@type="checkbox"]',
             f':text("{text}") >> xpath=preceding-sibling::input[@type="radio"]',
         ]
@@ -592,7 +590,7 @@ async def find_checkbox_or_radio_by_label(page, label_text: str) -> Optional[dic
     This handles multiple scenarios:
       1. ``<label for="id">text</label> <input id="id" type="checkbox">``
       2. ``<label><input type="checkbox"> text</label>``
-      3. ``<input type="checkbox"> text`` (no label, adjacent text)
+      3. ``<input type="checkbox"> <span>text</span>`` (no label, the text's sibling)
 
     Args:
         page: Playwright page object.

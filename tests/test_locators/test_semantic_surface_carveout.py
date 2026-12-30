@@ -49,7 +49,7 @@ async def page():
 async def test_default_still_vetoes_empty_surface_input(page):
     """Regression pin: without the opt-in, the q05 veto stands (the five
     other validate_semantic_match call sites keep today's behavior)."""
-    ok, _ = await validate_semantic_match(None, "Email *", page=page, locator="input[name='email']")
+    ok, _ = await validate_semantic_match("Email *", page=page, locator="input[name='email']")
     assert ok is False
 
 
@@ -57,7 +57,6 @@ async def test_carveout_accepts_empty_surface_interactive(page):
     """The q05 case: unique input, empty surface, label-text
     expected_text -> accept on uniqueness when opted in."""
     ok, _ = await validate_semantic_match(
-        None,
         "Email *",
         page=page,
         locator="input[name='email']",
@@ -70,7 +69,6 @@ async def test_carveout_does_not_bypass_real_mismatch(page):
     """A surface-bearing input that genuinely disagrees is still vetoed
     with the flag on — the carve-out is for surface-LESS elements only."""
     ok, _ = await validate_semantic_match(
-        None,
         "Email *",
         page=page,
         locator="input[name='username']",
@@ -83,7 +81,6 @@ async def test_carveout_ignores_non_interactive_nodes(page):
     """A surface-less div has no interactive affordance — never carved
     out (mirrors the node-path rule exactly)."""
     ok, _ = await validate_semantic_match(
-        None,
         "Email *",
         page=page,
         locator="#empty-div",

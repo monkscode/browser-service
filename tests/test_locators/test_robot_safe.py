@@ -15,7 +15,6 @@ import pytest
 from browser_service.agent.registration import _detect_iframe_context
 from browser_service.locators.css_tokens import css_attr, css_class, css_id, quote_value, robot_safe
 from browser_service.locators.smart_locator import (
-    _build_coordinate_strategies,
     _build_element_data_candidates,
 )
 from browser_service.locators.validation import convert_to_playwright_locator
@@ -94,6 +93,12 @@ def test_quote_value_with_both_quote_kinds_is_skipped():
     assert quote_value("it's") == '"it\'s"'
 
 
+def test_a_hint_with_quotes_names_its_field():
+    """Written in double quotes it was no address, and the field got its place on the page."""
+    cands = _build_element_data_candidates({"tagName": "input", "placeholder": 'Say "hi"'})
+    assert [c["locator"] for c in cands] == ["[placeholder='Say \"hi\"']"]
+
+
 def test_quote_value_collapse_folds_whitespace():
     assert quote_value("  ", collapse=True) == ""
     assert quote_value("\n", collapse=True) == ""
@@ -168,15 +173,6 @@ def test_every_builder_output_is_robot_safe_or_absent(value):
     ):
         data = {"tagName": "input", "type": "text", key: value}
         out += [c["locator"] for c in _build_element_data_candidates(data)]
-    keys = ("id", "name", "dataTestId", "dataTest", "dataQa", "ariaLabel", "placeholder", "title")
-    for key in keys + ("innerText", "className", "parentId", "parentClass", "href"):
-        data = dict.fromkeys(
-            keys + ("innerText", "className", "parentId", "parentClass", "href"), ""
-        )
-        data.update(tagName="a", role="link", textContent=value, value="", alt="", src="", type="")
-        data.update(attributes={}, coordinates={"x": 1, "y": 1}, ariaDescribedby="", siblingIndex=2)
-        data[key] = value
-        out += [s["locator"] for s in _build_coordinate_strategies(data)]
     for attr in ("id", "name", "title"):
         prefix, _ = _detect_iframe_context({0: _iframe_node(**{attr: value})}, (10, 10))
         out.append(prefix)

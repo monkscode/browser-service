@@ -205,8 +205,8 @@ async def test_whole_row_text_keeps_todays_answer(page):
 
 @chromium
 async def test_action_link_is_never_clicked(page):
-    """The Cancel link is never aimed at; the row itself is no control, so nothing ships
-    (point-then-prove D2: a container that is not a control is never proven)."""
+    """The Cancel link is never aimed at; the row itself is no control, so nothing ships. Since 26 Dec
+    2026 no address of the row is made, where the identity gate refused one before."""
     kwargs_over = dict(
         candidate_locator="tr.r-1",
         element_description="table row for order 1234",
@@ -217,7 +217,7 @@ async def test_action_link_is_never_clicked(page):
     assert "inner_control" not in out
     assert out["found"] is False
     assert out["best_locator"] is None
-    assert out["error_type"] == "NotPointedElement"
+    assert "the element you pointed at shows 'Order 1234'" in out["error"]
     assert await page.evaluate("window.__acts") == []  # no action link was clicked
 
 

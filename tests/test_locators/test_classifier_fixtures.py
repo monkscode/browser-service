@@ -96,7 +96,7 @@ class TestBug3TomSelect:
 # ----------------------------------------------------------------------
 # nav_item_negative.html — regression: any of three sibling .nav-items
 # must classify as unknown (NOT collection), letting the standard
-# 21-strategy text fallback produce text= locators.
+# generic text search produce text= locators.
 # ----------------------------------------------------------------------
 
 
@@ -153,7 +153,7 @@ def test_multi_instance_tom_select_each_classified_high(desc):
 # Tier 0 sees role=button (no rule fires for that), no framework class.
 # Tier 1 has only a single low-weight description signal → confidence
 # must drop to "low" so the dispatcher hedges (handler returns None,
-# orchestrator falls through to generic 21-strategy).
+# orchestrator falls through to generic path).
 # ----------------------------------------------------------------------
 
 
@@ -185,7 +185,7 @@ def test_lying_role_div_button_drops_confidence_below_high():
 # Tier 0 Rule 15 fires on role=combobox → dropdown/combobox-input/high.
 # Framework is "combobox-input" (NOT a CSS-in-JS hash). The dropdown
 # handler has no specialized strategy for combobox-input yet, so it
-# falls through to the generic 21-strategy — that's the contract.
+# falls through to the generic path — that's the contract.
 # ----------------------------------------------------------------------
 
 
@@ -232,7 +232,7 @@ def test_shadow_dom_custom_element_classifies_as_unknown():
 # <input type="text"> / <input type="password">. Tier 0 has no rule for
 # text/password input, so they fall through to Tier 1 with no signals.
 # This documents the contract: login fields produce primary_type=unknown
-# and the standard 21-strategy path generates the locator.
+# and the generic path generates the locator.
 # ----------------------------------------------------------------------
 
 

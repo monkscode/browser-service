@@ -13,7 +13,7 @@ Covered seams:
     (label[for] → wrapping label → adjacent sibling)
   - find_locator(): handler results redirect and carry element_info
     {hidden_input, input_locator, proxy_kind}
-  - _find_element_by_expected_text(): the text-first checkbox detour
+  - _find_box_by_label(): the text-first checkbox detour
     applies the same redirect
 """
 
@@ -23,7 +23,7 @@ from browser_service.locators.handlers.checkbox import (
     resolve_hidden_input_proxy,
 )
 from browser_service.locators.smart_locator import (
-    _find_element_by_expected_text,
+    _find_box_by_label,
 )
 
 # ----------------------------------------------------------------------
@@ -331,7 +331,7 @@ class TestTextFirstDetourRedirect:
                 'label[for="agree_box"]': FakeLocator(1, FakeFirst(visible=True)),
             }
         )
-        result = await _find_element_by_expected_text(
+        result = await _find_box_by_label(
             ctx,
             "agree",
             "the checkbox INPUT element for agree",

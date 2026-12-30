@@ -669,7 +669,7 @@ async def test_css_in_js_obfuscated_dropdown_classifies_as_combobox(page):
     # ``combobox-input`` framework has no specialized handler in
     # Phase 2.3 (no Tom Select-style anchor pattern to scope to), so
     # the dropdown handler returns None and the dispatcher falls
-    # through to the generic 21-strategy. That's correct behavior —
+    # through to the generic path. That's correct behavior —
     # the probe + classifier agreement is what matters here, and the
     # generic path still produces a usable id-anchored locator.
     result = await find_unique_locator_at_coordinates(

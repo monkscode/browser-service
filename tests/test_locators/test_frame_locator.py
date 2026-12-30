@@ -178,8 +178,7 @@ def test_gate_adds_the_frame_to_a_result_that_only_starts_with_the_frame_text():
 
 
 def test_gate_prefixes_a_bare_alternative_of_a_prefixed_best():
-    """The re-ranker can promote ANY entry, so one bare alternative is enough
-    to ship a locator without its frame."""
+    """Every reported entry names its frame, not only the shipped one."""
     result = _bare_result(best_locator=f"{FRAME} >>> #save-btn")
     result["all_locators"][0]["locator"] = f"{FRAME} >>> #save-btn"
     out = ensure_frame_on_result(result, FRAME)

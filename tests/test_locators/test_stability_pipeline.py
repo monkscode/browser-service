@@ -27,7 +27,6 @@ from playwright.async_api import async_playwright
 from browser_service.agent.actions import find_unique_locator_action
 from browser_service.config import config
 from browser_service.locators.smart_locator import (
-    _build_coordinate_strategies,
     _generate_locators_from_element_data,
     find_unique_locator_at_coordinates,
 )
@@ -138,83 +137,9 @@ async def test_stable_id_still_wins(page):
     assert result["stability"] == "stable"
 
 
-def _coord_element_data(**overrides) -> dict:
-    """Full-key element_data for _build_coordinate_strategies (direct indexing)."""
-    base = {
-        "tagName": "input",
-        "id": "",
-        "name": "",
-        "className": "",
-        "ariaLabel": "",
-        "placeholder": "",
-        "title": "",
-        "role": "",
-        "dataTestId": "",
-        "dataTest": "",
-        "dataQa": "",
-        "type": "text",
-        "xpath": "",
-        "textContent": "",
-        "innerText": "",
-        "href": "",
-        "siblingIndex": None,
-        "parentId": "",
-        "parentClass": "",
-    }
-    base.update(overrides)
-    return base
-
-
-def test_step3_strategies_carry_stability_tiers():
-    """Every STEP-3 strategy is annotated: volatile framework id, stable
-    name, positional nth-child / xpath-position / first-of-class."""
-    strategies = _build_coordinate_strategies(
-        _coord_element_data(
-            id="ext-gen1042",
-            name="username",
-            className="form-control",
-            siblingIndex=2,
-            parentClass="form-group",
-        )
-    )
-    by_type = {s["type"]: s for s in strategies}
-
-    assert by_type["id"]["stability"] == "volatile"
-    assert by_type["name"]["stability"] == "stable"
-    assert by_type["css-nth-child"]["stability"] == "positional"
-    assert by_type["xpath-class-position"]["stability"] == "positional"
-    assert by_type["xpath-first-of-class"]["stability"] == "positional"
-
-
-def test_step3_dynamic_text_strategy_is_volatile():
-    """text="Cart (3 items)" dies when the count changes — marked volatile."""
-    strategies = _build_coordinate_strategies(
-        _coord_element_data(
-            tagName="button",
-            innerText="Cart (3 items)",
-        )
-    )
-    by_type = {s["type"]: s for s in strategies}
-    assert by_type["text"]["stability"] == "volatile"
-    assert by_type["xpath-text"]["stability"] == "volatile"
-
-
-def test_step3_bare_digit_id_stays_stable():
-    """Narrowed digit rule flows through STEP-3 too (q01 shape)."""
-    strategies = _build_coordinate_strategies(
-        _coord_element_data(
-            tagName="a",
-            id="880667900",
-        )
-    )
-    by_type = {s["type"]: s for s in strategies}
-    assert by_type["id"]["stability"] == "stable"
-
-
-async def test_step3_end_to_end_volatile_id_loses_to_name(page):
-    """Full coordinate path: the target has NO accessible name (no label,
-    placeholder or aria), so STEP 1/2/2.5 fail and STEP 3 reads the DOM at
-    (x, y) — id=ext-gen3003 AND name=payload_ref. The emitted locator must
+async def test_end_to_end_volatile_id_loses_to_name(page):
+    """The target has NO accessible name (no label, placeholder or aria), and the element data names
+    nothing: the DOM is read at (x, y) — id=ext-gen3003 AND name=payload_ref. The emitted locator must
     be the stable name, stability reported in the payload."""
     box = await page.locator("#ext-gen3003").bounding_box()
     x = box["x"] + box["width"] / 2
@@ -227,7 +152,7 @@ async def test_step3_end_to_end_volatile_id_loses_to_name(page):
         element_id="elem_step3",
         element_description="unnamed entry widget",
         expected_text=None,
-        element_data=None,
+        element_data={"tagName": "input"},
     )
     assert result["found"] is True
     assert result["best_locator"] == '[name="payload_ref"]'
@@ -254,6 +179,63 @@ async def test_bare_digit_id_stays_stable(page):
 
 
 # --- bs #58: framework counters in every id segment (real find_unique_locator_action) ---
+
+
+ICON = "<i class='icon'></i>"
+TARGET = "<i class='icon' data-t></i>"
+BOXES = (
+    f"<section class='box'><p>a</p>{TARGET}</section>"
+    f"<section class='box'><p>b</p>{ICON}{ICON}</section>"
+)
+
+
+@pytest.mark.parametrize(
+    "body, with_number",
+    [
+        # its place among its brothers is another element's place in the page
+        (f"<section>{ICON}{ICON}</section><section>{ICON}{TARGET}</section>", False),
+        (f"<section>{ICON}{ICON}</section><section>{ICON}{TARGET}</section>", True),
+        # the first of its class is another element
+        (f"<section><p>a</p><p>b</p><p>c</p>{ICON}<p>d</p>{TARGET}</section>", False),
+        (f"<section><p>a</p><p>b</p><p>c</p>{ICON}<p>d</p>{TARGET}</section>", True),
+        # its place among all children of a box is another place among the box's icons
+        (BOXES, False),
+        (BOXES, True),
+        # a guess would hit here, by luck
+        (f"<section>{ICON}{TARGET}</section>", False),
+        (f"<section>{ICON}{TARGET}</section>", True),
+    ],
+)
+async def test_a_place_in_the_page_is_never_guessed(page, body, with_number):
+    """An icon with nothing but a class it shares. Without the agent's element number it is not found, and the
+    agent reads why; with the number, and no text sent along, its own path ships."""
+    await page.set_content(
+        "<style>i{display:inline-block;width:24px;height:24px}</style>" + body,
+    )
+    target = page.locator("[data-t]")
+    box = await target.bounding_box()
+    path = await target.evaluate(
+        """e => { window.meant = e; e.removeAttribute('data-t');
+          const brothers = [...e.parentElement.children].filter(c => c.localName === 'i');
+          const boxes = [...document.body.children].filter(c => c.localName === 'section');
+          return `html/body/section[${boxes.indexOf(e.parentElement) + 1}]/i[${brothers.indexOf(e) + 1}]`; }"""
+    )
+    result = await find_unique_locator_at_coordinates(
+        page=page,
+        x=box["x"] + 12,
+        y=box["y"] + 12,
+        element_id="elem_1",
+        element_description="the bell picture",
+        element_data=_element_data(tagName="i", className="icon", xpath=path)
+        if with_number
+        else None,
+        action="click",
+    )
+    if with_number:
+        assert await page.locator(result["best_locator"]).evaluate("e => e === window.meant")
+    else:
+        assert result["found"] is False and result["best_locator"] is None
+        assert "a point alone does not name it. Send its element_index if" in result["error"]
 
 
 @pytest.fixture
@@ -301,7 +283,7 @@ async def test_jsf_counter_id_is_detected_volatile_and_replaced(blank_page, acti
         expected_text="Save",
         action="click",
     )
-    assert r["best_locator"] == 'text="Save"'
+    assert r["best_locator"] == 'role=button[name="Save"]'
     assert r["stability"] == "stable"
     # The pass runs only on a STEP 0 answer marked volatile, so this line proves #j_idt45 was detected volatile.
     replaced = [m for m in caplog.messages if "volatile-step0-replaced" in m]

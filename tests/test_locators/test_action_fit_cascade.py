@@ -77,10 +77,11 @@ async def _find_search_box(page, action):
     )
 
 
-async def test_flipkart_shape_today_resolves_to_the_wrapper(page):
+async def test_flipkart_shape_resolves_to_the_pointed_input_without_the_action_too(page):
+    """Until 26 Dec 2026 the search by words found the wrapper that carries the same aria-label."""
     result = await _find_search_box(page, action=None)
     assert result["found"] is True
-    assert await _resolved_tag(page, result["best_locator"]) == "div"
+    assert await _resolved_tag(page, result["best_locator"]) == "input"
 
 
 async def test_flipkart_shape_input_action_resolves_to_the_input(page):

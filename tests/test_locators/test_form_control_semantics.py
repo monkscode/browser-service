@@ -13,9 +13,9 @@ Two fixes are pinned here:
      "form_control_structural"`` — an unverified acceptance is no longer
      indistinguishable from a verified one.
 
-The carve-out itself is intentionally NOT narrowed (owner decision
-2026-07-04: defer until the distinguishing logs show a real wrong-field
-acceptance).
+The carve-out itself is not narrowed here. Since 26 Dec 2026 a field that shows
+OTHER words is kept away from it, on every step but typing and selecting
+(tests/test_agent/test_other_words_live.py).
 
 Same conventions as test_checkbox_gate.py: real headless Chromium against
 a static fixture in ``locator_fixtures/``, marked integration.
@@ -77,31 +77,31 @@ def _element_data(el_id: str, placeholder: str = "") -> dict:
 async def test_label_for_text_matches_input(page):
     """<label for="email">Email address</label> must let #email pass for
     expected_text "Email address" even with no placeholder."""
-    ok, _ = await validate_semantic_match(None, "Email address", page=page, locator="#email")
+    ok, _ = await validate_semantic_match("Email address", page=page, locator="#email")
     assert ok
 
 
 async def test_aria_labelledby_text_matches_input(page):
-    ok, _ = await validate_semantic_match(None, "Phone number", page=page, locator="#phone")
+    ok, _ = await validate_semantic_match("Phone number", page=page, locator="#phone")
     assert ok
 
 
 async def test_wrapping_label_text_matches_input(page):
-    ok, _ = await validate_semantic_match(None, "Nickname", page=page, locator="#nickname")
+    ok, _ = await validate_semantic_match("Nickname", page=page, locator="#nickname")
     assert ok
 
 
 async def test_wrong_field_still_fails(page):
     """The doc's example: expected "Enter username" against the password
     field. Placeholder AND label both say Password — must stay a mismatch."""
-    ok, _ = await validate_semantic_match(None, "Enter username", page=page, locator="#password")
+    ok, _ = await validate_semantic_match("Enter username", page=page, locator="#password")
     assert not ok
 
 
 async def test_bare_input_still_fails(page):
     """No label/placeholder/aria/value: nothing to compare, check fails
     (the carve-out, not the check, handles this case)."""
-    ok, _ = await validate_semantic_match(None, "First name", page=page, locator="#first_name")
+    ok, _ = await validate_semantic_match("First name", page=page, locator="#first_name")
     assert not ok
 
 

@@ -15,9 +15,8 @@ It lives here once:
 
 - add_frame / strip_frame: the string rule and its inverse.
 - apply_frame_to_result: prefix the best locator AND every ``all_locators``
-  entry (tasks/workflow.py's re-ranker and id check only choose among entries,
-  they never build a string), mark the result positional when the frame hop
-  is ordinal, and record the frame under ``iframe_context``.
+  entry, mark the result positional when the frame hop is ordinal, and record
+  the frame under ``iframe_context``.
 - ensure_frame_on_result: the gate at the exit of find_unique_locator_action.
   Every result leaves through it, so a new exit cannot forget the frame. It
   only ever ADDS a missing frame: with no frame, on a not-found result, or

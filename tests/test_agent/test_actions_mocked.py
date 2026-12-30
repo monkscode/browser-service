@@ -3,12 +3,12 @@ Mocked integration tests for browser_service.agent.actions — find_unique_locat
 
 Purpose: find_unique_locator_action is the core deterministic locator engine.
          It takes coordinates, element info, and a Playwright page, then runs
-         21 locator strategies.  These tests mock the Playwright page to verify
+         18 locator strategies.  These tests mock the Playwright page to verify
          error handling, validation flow, and result formatting WITHOUT needing
          a real browser.
 
 Every test here asserts the OBSERVABLE contract — the returned dict's keys, or
-whether the 21-strategy cascade was delegated to — never merely that a result
+whether the cascade was delegated to — never merely that a result
 came back. `find_unique_locator_action` always returns a dict, so
 `assert result is not None` is unconditionally true and cannot fail; those
 assertions were removed.
@@ -68,7 +68,7 @@ def mock_playwright_page():
 
 @pytest.fixture
 def cascade():
-    """Patch the 21-strategy cascade with a recording sentinel.
+    """Patch the cascade with a recording sentinel.
 
     actions.py imports it from `browser_service.locators` at call time, so the
     patch target is the package attribute, not a module-level binding.
@@ -200,7 +200,7 @@ class TestFindUniqueLocatorAction:
         assert result["element_id"] == "elem_1"
         assert result["stability"] == "stable"
 
-        # The whole point of the fast path: the 21 strategies are not run.
+        # The whole point of the fast path: the cascade is not run.
         cascade.assert_not_called()
 
         # all_locators carries the candidate provenance nlrf reads downstream.
@@ -226,7 +226,7 @@ class TestFindUniqueLocatorAction:
     async def test_non_unique_candidate_delegates_to_cascade(
         self, mock_playwright_page, cascade, count, candidate
     ):
-        """Any count other than exactly 1 must fall through to the 21 strategies.
+        """Any count other than exactly 1 must fall through to the cascade.
 
         count==2 is included deliberately: a `count >= 1` or `count != 0` accept
         gate would pass the 0-and-3 cases and still be wrong.

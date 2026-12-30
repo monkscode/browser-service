@@ -95,8 +95,9 @@ SHAPES = {
         True,
     ),
 }
-# A click on a label is two click events: the browser sends the second to the label's box.
-CLICKS = {"its-label": 2, "zero-size": 2, "not-displayed": 2}
+# A click on a label is two click events: the browser sends the second to the label's box. (A label whose box
+# can be clicked is not clicked itself: its box ships.)
+CLICKS = {"zero-size": 2, "not-displayed": 2}
 TICKED = """e => e.localName === 'input' ? e.checked : e.getAttribute('aria-checked') === 'true'"""
 
 

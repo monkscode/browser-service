@@ -16,7 +16,7 @@ the page context that walks the DOM around the candidate element and
 returns a structural confirmation.
 
 When both sources agree, we commit to the specialized handler. When
-they disagree, we fall through to the generic 21-strategy path. No
+they disagree, we fall through to the generic path. No
 specialized handler runs on a unilateral classification.
 
 Two operating modes:

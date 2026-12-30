@@ -30,8 +30,6 @@ def build_locator_result(
     unique: bool = True,
     count: int = 1,
     stability: str | None = None,
-    all_locator_extra: dict | None = None,
-    validation_summary_extra: dict | None = None,
     **top_level_extra,
 ) -> dict:
     """
@@ -59,15 +57,10 @@ def build_locator_result(
         like ``(//div[...])[N]`` come back "positional", embedded
         framework ids "volatile".  Set at the top level and inside
         ``all_locators[0]``.
-    all_locator_extra :
-        Extra fields merged into ``all_locators[0]`` (e.g. ``quality_score``).
-    validation_summary_extra :
-        Extra fields merged into ``validation_summary``
-        (e.g. ``multi_element``, ``collection_count``).
     **top_level_extra :
         Handler-specific top-level fields
         (e.g. ``dropdown_framework``, ``select_id``, ``framework``,
-        ``quality_score``, ``element_info``).  Merged into the result dict
+        ``element_info``).  Merged into the result dict
         **before** the invariant base keys so that base values always win
         over any accidental name collision in the extras.
     """
@@ -84,8 +77,6 @@ def build_locator_result(
         "validation_method": "playwright",
         "stability": resolved_stability,
     }
-    if all_locator_extra:
-        all_locator_entry.update(all_locator_extra)
 
     validation_summary: dict = {
         "total_generated": 1,
@@ -95,8 +86,6 @@ def build_locator_result(
         "best_strategy": strategy_name,
         "validation_method": "playwright",
     }
-    if validation_summary_extra:
-        validation_summary.update(validation_summary_extra)
 
     # top_level_extra is spread first so that invariant base keys always win
     # over any accidental same-name key in the caller's extras.

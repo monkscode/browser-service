@@ -131,7 +131,7 @@ class TestResolveAdjacentInput:
     @pytest.mark.asyncio
     async def test_adjacent_checkbox_by_id(self):
         text = "Subscribe"
-        pattern = f'input[type="checkbox"]:left-of(:text("{text}"):visible)'
+        pattern = f':text("{text}") >> xpath=preceding-sibling::input[@type="checkbox"]'
         page = _FinderPage(
             {
                 pattern: {"count": 1, "attrs": {"type": "checkbox", "id": "sub"}},
@@ -144,10 +144,9 @@ class TestResolveAdjacentInput:
     @pytest.mark.asyncio
     async def test_adjacent_input_by_name_and_value(self):
         text = "Yes"
-        pattern = f'input[type="radio"]:left-of(:text("{text}"):visible)'
+        pattern = f':text("{text}") >> xpath=preceding-sibling::input[@type="radio"]'
         page = _FinderPage(
             {
-                f'input[type="checkbox"]:left-of(:text("{text}"):visible)': {"count": 0},
                 pattern: {
                     "count": 1,
                     "attrs": {"type": "radio", "name": "confirm", "value": "yes"},

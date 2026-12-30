@@ -44,6 +44,7 @@ DUE_DESC = "the Due cell in the row containing 'Smith' in the first table (actio
 LANDS_JS = "e => e.closest('tr').cells[0].textContent.trim() + '|' + e.closest('table').id"
 ROWS = 'tr:has-text("Smith")'
 CHAIN = f'{ROWS} >> text="edit"'
+SHIPS = f'{ROWS} >> role=link[name="edit"]'  # the finder names the link by its role
 
 # browser-use-style element_data for the INDEXED element.
 INDEXED_DATA_JS = """(el) => {
@@ -132,7 +133,7 @@ class TestPickIsAddressedInsideItsRows:
         with caplog.at_level(logging.INFO):
             out = await _click_call(page, SMITH_EDIT)
         assert out["found"] is True
-        assert out["best_locator"] == f"#table1 >> {CHAIN}"
+        assert out["best_locator"] == f"#table1 >> {SHIPS}"
         assert not out.get("row_anchor_ambiguous")
         assert not out.get("row_anchored")
         assert out["stability"] == "stable"
@@ -142,22 +143,18 @@ class TestPickIsAddressedInsideItsRows:
     async def test_pointer_on_the_second_table_smith_link(self, page):
         await _open(page)
         out = await _click_call(page, SMITH_EDIT_2)
-        assert out["best_locator"] == f"#table2 >> {CHAIN}"
+        assert out["best_locator"] == f"#table2 >> {SHIPS}"
         assert await page.locator(out["best_locator"]).evaluate(LANDS_JS) == "Smith|table2"
 
     async def test_pointer_on_the_next_link_is_refused(self, page):
-        """6 px right of the edit link the point is on the cell's next link: the Smith edit
-        address does not land on the pointed element, so nothing ships (point-then-prove §6:
-        a point off the element is refused, one retry) and the refusal names both links."""
+        """6 px right of the edit link the point is on the cell's next link, which shows other words: nothing
+        ships (point-then-prove §6: a point off the element is refused, one retry), all rows of the table
+        neither, and the reply says how many show the words."""
         await _open(page)
         out = await _click_call(page, SMITH_EDIT, right_of=True)
         assert out["found"] is False
         assert out["best_locator"] is None
-        assert out["error_type"] == "NotPointedElement"
-        assert re.fullmatch(
-            r"finds <a> at \(\d+, \d+\); the element you pointed at is <a> at \(\d+, \d+\)",
-            out["identity_unproven"],
-        )
+        assert "it matches 8. Send the one you mean" in out["error"]
 
     async def test_address_follows_the_smith_row_when_the_rows_move(self, page):
         await _open(page)
@@ -177,7 +174,7 @@ class TestEverythingElseIsByteForByteToday:
         await _open(page)
         with caplog.at_level(logging.INFO):
             out = await _click_call(page, BACH_EDIT)
-        assert out["best_locator"] == 'text="edit" >> nth=1'
+        assert await page.locator(out["best_locator"]).evaluate(LANDS_JS) == "Bach|table1"
         assert out["row_anchor_ambiguous"] is True
         assert SIGNAL not in caplog.text
 
@@ -185,7 +182,7 @@ class TestEverythingElseIsByteForByteToday:
         await _open(page)
         with caplog.at_level(logging.INFO):
             out = await _click_call(page, CONWAY_EDIT)
-        assert out["best_locator"] == 'text="edit" >> nth=3'
+        assert await page.locator(out["best_locator"]).evaluate(LANDS_JS) == "Conway|table1"
         assert out["row_anchor_ambiguous"] is True
         assert SIGNAL not in caplog.text
 
@@ -194,7 +191,7 @@ class TestEverythingElseIsByteForByteToday:
         await page.evaluate("() => document.querySelector('#table2').remove()")
         with caplog.at_level(logging.INFO):
             out = await _click_call(page, SMITH_EDIT)
-        assert out["best_locator"] == CHAIN
+        assert out["best_locator"] == SHIPS
         assert out["row_anchored"] is True
         assert "row_anchor_ambiguous" not in out
         assert SIGNAL not in caplog.text
@@ -298,7 +295,7 @@ class TestAnchoredRowsThatNestKeepTodaysLocator:
         await _open_in_layout_table(page)
         with caplog.at_level(logging.INFO):
             out = await _click_call(page, BACH_EDIT)
-        assert out["best_locator"] == 'text="edit" >> nth=1'
+        assert await page.locator(out["best_locator"]).evaluate(LANDS_JS) == "Bach|table1"
         assert out["row_anchor_ambiguous"] is True
         assert SIGNAL not in caplog.text
 
@@ -306,7 +303,7 @@ class TestAnchoredRowsThatNestKeepTodaysLocator:
         await _open_in_layout_table(page)
         with caplog.at_level(logging.INFO):
             out = await _click_call(page, SMITH_EDIT)
-        assert out["best_locator"] == f"#table1 >> {CHAIN}"
+        assert out["best_locator"] == f"#table1 >> {SHIPS}"
         assert await page.locator(out["best_locator"]).evaluate(LANDS_JS) == "Smith|table1"
         assert SIGNAL not in caplog.text
 

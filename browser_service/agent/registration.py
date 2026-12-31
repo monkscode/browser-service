@@ -31,6 +31,7 @@ Usage:
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import mimetypes
@@ -80,13 +81,19 @@ from browser_service.locators.frame_locator import (
 )
 from browser_service.locators.group_scope import SHOWN, keep_shown, shown_group, with_scope
 from browser_service.locators.hidden_value import (
+    HIDES_TEXT_JS,
     HIDES_VALUE_JS,
     SECRET_MARK,
     holds_secret,
     node_hides_value,
     node_text,
 )
-from browser_service.locators.list_read import part_of_each
+from browser_service.locators.list_read import (
+    box_hint,
+    named_part_of_each,
+    names_a_list,
+    part_of_each,
+)
 from browser_service.locators.pointed_identity import (
     _hit_at,
     box_is_hit,
@@ -106,7 +113,12 @@ from browser_service.locators.read_change import (
     read_changed_since,
     snapshot_html,
 )
-from browser_service.locators.read_target import _ROW_PLACE_RE, names_text, normalize_text
+from browser_service.locators.read_target import (
+    _ROW_PLACE_RE,
+    OWN_TEXT_JS,
+    names_text,
+    normalize_text,
+)
 from browser_service.locators.smart_locator import (
     _derive_row_anchor_text_from_description,
     _should_treat_as_collection,
@@ -505,6 +517,26 @@ def _pixel_point(params, scaled_x, scaled_y, viewport_w, viewport_h):
     return point if inside and point != (scaled_x, scaled_y) else None
 
 
+# How the finder's reasons name a place, always in page pixels: behind the tag of an element, or in one of its three
+# sentences. "Meet at (12, 30)" is the page's own text.
+_TOLD_PLACE_RE = re.compile(
+    r"((?<=> )at|^The point|^The coordinates|^No element at coordinates) \((-?\d+), (-?\d+)\)"
+)
+
+
+def _in_tool_unit(reason: str, viewport_w: int, viewport_h: int) -> str:
+    """``reason`` for the model, its places as x and y in the unit the tool takes: the model sends back a
+    place it was told (run c29e1040: told (705, 330) in pixels, it sent that on the 0-1000 grid)."""
+    pixels = _point_unit() == "pixel"
+    width, height = (viewport_w, viewport_h) if pixels else (1000, 1000)
+
+    def told(place):
+        x, y = int(place[2]) * width / viewport_w, int(place[3]) * height / viewport_h
+        return f"{place[1]} x={round(x)}, y={round(y)}"
+
+    return _TOLD_PLACE_RE.sub(told, reason)
+
+
 def _unit_hint(params, scaled_x, scaled_y, viewport_w, viewport_h, landed_on=None):
     """bs #91: the reply line naming the 0-1000 grid unit, for an index-less point that failed."""
     grid_x = round(params.x * 1000 / viewport_w, 1)
@@ -764,15 +796,24 @@ async def _part_or_items(
     by_number: bool,
     answers: dict,
     ask,
+    named: str = "",
 ) -> dict:
     """``result``, a list the finder climbed to from ``text``; or the one part of every item the agent pointed
     at (``part_of_each``), when the verifier says the step reads just the part (bench q10: "titles" shipped
     the whole cards). ``answers``: what it said before for this element, ``_part_seen`` → answer; a real
-    answer stands while the parts show the same texts, since a second call may get another one."""
+    answer stands while the parts show the same texts, since a second call may get another one.
+    ``named``: the agent's own address, when it sent one; then the part is what that finds in every item
+    (``named_part_of_each``)."""
     try:
         best = result["best_locator"]
         root, items = _step_locator(active_page, best, iframe_context)
-        part = await part_of_each(root, strip_frame(best, iframe_context), text, target, by_number)
+        items_at = strip_frame(best, iframe_context)
+        if named:
+            part = await named_part_of_each(
+                root, items_at, text, target, strip_frame(named, iframe_context)
+            )
+        else:
+            part = await part_of_each(root, items_at, text, target, by_number)
         if part is None:
             return result
         parts = root.locator(part)
@@ -944,12 +985,27 @@ _MESSAGE_JS = """(el) => {
     return navigator.language.toLowerCase().startsWith('en') ? el.innerText : null;
 }"""
 
-# Did the page kept before the last action hold these words already, shown or not?
+# Did the page kept before the last action hold this message already, shown or not? A page that only talks about it did not:
+# 'Confirm the message "Sent!" is visible'. There something stands beside the words in the same piece of text (text node);
+# the text of an element that is still there begins and ends where such a piece does, however tags cut it.
 _SAID_BEFORE_JS = """([html, text]) => {
     const kept = new DOMParser().parseFromString(html, 'text/html');
     kept.querySelectorAll('script, style, template, noscript').forEach((e) => e.remove());
     const plain = (s) => s.replace(/\\s+/g, '').toLowerCase();
-    return plain(kept.body.textContent).includes(plain(text));
+    const words = plain(text), walk = kept.createTreeWalker(kept.body, NodeFilter.SHOW_TEXT), starts = [0], pieces = [];
+    if (!words) return true;  // a mark JavaScript calls blank and Python does not: the search below would never end
+    while (walk.nextNode()) {
+        pieces.push(plain(walk.currentNode.data));
+        starts.push(starts.at(-1) + pieces.at(-1).length);
+    }
+    const page = pieces.join('');
+    for (let at = page.indexOf(words), first = 0; at >= 0; at = page.indexOf(words, at + 1)) {
+        while (starts[first + 1] <= at) first++;
+        let last = first;
+        while (starts[last + 1] < at + words.length) last++;
+        if (starts[first] === at && starts[last + 1] === at + words.length) return true;
+    }
+    return false;
 }"""
 
 _LONGEST_MESSAGE = 300
@@ -1005,16 +1061,103 @@ async def _message_text(
         return None
 
 
-# The label of the one option that fits the plan's value by its text or its value attribute, any letter case, when it is
-# the one selected now and no other option reads the same. Tom Select draws its box right behind the <select>.
+_LONGEST_SHOWN = 1000
+# The text of the one element that holds most words of ``value`` (a row of a list), as the test's Get Text reads it, when no
+# line of it holds the whole value; and the small base number right behind the value ("1101" and a lowered 2 read "11012").
+# null: a field, a hidden element, one that shows a hidden value, or one that holds the value as it is.
+_SHOWN_JS = f"""(els, value) => {{
+    const flat = (s) => s.replace(/\\s+/g, ' ').trim().toLowerCase(), words = flat(value).split(' ');
+    const held = (el) => words.filter((w) => flat(el.innerText).includes(w)).length;
+    const texts = els.filter((el) => el.innerText && !el.matches('input, textarea, select') && el.checkVisibility()
+        && !{HIDES_TEXT_JS}(el));
+    if (!texts.length) return null;
+    const el = texts.reduce((best, one) => held(one) > held(best) ? one : best);
+    const low = (s) => s.matches('sub') || getComputedStyle(s).verticalAlign === 'sub', word = /[\\p{{L}}\\p{{N}}_]/u;
+    const beside = (s, side) => {{
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        range[side](s);
+        return range.toString().toLowerCase();
+    }};
+    const base = [...el.querySelectorAll('*')].find((s) => {{
+        if (!/^\\d{{1,2}}$/.test(s.textContent.trim()) || !low(s)) return false;
+        const before = beside(s, 'setEndBefore'), at = before.length - flat(value).length;
+        return before.endsWith(flat(value)) && !word.test(before[at - 1] || ' ') && !word.test(beside(s, 'setStartAfter')[0] || ' ');
+    }});
+    const whole = (one) => one.innerText.split('\\n').some((line) => flat(line).includes(flat(value)));
+    if (!base && texts.some(whole)) return null;
+    return {{ text: el.innerText, tail: base ? base.textContent.trim() : '' }};
+}}"""
+
+
+async def _shown_text(
+    active_page, locator_str: str, iframe_context: str | None, value: str, secrets: dict[str, str]
+) -> dict[str, str]:
+    """What a read element shows in place of the text the test wants there: ``shown_text``, and ``shown_tail`` for a base
+    number. {} when it holds the text, when it cannot be read, is long or shows a stored secret."""
+    try:
+        loc = _step_locator(active_page, locator_str, iframe_context)[1]
+        seen = await loc.evaluate_all(_SHOWN_JS, value)
+    except Exception as e:  # noqa: BLE001 — a text that was not read is not given
+        logger.info(f"   the shown text could not be read ({type(e).__name__})")
+        return {}
+    if not seen or len(seen["text"]) > _LONGEST_SHOWN or not _without_secret(seen["text"], secrets):
+        return {}
+    return {"shown_text": seen["text"], **({"shown_tail": seen["tail"]} if seen["tail"] else {})}
+
+
+# The options of ``select`` whose label is ``value`` in any letter case, else those that hold it, two words or more, as
+# whole words ("price: low to high" in "Sort by price: low to high"). One word is no proof: a list without "Large" may
+# still hold "Extra Large". What such a label adds must say nothing about the choice: half of the other options add the
+# same ("Sort by", "per page"). The "Not" of a lone "Not in stock" and the "West" of "West New York" do.
+_HOLDING_JS = r"""(select, value) => {
+    const flat = (s) => s.replace(/\s+/g, ' ').trim().toLowerCase(), words = flat(value);
+    const options = [...select.options], same = options.filter((o) => words && flat(o.label) === words);
+    if (same.length || !words.includes(' ')) return same;
+    const said = words.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+    const whole = new RegExp(`(?<![\\p{L}\\p{N}])${said}(?![\\p{L}\\p{N}])`, 'u');
+    return options.filter((o) => {
+        const at = flat(o.label).search(whole);
+        if (at < 0 || o.matches(':disabled')) return false;
+        const before = flat(o.label).slice(0, at), after = flat(o.label).slice(at + words.length);
+        const alike = options.filter((x) => flat(x.label).startsWith(before) && flat(x.label).endsWith(after));
+        return (alike.length - 1) * 2 >= options.length - 1;
+    });
+}"""
+
+# The label of the one option that fits the plan's value by its text or its value attribute, any letter case, else that
+# holds it (``_HOLDING_JS``), when it is the one selected now and no other option reads the same. Tom Select draws its box
+# right behind the <select>.
 _PICKED_JS = f"""(el, value) => {{
     const select = el.matches('select') ? el : el.closest('.ts-wrapper')?.previousElementSibling;
     if (!select?.matches('select') || {HIDES_VALUE_JS}(select)) return '';
     const flat = (s) => s.replace(/\\s+/g, ' ').trim().toLowerCase(), options = [...select.options];
-    const fits = options.filter((o) => [o.label, o.text, o.value].some((s) => flat(s) === flat(value)));
+    const same = options.filter((o) => [o.label, o.text, o.value].some((s) => flat(s) === flat(value)));
+    const fits = same.length ? same : ({_HOLDING_JS})(select, value);
     const label = fits.length === 1 && fits[0].selected ? fits[0].label.trim() : '';
     return options.filter((o) => o.label.trim() === label).length === 1 ? label : '';
 }}"""
+
+
+async def _document_text(active_page, iframe_context: str | None) -> str | None:
+    """All that the document of a step shows; None when it cannot be read."""
+    try:
+        body = frame_root(active_page, iframe_context).locator("body")
+        return await body.inner_text(timeout=1000)
+    except Exception as e:  # noqa: BLE001 — a text that was not read proves nothing
+        logger.info(f"   the page's text could not be read ({type(e).__name__})")
+        return None
+
+
+async def _shows_no_text(active_page, locator_str: str, iframe_context: str | None) -> bool:
+    """True when the one element at ``locator_str`` shows and announces nothing (``OWN_TEXT_JS``). A group, or a page
+    that cannot be read, is False."""
+    try:
+        loc = _step_locator(active_page, locator_str, iframe_context)[1]
+        return not any(await loc.evaluate(OWN_TEXT_JS, timeout=1000))
+    except Exception as e:  # noqa: BLE001 — unknown is not empty
+        logger.info(f"   the text of the pick could not be read ({type(e).__name__})")
+        return False
 
 
 async def _picked_label(
@@ -1492,6 +1635,41 @@ async def _set_file(
     return f"\n✅ AUTO-ACTION COMPLETE: gave the page a placeholder named '{name}'", "auto_ok"
 
 
+# How many levels above ``el`` its nearest block stands that the page shows; 0: none, short of the page itself.
+_SHOWN_ABOVE_JS = """
+(el) => {
+    let up = 1;
+    for (let e = el.parentElement; e && !e.matches('body, main, [role=main]'); e = e.parentElement, up++) {
+        const box = e.getBoundingClientRect();
+        if (e.checkVisibility({ visibilityProperty: true }) && box.width > 4 && box.height > 4) return up;
+    }
+    return 0;
+}
+"""
+
+
+async def _click_under_the_pointer(page, loc) -> str:
+    """Click what the page shows only while the pointer is over its row (a delete cross). The way from it to the block
+    the pointer has to be over first, or "": nothing was clicked then, and the pointer is away again."""
+    try:
+        if await loc.is_visible():
+            return ""
+        up = await loc.evaluate(_SHOWN_ABOVE_JS, timeout=1000)
+        if not up:
+            return ""
+        block = f"xpath=ancestor::*[{up}]"
+        try:
+            await loc.locator(block).hover(timeout=2000)
+            await loc.wait_for(state="visible", timeout=1000)
+            await _click_once(loc, timeout=2000)
+            return block
+        except Exception:
+            await page.mouse.move(0, 0)  # what else it opened closes, as if it had not been there
+    except Exception as e:
+        logger.debug(f"   no hover before the click ({type(e).__name__})")
+    return ""
+
+
 async def _do_interaction_playwright(
     active_page,
     locator_str: str,
@@ -1508,8 +1686,11 @@ async def _do_interaction_playwright(
     fill_raised: bool = False,
     refused_actions: set | None = None,
     hidden_input: str | None = None,
+    record_out: dict | None = None,
 ):
     """Playwright fallback with layered retry chains.
+
+    record_out gets ``hover_first``, the address of the block the pointer had to be over before the click.
 
     refused_actions is for a check / uncheck / upload step (``_set_box``, ``_set_file``), hidden_input
     for a check / uncheck step.
@@ -1621,6 +1802,17 @@ async def _do_interaction_playwright(
             except Exception:
                 pass
 
+            # Tier 1b: shown only while the pointer is over its row
+            if block := await _click_under_the_pointer(active_page, loc):
+                performed_actions.add(element_id)
+                if record_out is not None:
+                    record_out["hover_first"] = f"{locator_str} >> {block}"
+                logger.info(
+                    f"   🖱️ {element_id}: shown only under the pointer, which went over its "
+                    f"{block!r} first (signal: hover-first)"
+                )
+                return "\n✅ AUTO-ACTION COMPLETE: Clicked (pointer over its row first)", "auto_ok"
+
             # Tier 2: force click — bypasses visibility/actionability (element under overlay)
             try:
                 await _click_once(loc, force=True, timeout=5000)
@@ -1633,6 +1825,10 @@ async def _do_interaction_playwright(
             try:
                 await loc.evaluate("el => el.click()")
                 performed_actions.add(element_id)
+                logger.info(
+                    f"   ⚠️ {element_id}: only a script could click it, the test's own click may fail "
+                    f"(signal: click-by-script)"
+                )
                 return "\n✅ AUTO-ACTION COMPLETE: Clicked (JS)", "auto_ok"
             except Exception as e:
                 return (
@@ -1759,6 +1955,21 @@ async def _do_interaction_playwright(
                     await loc.select_option(value=value, timeout=2000)
                     performed_actions.add(element_id)
                     return f"\n✅ AUTO-SELECT: Selected '{shown}' (native value attr)", "auto_ok"
+                except Exception:
+                    pass
+
+                # Tier 1c: the ONE option whose label holds the plan's words
+                try:
+                    at = await loc.evaluate(
+                        "(el, value) => !el.matches('select') ? []"
+                        f" : ({_HOLDING_JS})(el, value).map((o) => o.index)",
+                        "" if secret else value,
+                        timeout=2000,
+                    )
+                    if len(at) == 1:
+                        await loc.select_option(index=at[0], timeout=2000)
+                        performed_actions.add(element_id)
+                        return f"\n✅ AUTO-SELECT: Selected '{shown}' (part of a label)", "auto_ok"
                 except Exception:
                     pass
 
@@ -2078,6 +2289,7 @@ async def _do_interaction(
         fill_raised=fill_raised,
         refused_actions=refused_actions,
         hidden_input=hidden_input,
+        record_out=record_out,
     )
     if action not in ("input", "type") and status in ("auto_ok", "auto_partial"):
         await _wait_for_page_stability(active_page)
@@ -2168,6 +2380,10 @@ def register_custom_actions(
                     # The test is to check a message whose words the request does not say.
                     "wants_text": _elem.get("wants_text") is True
                     and step_action(_elem) in READ_ACTIONS,
+                    # The text the test wants this element to show; "" = none, or an older NLRF.
+                    "shows": _elem["shows"].strip()
+                    if isinstance(_elem.get("shows"), str) and step_action(_elem) in READ_ACTIONS
+                    else "",
                 }
         _expected_element_ids: set = set(_element_specs.keys())
         _total_expected: int = len(_expected_element_ids)
@@ -2314,6 +2530,14 @@ def register_custom_actions(
         _page_counts: dict = {}
         # element_id → {``_part_seen`` of a list's part: "part" or "items", the verifier's answer}.
         _list_answers: dict = {}
+        # element_id → the text a failed call of a read named. The next call that finds an element without any text
+        # is told so, once.
+        _said_texts: dict = {}
+        # element_id → the boxes a refusal named as the way out for a step that reads a whole list.
+        _named_boxes: dict = {}
+        # The click performed last, while a read that expects a text is still open: its tab, frame and locator, and what
+        # its document showed before it.
+        _before_click: dict = {}
         # element_id → the result that shipped the part of a list.
         _list_parts: dict = {}
         # D3 (dialog-clobber): element_id → True when the stored result was
@@ -2354,6 +2578,33 @@ def register_custom_actions(
         _own = OwnSteps(_element_specs, lambda text: _without_secret(text, _secrets))
         # An address that led to one element until our own click on it (click_address.py).
         _clicked = ClickAddresses(lambda text: _without_secret(text, _secrets))
+
+        async def _says_it_elsewhere(
+            page, locator: str, iframe_context, tab: int, element_id: str
+        ) -> bool:
+            """True when a read picked the very element we clicked last, that one does not show the text the test
+            expects, and its document shows it only since that click. Never raises."""
+            spec = _element_specs.get(element_id) or {}
+            words, before = spec.get("shows"), _before_click.get("text")
+            if (
+                not words
+                or spec["action"] != "get_text"
+                or spec["locate_only"]
+                or secret_name(words, _secrets)
+                or before is None
+                or names_text(before, words)
+                or (tab, iframe_context) != (_before_click["tab"], _before_click["frame"])
+            ):
+                return False
+            target = _step_locator(page, locator, iframe_context)[1]
+            if not await _is_any_of(page, target, [_before_click["locator"]], iframe_context):
+                return False
+            try:
+                own = await target.evaluate(OWN_TEXT_JS, timeout=1000)
+            except Exception as e:  # noqa: BLE001 — the pick stays
+                logger.info(f"   the clicked element could not be read ({type(e).__name__})")
+                return False
+            return not any(names_text(text, words) for text in own)
 
         def _dialog_answer(kind: str):
             _own.dialog()
@@ -3335,7 +3586,8 @@ def register_custom_actions(
                     and _step_action == "get_text"
                     and not _locate_only
                     and params.expected_text
-                    and not params.candidate_locator  # its own address says what it means
+                    # its own address says what it means: only a card it pointed at by number is asked about
+                    and (_by_number or not params.candidate_locator)
                     and result.get("found")
                     and result.get("element_type") == "collection"
                 ):
@@ -3360,6 +3612,7 @@ def register_custom_actions(
                             user_query,
                             _step["description"],
                         ),
+                        _without_secret(params.candidate_locator, _secrets).strip(),
                     )
                     if result is not _items:
                         _list_parts[params.element_id] = result
@@ -3389,6 +3642,11 @@ def register_custom_actions(
                 # decides then, on the verifier's word. Not when it sent the element's own number (a frame's
                 # number says only where), nor when the step names a row.
                 _by_name = None
+                _own_address = _without_secret(params.candidate_locator, _secrets).strip()
+                # Of a long list the verifier sees the words sent too, not the sort line alone. Not for a step that
+                # reads one value: there they would speak for any box around it.
+                _own_text = _without_secret(params.expected_text, _secrets).strip()
+                _list_words = _own_text if names_a_list((_step or {}).get("description")) else ""
                 if (
                     verifier_llm is not None
                     and _step is not None
@@ -3403,8 +3661,9 @@ def register_custom_actions(
                     _by_name = partial(
                         named_pick.pick,
                         active_page,
-                        candidate=_without_secret(params.candidate_locator, _secrets).strip(),
-                        text=_without_secret(params.expected_text, _secrets).strip(),
+                        candidate=_own_address,
+                        text=_own_text,
+                        around=_list_words,
                         action=_step_action,
                         group=_is_collection,
                         search=partial(
@@ -3426,7 +3685,29 @@ def register_custom_actions(
                 _text_refused = result.pop("candidate_text_refused", False)
                 # A read whose number is a field with other words: the message made from the field stands elsewhere.
                 _other_field = result.pop("shows_other_words", False) and _step_action == "get_text"
-                if (
+                _missed = {
+                    "element_id": params.element_id,
+                    "description": params.element_description,
+                    "found": False,
+                    "coordinates": result.get("coordinates"),
+                }
+                # The agent takes the way out a refusal named, the box itself: that is asked about, whatever text came
+                # with it, before the one line of it that shows this text.
+                _way_out = (
+                    params.element_index is None
+                    and params.element_id not in _completed_elements
+                    and _own_address.removeprefix("css=") in _named_boxes.get(params.element_id, ())
+                )
+                if _way_out and _by_name is not None:
+                    _found = bool(result.get("found"))
+                    _own_pick, _its_frame = await _by_name(
+                        _missed if _found else result, by_text=False, text=""
+                    )
+                    if _own_pick.get("found"):
+                        result, iframe_context = _own_pick, _its_frame
+                    elif not _found:
+                        result = _own_pick
+                elif (
                     not result.get("found")
                     and _by_name is not None
                     and params.element_id not in _completed_elements
@@ -3438,6 +3719,41 @@ def register_custom_actions(
                     if result.get("found"):
                         iframe_context = _its_frame
                         params = params.model_copy(update={"element_index": None})
+
+                # The step reads what the click before it did ("the button says it was clicked"), and the agent points at
+                # the button again, which does not say it. The one element that does since that click is asked about.
+                if (
+                    result.get("found")
+                    and _by_name is not None
+                    and _is_collection is False
+                    and params.element_id not in _completed_elements
+                    and await _says_it_elsewhere(
+                        active_page, result["best_locator"], iframe_context, _tab, params.element_id
+                    )
+                ):
+                    _own_pick, _its_frame = await _by_name(
+                        _missed,
+                        candidate=f"{iframe_context} >>> " if iframe_context else "",
+                        text=_element_specs[params.element_id]["shows"],
+                    )
+                    if _own_pick.get("found") and _its_frame == iframe_context:
+                        logger.info(
+                            f"   🗨️ {params.element_id}: the clicked element does not show the text the test expects, "
+                            f"'{_own_pick['best_locator']}' does since the click (signal: read-moved-to-message)"
+                        )
+                        result = _own_pick
+                        params = params.model_copy(update={"element_index": None})
+
+                # A box the verifier refused is no way out any more.
+                if _box := result.pop("named_box", ""):
+                    _named_boxes.setdefault(params.element_id, set()).add(_box)
+                    if _box in {
+                        strip_frame(judged, iframe_context)
+                        for judged in _verifier_mismatches.get((params.element_id, _tab), ())
+                    }:
+                        for _reply in ("error", "read_address_unconfirmed"):
+                            if result.get(_reply):
+                                result[_reply] = result[_reply].replace(f". {box_hint(_box)}", "")
 
                 # A group leaves out what a filter hid: the user counts and reads the shown rows.
                 if result.get("found") and _ships_a_group(
@@ -3458,6 +3774,33 @@ def register_custom_actions(
                             **with_scope(result, _only, _many),
                             "visibility_filtered": True,
                         }
+
+                # The agent named a text, found nothing, and now sends none: what it points at shows no text at all
+                # (a drawn meter beside its label "(75%)"). Told once; a value that comes later passes the second time.
+                if (
+                    result.get("found")
+                    and _step_action == "get_text"
+                    and not _locate_only
+                    and not (params.expected_text or "").strip()
+                    and params.element_id in _said_texts
+                    and params.element_id not in _completed_elements
+                    # a third failed call closes the element: its last one is not refused for this
+                    and _failed_calls.get(params.element_id, [0])[0] < 2
+                    and await _shows_no_text(active_page, result["best_locator"], iframe_context)
+                ):
+                    _said = _said_texts.pop(params.element_id)
+                    logger.info(
+                        f"   ⛔ NO TEXT: '{result['best_locator']}' shows none, the call before named one "
+                        f"(signal: read-shows-no-text)"
+                    )
+                    result = {
+                        **result,
+                        "found": False,
+                        "best_locator": None,
+                        "error": f"The element at your point shows no text, but you said it shows {_said!r}. "
+                        f"Another element shows that, such as the label beside it: send that one with its "
+                        f"whole text. If the text only comes later, send this call again",
+                    }
 
                 # Convert result to ActionResult format
                 action_result = None
@@ -3640,7 +3983,7 @@ def register_custom_actions(
                                     await element_verifier.read_group_facts(_v_target)
                                     if _judge_group
                                     else await element_verifier.read_element_facts(
-                                        _v_target, own=_v_empty_named
+                                        _v_target, own=_v_empty_named, around=_list_words
                                     )
                                 )
                                 _v_graphic = isinstance(_v_facts, dict) and "graphic" in _v_facts
@@ -3810,26 +4153,43 @@ def register_custom_actions(
                                 {"text": _v_spec.get("description"), "title": user_query},
                             )
                         )
+                        _v_listed = (_v_missed or _v_item) and _text_refused and _locate_only
+                        _v_away = None  # what the agent's own address is held against
+                        if _v_missed and _own_address and not _v_listed:
+                            with contextlib.suppress(
+                                Exception
+                            ):  # gone or unreadable: not asked about
+                                if params.element_index is None:
+                                    _v_pick = _step_locator(
+                                        active_page, best_locator, iframe_context
+                                    )[1]
+                                    _v_away = await _v_pick.element_handle(timeout=2000)
+                                else:
+                                    _v_away = await pointed_target(
+                                        active_page, iframe_context, indexed, True, None
+                                    )
+                        # Any other read: the finder set the model's own address aside for the element at its number or
+                        # point, and that is no match. An address around the refused pick, or around the numbered
+                        # element, is asked about only when the step reads a list; one elsewhere only when no number,
+                        # which names an element, speaks against it.
                         if (
-                            (_v_missed or _v_item)
-                            and _text_refused
+                            (_v_listed or (_v_missed and _own_address and _v_away is not None))
                             and _by_name is not None
-                            and _locate_only
                             and _step_action in READ_ACTIONS
                             and _is_collection is False
                         ):
-                            _missed = {
-                                "element_id": params.element_id,
-                                "description": params.element_description,
-                                "found": False,
-                                "coordinates": result.get("coordinates"),
-                            }
+                            _v_list = names_a_list(_v_spec.get("description"))
                             _own_pick, _its_frame = await _by_name(
                                 _missed,
                                 by_text=False,
                                 item=_step_locator(active_page, best_locator, iframe_context)[1]
                                 if _v_item
                                 else None,
+                                refused=_v_away,
+                                box_ok=_v_list,
+                                other_ok=params.element_index is None,
+                                # for a list the text sent may be the heading over it
+                                text="" if _v_list and not _v_listed else _own_text,
                             )
                             if _own_pick.pop("named_match", False):
                                 result, iframe_context = _own_pick, _its_frame
@@ -4090,6 +4450,17 @@ def register_custom_actions(
                             f"(signal: message-text)"
                         )
 
+                    if _v_spec.get("shows") and not secret_name(_v_spec["shows"], _secrets):
+                        _instead = await _shown_text(
+                            active_page, best_locator, iframe_context, _v_spec["shows"], _secrets
+                        )
+                        if _instead:
+                            result.update(_instead)
+                            logger.info(
+                                f"   🧩 {params.element_id}: the element does not hold the planned text as it is, "
+                                f"its {len(_instead['shown_text'])} characters are given (signal: shown-text)"
+                            )
+
                     # Read before the step acts: a click may leave the page the locator is on.
                     _shipped = ""
                     if not secret_name(_v_spec.get("value", ""), _secrets):
@@ -4125,10 +4496,22 @@ def register_custom_actions(
                             best_locator,
                             hidden_input_of(result),
                         )
+                    if _f1_acts:
+                        _before_click.clear()
                     if _f1_acts and _f1_spec_action in ("click", "submit"):
                         await _clicked.before_click(
                             params.element_id, active_page, iframe_context, result
                         )
+                        if any(
+                            spec["shows"] and eid not in _completed_elements
+                            for eid, spec in _element_specs.items()
+                        ):
+                            _before_click.update(
+                                tab=_tab,
+                                frame=iframe_context,
+                                locator=best_locator,
+                                text=await _document_text(active_page, iframe_context),
+                            )
                     _types = _f1_acts and _f1_spec_action in ("input", "type")
                     _ours = _types and _element_specs[params.element_id]["enter_unasked"]
                     if _types:
@@ -4154,6 +4537,8 @@ def register_custom_actions(
                         hidden_input=hidden_input_of(result),
                     )
                     result["interaction_status"] = interaction_status
+                    if _record_out.get("hover_first"):  # the test needs it above its click
+                        result["hover_first"] = _record_out["hover_first"]
                     if (
                         _action == "select"
                         and interaction_status == "auto_ok"
@@ -4413,6 +4798,10 @@ def register_custom_actions(
                         or "Could not find unique locator"
                     )
                     logger.error(f"❌ Custom action failed: {fallback_error}")
+                    fallback_error = _in_tool_unit(fallback_error, viewport_w, viewport_h)
+                    _said_now = (params.expected_text or "").strip()
+                    if _step_action == "get_text" and _said_now:
+                        _said_texts[params.element_id] = _said_now
                     closed = _failed_call(
                         params.element_id, result, wrong_pick=bool(result.get("identity_unproven"))
                     )
@@ -4488,7 +4877,7 @@ def register_custom_actions(
                             )
                     elif result.get("identity_unproven"):
                         # Point-then-prove D3: the locator missed the pointed element.
-                        _why = result["identity_unproven"]
+                        _why = _in_tool_unit(result["identity_unproven"], viewport_w, viewport_h)
                         if result.get("row_box_pick"):  # counted apart: each kind has its one retry
                             _told = _row_box_picks.setdefault(params.element_id, [])
                             _told.append(result["row_box_pick"])
@@ -4535,8 +4924,10 @@ def register_custom_actions(
                         # bs #91: the scaled point failed; the agent may have sent page pixels.
                         unit_hint = ""
                         _landed_on = result.get("landed_on")
+                        # a grid place cannot lie there: the agent sent pixels
+                        _off_page = max(params.x, params.y) > 1000
                         if (
-                            (_no_evidence or _landed_on)
+                            (_no_evidence or _landed_on or _off_page)
                             and not confirmed_coords
                             and _pixel_point(params, scaled_x, scaled_y, viewport_w, viewport_h)
                             is not None
@@ -4544,7 +4935,9 @@ def register_custom_actions(
                             unit_hint = _unit_hint(
                                 params, scaled_x, scaled_y, viewport_w, viewport_h, _landed_on
                             )
-                            _outcome = f"landed on {_landed_on}" if _landed_on else "not checked"
+                            _outcome = "is off the page" if _off_page else "not checked"
+                            if _landed_on:
+                                _outcome = f"landed on {_landed_on}"
                             logger.info(
                                 f"📐 COORDINATE UNIT HINT for {params.element_id}: ({params.x}, {params.y}) → "
                                 f"({scaled_x}, {scaled_y}) {_outcome} (signal: coordinate-unit-hint)"

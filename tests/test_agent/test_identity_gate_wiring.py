@@ -680,9 +680,10 @@ REFUSED = {
     "error_type": "NotPointedElement",
     "identity_unproven": WHY,
 }
+# the places in the unit the tool takes: 640 of 1920 pixels is 333 of 1000
 RETRY_TEXT = (
-    "Your locator finds <section id=root> at (640, 300); the element you pointed at is "
-    "<input type=checkbox> at (412, 230). "
+    "Your locator finds <section id=root> at x=333, y=278; the element you pointed at is "
+    "<input type=checkbox> at x=215, y=213. "
     "Point at the element itself and call find_unique_locator again with its element_index or "
     "the coordinates of its centre. A screenshot is attached to your next message."
 )

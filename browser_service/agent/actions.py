@@ -768,6 +768,47 @@ async def _candidate_proven(
     return False, why
 
 
+# The agent's own ``text=`` without quotes: "contains these words", in any letter case.
+_LOOSE_TEXT_RE = re.compile(r"text=\s*(?![\"'/\s])((?:(?!>>).)+)")
+
+# What a link or button, or a part of one, says; null for any other element.
+_LINK_OR_BUTTON_SAYS_JS = """
+(e) => !e.closest('a, button, input, [role=button], [role=link]') ? null
+    : (e.localName === 'input' ? e.value : e.textContent) || ''
+"""
+
+
+async def _by_whole_name(search_root, locator: str) -> str:
+    """``text=Reserve`` for a link or button as ``text="Reserve"``, when that leads to the very same element alone: another
+    page of the same test may hold "Reserve room" too. Else ``locator``.
+
+    Never by role and name: the name takes in what the next page adds, ``Cart <span>1</span>`` is "Cart 1" there, while its
+    own text is still "Cart". "Cart (2)" in one text stays loose, that number changes."""
+    loose = _LOOSE_TEXT_RE.fullmatch(locator)
+    if not loose:
+        return locator
+    try:
+        element = await search_root.locator(locator).element_handle(timeout=1000)
+        own = await element.evaluate(_LINK_OR_BUTTON_SAYS_JS)
+        if own is None:
+            return locator
+        # as the page writes it: an exact text counts the letter case
+        said, own = " ".join(loose[1].split()), " ".join(own.split())
+        name = quote_value(own if own.lower() == said.lower() else said)
+        exact = f"text={name}"
+        matches = search_root.locator(exact)
+        if name and robot_safe(exact) and await matches.count() == 1:
+            if await matches.evaluate("(a, b) => a === b", element, timeout=1000):
+                logger.info(
+                    f"   ↪ WHOLE NAME: '{exact}' (same element) replaces '{locator}', which other pages "
+                    f"may show more than once (signal: loose-text-whole-name)"
+                )
+                return exact
+    except Exception as e:
+        logger.info(f"   The whole name of '{locator}' could not be read: {type(e).__name__}")
+    return locator
+
+
 async def _settle_row_datum(
     result, fallback_result, action, search_root, iframe_context, row_datum, expected_text
 ) -> Dict[str, Any]:
@@ -2181,6 +2222,8 @@ async def find_unique_locator_action(
                             # Candidate is valid, unique, and semantically correct.
                             # Use the converted locator for Browser Library compatibility.
                             final_locator = playwright_locator
+                            if _candidate_is_proven and is_collection is not True:
+                                final_locator = await _by_whole_name(search_root, final_locator)
 
                             logger.info("")
                             logger.info(f"{'=' * 80}")

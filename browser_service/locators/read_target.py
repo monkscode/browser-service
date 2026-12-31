@@ -166,7 +166,8 @@ OWN_TEXT_JS = (
     + HIDES_VALUE_JS
     + "(el); return ["
     + HIDES_TEXT_JS
-    + "(el) ? '' : (el.innerText || '').trim(), h ? '' : el.value || '',"
+    # the value of a <meter>, <progress> or <li> is a number that the element does not show
+    + "(el) ? '' : (el.innerText || '').trim(), h || typeof el.value !== 'string' ? '' : el.value,"
     + """ el.getAttribute('placeholder') || '',
     el.getAttribute('alt') || '', el.getAttribute('title') || '', el.getAttribute('aria-label') || '',
     h ? '' : Array.from(el.childNodes).filter(n => n.nodeType === 3).map(n => n.nodeValue).join('')
@@ -568,6 +569,9 @@ async def _steadier_address(
     return {**address, "source": "found element"}
 
 
+POINTED_SOURCE = "pointed element"
+
+
 async def _pointed_sources(search_context, element_data, point) -> List[Tuple[str, Any]]:
     sources: List[Tuple[str, Any]] = []
     xpath = ((element_data or {}).get("xpath") or "").strip()
@@ -577,7 +581,7 @@ async def _pointed_sources(search_context, element_data, point) -> List[Tuple[st
                 timeout=FIT_READ_TIMEOUT_MS
             )
             if handle:
-                sources.append(("pointed element", handle))
+                sources.append((POINTED_SOURCE, handle))
         except Exception as e:
             logger.info(f"   ⚠️ Read-address: indexed element not reachable: {e}")
     if point is not None:
@@ -798,9 +802,38 @@ async def _under_cover_source(
     return None
 
 
+INSIDE_SOURCE = "one element inside the pointed one"
+
+
+async def _inside_source(search_context, observed: str, box) -> Optional[Tuple[str, Any]]:
+    """The one visible element of the page that shows the observed text, when it lies inside ``box``, the pointed element: a cell of three lines has no number for its second line (run 71a546d9). A pointed list or table is read whole (locators/list_read.py). Any failure is no source: today's refusal."""
+    try:
+        # as in _only_match_holds: the smallest element with the whole text
+        only = search_context.get_by_text(observed, exact=True)
+        if not observed.strip() or await only.count() != 1:
+            return None
+        inside = await only.evaluate(
+            "(m, box) => m !== box && box.contains(m) && !m.closest('select') && !box.matches("
+            "'ul, ol, dl, table, tbody, [role=list], [role=table], [role=grid], [role=listbox]')"
+            " && m.checkVisibility({opacityProperty: true, visibilityProperty: true})",
+            box,
+            timeout=FIT_READ_TIMEOUT_MS,
+        )
+        if inside:
+            return INSIDE_SOURCE, await only.element_handle(timeout=FIT_READ_TIMEOUT_MS)
+    except Exception as e:
+        logger.info(f"   ⚠️ Read-address: the inside was not readable: {type(e).__name__}")
+    return None
+
+
 async def _all_sources(search_context, observed, element_data, point, pixel_point):
-    for pair in await _pointed_sources(search_context, element_data, point):
+    pointed = await _pointed_sources(search_context, element_data, point)
+    for pair in pointed:
         yield pair
+    if pointed and pointed[0][0] == POINTED_SOURCE:
+        inside = await _inside_source(search_context, observed, pointed[0][1])
+        if inside is not None:
+            yield inside
     # Lazy and last: a read confirmed by an earlier source never touches the pixel source.
     if pixel_point is not None:
         pixel = await _pixel_source(search_context, observed, pixel_point)
@@ -819,7 +852,7 @@ async def resolve_read_address(
     point: Optional[Tuple[float, float]],
     pixel_point: Optional[Tuple[float, float]] = None,
 ) -> Dict[str, Any]:
-    """Confirm what the agent pointed at — the indexed element, then the element under its vision point, then (index-less, last, only when the text is shown once) the one element showing the text when the element under its raw point read as pixels lies inside it, and at the very last the text under a see-through cover at the vision point — by its own texts (or a near ancestor's), and return its structural address, or {'unconfirmed': reason}."""
+    """Confirm what the agent pointed at — the indexed element, then the element under its vision point, then the one element inside the indexed one that shows the text, then (index-less, last, only when the text is shown once) the one element showing the text when the element under its raw point read as pixels lies inside it, and at the very last the text under a see-through cover at the vision point — by its own texts (or a near ancestor's), and return its structural address, or {'unconfirmed': reason}."""
     reasons: List[str] = []
     async for source, handle in _all_sources(
         search_context, observed, element_data, point, pixel_point

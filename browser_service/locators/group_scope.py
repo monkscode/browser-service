@@ -19,7 +19,7 @@ import logging
 import re
 
 from browser_service.locators.css_tokens import robot_safe
-from browser_service.locators.list_read import LISTS_CSS
+from browser_service.locators.list_read import LISTS_CSS, inner_forms
 from browser_service.locators.read_target import ANCESTOR_AT_JS, structural_address
 from browser_service.locators.stability import classify_locator
 
@@ -72,14 +72,6 @@ def names_one_box(words: str) -> bool:
     return bool(_ONE_BOX_RE.search(words)) and not _MORE_BOXES_RE.search(words)
 
 
-def _inner_forms(locator: str) -> list[str]:
-    """What may stand behind the box's address: the locator, else its last step (its earlier steps can lie
-    above the box). The caller counts each."""
-    if locator.startswith(("xpath=", "/", "(")):
-        return [locator, "xpath=//" + locator.rpartition("/")[2]]
-    return [locator, re.split(r"[\s>+~]+", locator)[-1]]
-
-
 async def scoped_group(
     root,
     locator: str,
@@ -105,7 +97,7 @@ async def scoped_group(
     if found["proven"] and names_one_box(words) and wide not in counted:
         box = (await target.evaluate_handle(ANCESTOR_AT_JS, found["up"])).as_element()
         address = (await structural_address(root, box, "") or {}).get("locator")
-        for inner in _inner_forms(locator) if address else ():
+        for inner in inner_forms(locator) if address else ():
             scoped = f"{address} >> {inner}"
             try:
                 held = await root.locator(scoped).evaluate_all(_HELD_JS, box)

@@ -94,7 +94,7 @@ async def test_silent_twice_words_agree_no_inner_control_ships(caplog):
     assert m.verify.await_count == 2
     # counted on the same Locator the facts were read from
     count.assert_awaited_once_with("locator(css=#pick)")
-    m.read.assert_awaited_once_with("locator(css=#pick)", own=False)
+    m.read.assert_awaited_once_with("locator(css=#pick)", own=False, around="")
     assert "(signal: element-verifier-silent-words-agree)" in caplog.text
     assert "silent-words-refused" not in caplog.text
     assert "Sign in" not in caplog.text  # no fact logged
@@ -721,7 +721,7 @@ async def test_empty_named_read_match_ships_and_the_verifier_is_told_its_own_fac
     with caplog.at_level(logging.INFO, logger=LOGGER):
         (result,), m = await _screen(["match"])
     _shipped(result)
-    m.read.assert_awaited_once_with("locator(css=#pick)", own=True)
+    m.read.assert_awaited_once_with("locator(css=#pick)", own=True, around="")
     m.verify.assert_awaited_once_with(LLM, QUERY, SCREEN["description"], "get_text", FACTS)
     assert "point-only-refused" not in caplog.text
 
@@ -754,7 +754,7 @@ async def test_a_read_without_the_flag_keeps_todays_rule(caplog):
     with caplog.at_level(logging.INFO, logger=LOGGER):
         (result,), m = await _screen(["unsure"], engine=FOUND)
     _shipped(result)
-    m.read.assert_awaited_once_with("locator(css=#pick)", own=False)
+    m.read.assert_awaited_once_with("locator(css=#pick)", own=False, around="")
     assert "point-only-refused" not in caplog.text
 
 

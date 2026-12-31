@@ -19,7 +19,8 @@ finder on a step that reads the text of one element, and only when the step's wo
 An address is never a path by position alone, never on a volatile token and never holds the text read
 (``structural_address``).
 
-``part_of_each``: the one part of every item of a list that the agent pointed at.
+``part_of_each``: the one part of every item of a list that the agent pointed at; ``named_part_of_each``: the one
+its own address finds in every item, when it pointed at a whole item.
 
 Referenced by: agent/actions.py, agent/registration.py, locators/group_scope.py
 Depends on: locators/read_target.py, locators/pointed_identity.py, locators/frame_locator.py,
@@ -30,11 +31,15 @@ import logging
 import re
 
 from browser_service.locators.action_fit import FIT_READ_TIMEOUT_MS
+from browser_service.locators.css_tokens import robot_safe
 from browser_service.locators.frame_locator import frame_root, strip_frame
 from browser_service.locators.pointed_identity import pointed_target
 from browser_service.locators.read_target import (
+    OWN_TEXT_JS,
     _confirmed_node,
     _rewritten_result,
+    carries_value,
+    own_texts_match,
     structural_address,
 )
 from browser_service.locators.validation import convert_to_playwright_locator
@@ -166,14 +171,19 @@ def _moved(result: dict, address: dict, source: str, frame) -> dict:
     return _rewritten_result(result, {**address, "source": source}, earlier, frame)
 
 
-def _named(result: dict, where: str) -> dict:
-    """``result``, not found, with the list round the point named to the agent."""
-    logger.info(f"   📎 THE LIST AROUND THE POINT is '{where}' (signal: read-list-named)")
-    hint = (
+def box_hint(where: str) -> str:
+    return (
         f"Your point is inside the box {where}. If the step means all of it, call again with "
         f"candidate_locator={where}, a text it shows as expected_text and no element_index"
     )
-    out = {**result, "error": f"{(result.get('error') or 'Not found').rstrip('.')}. {hint}"}
+
+
+def _named(result: dict, where: str) -> dict:
+    """``result``, not found, with the list round the point named to the agent, and in ``named_box`` for the caller."""
+    logger.info(f"   📎 THE LIST AROUND THE POINT is '{where}' (signal: read-list-named)")
+    hint = box_hint(where)
+    error = f"{(result.get('error') or 'Not found').rstrip('.')}. {hint}"
+    out = {**result, "error": error, "named_box": where}
     if result.get("read_address_unconfirmed"):
         out["read_address_unconfirmed"] = f"{result['read_address_unconfirmed']}. {hint}"
     return out
@@ -228,6 +238,50 @@ async def part_of_each(root, items: str, text: str, target, by_number: bool) -> 
         "said": None if by_number else text.rstrip(".…"),
     }
     return parts if await root.locator(items).evaluate_all(_ONE_IN_EACH_JS, args) else None
+
+
+def inner_forms(locator: str) -> list[str]:
+    """What may stand behind the address of a box: the locator, else its last step (its earlier steps can lie
+    above the box). The caller counts each."""
+    if locator.startswith(("xpath=", "/", "(")):
+        return [locator, "xpath=//" + locator.rpartition("/")[2]]
+    return [locator, re.split(r"[\s>+~]+", locator)[-1]]
+
+
+async def named_part_of_each(root, items: str, text: str, target, named: str) -> str | None:
+    """``items``, the list the finder climbed to: the address of the one part of every item that ``named``, the
+    agent's own address, finds there. "Yoga Strap 6 foot $14.00" is no price, its ``.price`` is. ``target``,
+    what the agent pointed at, must be such an item or hold its part, and one part must show ``text``. None when
+    the target shows the text itself, or when an item holds no part or two."""
+    if target is None or own_texts_match(await target.evaluate(OWN_TEXT_JS), text):
+        return None
+    named = convert_to_playwright_locator(named)[0]
+    column = ":nth-" in named
+    if "nth=" in named or (column and not re.search(r"\bt[dh]:nth-", named)):
+        return None
+    meant = await root.locator(named).element_handles()
+    for inner in inner_forms(named):
+        parts = f"{items} >> {inner}"
+        try:
+            held = await root.locator(parts).element_handles()
+        except Exception:  # a last step cut out of quotes is no selector
+            continue
+        at = await target.evaluate(
+            "(t, {held, meant}) => held.every((p) => meant.includes(p)) ? held.findIndex((p) => t.contains(p)) : -1",
+            {"held": held, "meant": meant},
+        )
+        if at < 0 or not robot_safe(parts):
+            continue
+        args = {"part": held[at], "parts": held, "column": column, "said": None}
+        if not await root.locator(items).evaluate_all(_ONE_IN_EACH_JS, args):
+            continue
+        texts = await root.locator(parts).evaluate_all(f"(els) => els.map({OWN_TEXT_JS})")
+        # found by the value itself, it loses the item whose value changes; the "reviews" of "12 reviews" stays
+        if carries_value(named, text) and len({own[0] for own in texts}) == 1:
+            continue
+        if any(own_texts_match(own, text) for own in texts):
+            return parts
+    return None
 
 
 async def whole_read(

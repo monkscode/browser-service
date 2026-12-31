@@ -6,8 +6,10 @@ page can tell: NLRF writes them into the test, so another text would make a righ
     pytest tests/test_agent/test_message_text_live.py -m integration
 """
 
+import asyncio
 import html as markup
 import logging
+import time
 
 import pytest
 
@@ -130,6 +132,66 @@ async def test_a_text_that_stood_there_before_our_click_is_no_answer_to_it(befor
     page = f"<h3 id=flash>{before}</h3>" + FORM.format(js="1")
     assert await _read(page, acts=[SEND]) is None
     assert await _read(page) is not None  # nothing was done before: it is what the page says
+
+
+SENT = "Your message was sent!"
+
+
+@pytest.mark.parametrize(
+    "hint",
+    [
+        f'<p>4. Confirm the success message "{SENT}" is visible</p>',
+        f'<p>4. Confirm that <b>"{SENT}"</b> is visible</p>',
+        f"<p>After Send it says: {SENT}</p>",
+        f"<li>{SENT} means that we got it</li>",
+        f"<p>Look for <i>the words</i> and then {SENT} <b>on top</b></p>",
+    ],
+    ids=["quoted", "quoted-bold", "at-the-end", "at-the-start", "beside-tags"],
+)
+async def test_a_page_that_only_talked_about_the_message_did_not_show_it(hint):
+    """A practice site prints its own test steps on the form's page (l02, 31 Dec 2026)."""
+    page = hint + FORM.format(js=SHOWS.format(html=SENT))
+    assert await _read(page, acts=[SEND]) == SENT
+    assert await _read(page.replace(hint, hint + f"<p>{SENT}</p>"), acts=[SEND]) is None
+
+
+@pytest.mark.parametrize(
+    "old",
+    [
+        SENT,
+        f"{SENT}<button>×</button>",
+        f"<b>✓</b> {SENT}",
+        "Your message <b>was sent!</b>",
+        "Your message <b>was sent!</b><button>x</button>",
+        "<button>Close</button><span>Your</span> message<br>was <i>sent!</i> <a>Undo</a>",
+        "  YOUR\n message was\u00a0sent! ",
+        "Your <!-- -->message was sent!<span hidden>Alert</span>",
+    ],
+    ids=["same", "close", "tick", "split", "split-close", "split-all", "blanks", "comment"],
+)
+async def test_an_old_message_is_never_the_new_one(old):
+    """However it is cut into tags: it began and ended with a piece of text of its own. Hidden or shown."""
+    async with open_page(f"<p id=flash>{SENT}</p>") as page:
+        for box in (f"<div id=flash>{old}</div>", f"<p>So:</p><div hidden>{old}</div> <p>Bye</p>"):
+            kept = [(1, f"<h1>Form</h1>{box}")]
+            assert await _message_text(page, 1, "#flash", None, set(), {}, kept) is None
+    async with open_page(f"<div id=flash>{old}</div>") as page:  # the very same box, still there
+        kept = [(1, await page.content())]
+        assert await _message_text(page, 1, "#flash", None, set(), {}, kept) is None
+
+
+async def test_a_message_of_an_invisible_mark_ends_the_search():
+    async with open_page("<p id=flash>&#xFEFF;</p>") as page:
+        reading = _message_text(page, 1, "#flash", None, set(), {}, [(1, "<p>Form</p>")])
+        assert await asyncio.wait_for(reading, 10) is None
+
+
+async def test_a_page_full_of_the_same_letter_is_searched_at_once():
+    async with open_page("<p id=flash>ab</p>") as page:
+        kept = [(1, "<p>" + "<i>x ab</i>" * 60000 + "</p>")]
+        started = time.perf_counter()
+        assert await _message_text(page, 1, "#flash", None, set(), {}, kept) == "ab"
+        assert time.perf_counter() - started < 5
 
 
 @pytest.mark.parametrize(

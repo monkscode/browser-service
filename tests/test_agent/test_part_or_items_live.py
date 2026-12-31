@@ -602,3 +602,77 @@ async def test_the_count_of_the_page_is_read_off_the_titles(read, expects, page_
         best, _, result = await read(page, "h3 a", SENT, step={"expects_count": expects})
         assert best == "ol > li >> h3 > a"
         assert result.metadata.get("page_count") == page_count
+
+
+def _products(*prices, cart=True, card="<span class='price'>{p}</span>"):
+    """The shop of run 80e63dd0: the model names the card by its number and the price by its own address."""
+    amount = "<span class='woo-amount amount'><bdi><span>$</span>{p}</bdi></span>"
+    cards = "".join(
+        f"<li class='product type-{i}'><a class='loop-link' href='p{i}'><h2>Strap {i} foot</h2>"
+        f"{card.format(p=amount.format(p=price) if price else '')}</a><a href='add{i}'>Add</a></li>"
+        for i, price in enumerate(prices, 5)
+    )
+    head = f"<header><a href='cart'>{amount.format(p='0.00')}</a></header>" if cart else ""
+    return f"{head}<ul class='products'>{cards}</ul>"
+
+
+PRICE_STEP = "price elements for each product in the product listing"
+WOO = _products("5.00", "7.00", "14.00")
+SHOWN_PRICES = ["$5.00", "$7.00", "$14.00"]
+
+
+@pytest.mark.parametrize("card", [1, 2], ids=["the-card-with-the-text", "another-card"])
+@pytest.mark.parametrize(
+    "own", ["css=.product .price", "css=span.woo-amount.amount", "li.product > a > .price"]
+)
+@pytest.mark.parametrize("frame", ["", "iframe >>> "], ids=["page", "frame"])
+async def test_the_price_in_a_card_named_by_the_agents_own_address(read, own, card, frame):
+    async with open_page(FRAME % WOO.replace('"', "'") if frame else WOO) as page:
+        at = f"{frame}li:nth-child({card}) > a.loop-link"
+        best, asked, result = await read(page, at, "$5.00", words=PRICE_STEP, candidate_locator=own)
+        root, inner = (
+            (page.frame_locator("#app"), best.split(" >>> ")[1]) if frame else (page, best)
+        )
+        assert await root.locator(inner).all_inner_texts() == SHOWN_PRICES
+        told = [text.replace(" ", "") for text in asked[0]["the_part_in_every_item"]]
+        assert told == SHOWN_PRICES
+        assert result.metadata["element_info"]["tagName"] == "span"
+
+
+OWN = "css=.product .price"
+KEPT_WHOLE = {
+    "a card without a price": (_products("5.00", "", "14.00"), OWN, "$5.00"),
+    "two prices in a card": (
+        _products("5.00", "7.00", card="<s class='price'>$9</s><b class='price'>{p}</b>"),
+        OWN,
+        "$5.00",
+    ),
+    "a text no price shows": (WOO, OWN, "$6.00"),
+    "the text of the card": (WOO, OWN, "Strap 5 foot $5.00"),
+    "an address of the page's head": (WOO, "header .amount", "$0.00"),
+    "a place in the card": (WOO, ".product .price >> nth=0", "$5.00"),
+}
+
+
+@pytest.mark.parametrize("case", KEPT_WHOLE)
+async def test_the_card_stays_when_its_part_is_not_certain(read, case):
+    html, own, text = KEPT_WHOLE[case]
+    async with open_page(html) as page:
+        at = "li:nth-child(1) > a.loop-link"
+        best, asked, _ = await read(page, at, text, words=PRICE_STEP, candidate_locator=own)
+        assert asked == []
+        assert best is None or "price" not in best
+
+
+async def test_the_cards_stay_when_the_step_reads_them(read):
+    async with open_page(WOO) as page:
+        call = {"words": "product cards", "reads": "items", "candidate_locator": OWN}
+        best, asked, _ = await read(page, "a.loop-link", "$5.00", **call)
+        assert best == ".loop-link" and len(asked) == 1
+
+
+async def test_a_card_found_by_its_point_is_no_proof(read):
+    async with open_page(WOO) as page:
+        call = {"words": PRICE_STEP, "candidate_locator": OWN, "element_index": None}
+        _, asked, _ = await read(page, "a.loop-link h2", "$5.00", **call)
+        assert asked == []

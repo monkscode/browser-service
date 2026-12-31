@@ -207,3 +207,68 @@ async def test_a_display_that_fills_before_the_call_is_refused():
         service = _service(page)
         assert not found(await service.call(".screen"))
         assert service.asked == []
+
+
+# Run dcfcdd71: a drawn meter, the words "(75%)" stand in the label beside it.
+METER = (
+    "<table><tr><td><label id=said>HTML Meter: (75%)</label></td>"
+    "<td><meter id=bar value=0.75 style='width:200px;height:20px'></meter></td></tr></table>"
+)
+READ = {"id": "elem_1", "action": "get_text", "description": "meter showing the progress"}
+
+
+@pytest.mark.parametrize("number", [None, 5], ids=["by-point", "by-number"])
+async def test_an_element_without_text_is_refused_once_for_a_text_named_before(number, caplog):
+    async with open_page(METER) as page:
+        service = Service(page, [READ], index={5: "#bar"}, verdicts=["match"] * 4)
+        assert not found(await service.call("#bar", expected_text="75%", element_index=5))
+        with caplog.at_level(logging.INFO):
+            told = await service.call("#bar", element_index=number)
+        assert not found(told)
+        assert "shows no text, but you said it shows '75%'" in told.error
+        assert "signal: read-shows-no-text" in caplog.text
+        label = await service.call("#said", expected_text="HTML Meter: (75%)")
+        assert await page.locator(shipped(label)).get_attribute("id") == "said"
+
+
+async def test_a_value_that_comes_later_passes_the_second_time():
+    async with open_page(HTML) as page:
+        service = _service(page, ["match"] * 3)
+        assert not found(await service.call(".screen", expected_text="12.5"))
+        assert not found(await service.call(".screen"))
+        assert found(await service.call(".screen"))
+
+
+async def test_the_last_call_of_an_element_is_not_refused_for_it():
+    """A third failed call closes the element: the empty screen would be lost for good."""
+    async with open_page(HTML) as page:
+        service = _service(page, ["match"] * 3)
+        for text in ("12.5", "0"):
+            assert not found(await service.call(".screen", expected_text=text))
+        assert found(await service.call(".screen"))
+
+
+@pytest.mark.parametrize(
+    "before, step, call",
+    [
+        (None, {}, {}),
+        ("12.5", {"action": "get_attribute"}, {}),
+        ("12.5", {"locate_only": True}, {"element_index": 5}),
+    ],
+    ids=["no-text-named", "an-attribute", "locate-only"],
+)
+async def test_other_calls_are_not_held_to_a_text(before, step, call, caplog):
+    async with open_page(HTML) as page:
+        service = Service(page, [{**SCREEN, **step}], index={5: ".screen"}, verdicts=["match"] * 3)
+        if before:
+            await service.call(".screen", expected_text=before)
+        with caplog.at_level(logging.INFO):
+            assert found(await service.call(".screen", **call))
+    assert "read-shows-no-text" not in caplog.text
+
+
+async def test_the_text_named_for_one_element_says_nothing_about_another():
+    async with open_page(HTML) as page:
+        service = Service(page, [SCREEN, {**SCREEN, "id": "elem_2"}], verdicts=["match"] * 3)
+        assert not found(await service.call(".screen", expected_text="12.5"))
+        assert found(await service.call(".screen", element_id="elem_2"))

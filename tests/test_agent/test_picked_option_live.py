@@ -147,3 +147,76 @@ async def test_the_select_behind_a_tom_select():
         assert answer["option_label"] == "India"
     else:
         pytest.fail(f"not a Tom Select to the finder: {answer.get('dropdown_framework')!r}")
+
+
+def _sort(*labels):
+    return (
+        "<select id=k>"
+        + "".join(f"<option value=v{i}>{t}</option>" for i, t in enumerate(labels))
+        + "</select>"
+    )
+
+
+ORDERS = ("Default sorting", "Sort by price: low to high", "Sort by price: high to low")
+
+
+@pytest.mark.parametrize("index", [5, None], ids=["by-number", "by-point"])
+@pytest.mark.parametrize(
+    "labels, value, label",
+    [
+        (ORDERS, "price: low to high", ORDERS[1]),
+        (ORDERS, "Price:  High to Low", ORDERS[2]),
+        (("Größe (EU 41) lang", "Größe (EU 42) lang"), "größe (eu 42)", "Größe (EU 42) lang"),
+        (("5 items per page", "10 items per page"), "10 items", "10 items per page"),
+        # a whole label wins, whoever else holds it
+        (("Extra dark red", "Dark red"), "dark red", "Dark red"),
+        (("Any", "Extra large", "Large"), "large", "Large"),
+    ],
+    ids=["its-part", "other-case-and-spaces", "signs", "per-page", "whole-first", "one-whole-word"],
+)
+async def test_the_one_option_that_holds_the_words(labels, value, label, index):
+    """Run 969c494b: the plan's words are a part of the page's label."""
+    answer = await _pick(_sort(*labels), value, index=index)
+    assert (answer["interaction_status"], answer["option_label"]) == ("auto_ok", label)
+
+
+@pytest.mark.parametrize(
+    "labels, value",
+    [
+        (("Any", "Very dark red", "Dark red wine"), "dark red"),
+        (("Any", "Dark red"), "Red"),
+        (("Any", "Size 100 cm"), "size 10"),
+        (("Any", "Unpaid orders"), "paid orders"),
+        (ORDERS, "price: newest first"),
+        (("Any", "Not in stock"), "in stock"),
+        (("Choose", "West New York", "Boston"), "New York"),
+        (("2 to 5 years", "12 to 15 years"), "5 years"),
+        (("Set to 1 kg", "</option><option value=off disabled>Set to 2 kg"), "2 kg"),
+    ],
+    ids=[
+        "two-hold-them",
+        "one-word",
+        "cut-number",
+        "cut-word",
+        "nobody",
+        "its-opposite",
+        "another-town",
+        "a-range",
+        "off",
+    ],
+)
+async def test_a_part_that_is_not_sure_picks_nothing(labels, value):
+    async with open_page(f"<label>Type {_sort(*labels)}</label>") as page:
+        step = {"id": "elem_1", "action": "select", "description": "type", "value": value}
+        service = Selecting(page, [step], index={5: "select"})
+        with patch("browser_use.browser.events.SelectDropdownOptionEvent", new=SimpleNamespace):
+            result = await service.call("select", element_index=5)
+        assert result.metadata["interaction_status"] == "auto_failed"
+        assert "option_label" not in result.metadata
+        assert await page.locator("select").input_value() == "v0"
+
+
+async def test_a_stored_secret_is_never_matched_by_its_part():
+    html = _sort("Any", "My blue moon 9 plan")
+    answer = await _pick(html, "{{PLAN}}", secrets={"PLAN": "blue moon 9"})
+    assert answer["interaction_status"] == "auto_failed" and "option_label" not in answer

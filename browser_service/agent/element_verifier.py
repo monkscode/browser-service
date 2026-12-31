@@ -13,12 +13,13 @@ a missing fact read, a timeout, an exception or a malformed reply is a "skipped"
 stayed silent on twice.
 
 Referenced by: agent/registration.py (the find_unique_locator handler)
-Depends on: locators/hidden_value.py; browser_use.llm.messages (the llm object is passed in)
+Depends on: locators/hidden_value.py; locators/read_target.py; browser_use.llm.messages (the llm object is passed in)
 """
 
 import asyncio
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass
 from typing import Literal
@@ -27,6 +28,7 @@ from browser_use.llm.messages import SystemMessage, UserMessage
 from pydantic import BaseModel
 
 from browser_service.locators.hidden_value import HIDES_VALUE_JS, SECRET_MARK
+from browser_service.locators.read_target import normalize_text
 
 logger = logging.getLogger(__name__)
 
@@ -205,8 +207,28 @@ OWN_FACTS_JS = """(el) => {
 }"""
 
 
-async def read_element_facts(target, timeout_ms: int = 2000, own: bool = False) -> dict | None:
+_TEXT_MAX = 80
+# The first text of a long list is its sort line or its page numbers. What is read of it to look for the words sent,
+# and what is shown before and behind them.
+_LIST_READ_MAX, _BEFORE_WORDS, _BEHIND_WORDS = 50_000, 60, 80
+
+
+def _text_at(text: str, words: str) -> str:
+    """The start of ``text``, then the piece around ``words``; "" when they are in the start, or nowhere."""
+    sent = normalize_text(words)[:_TEXT_MAX].split()
+    at = re.search(r"\s+".join(map(re.escape, sent)), text, re.IGNORECASE) if sent else None
+    if at is None or at.end() <= _TEXT_MAX:
+        return ""
+    begin = max(at.start() - _BEFORE_WORDS, _TEXT_MAX)
+    return f"{text[:_TEXT_MAX]} … {text[begin : at.end() + _BEHIND_WORDS]}"
+
+
+async def read_element_facts(
+    target, timeout_ms: int = 2000, own: bool = False, around: str = ""
+) -> dict | None:
     """The facts of the element ``target`` (a Playwright Locator) points at; None on any failure.
+    ``around`` (a step that reads a list): the words the agent sent; the text is then its start and the piece that
+    holds them.
     ``own`` (a read of one empty display) adds the element's own class and, when its text is empty,
     ``own_text`` "(empty)"; it drops the item's text and position, which speak of its neighbours."""
     try:
@@ -215,6 +237,10 @@ async def read_element_facts(target, timeout_ms: int = 2000, own: bool = False) 
             facts = {**facts, **await target.evaluate(OWN_FACTS_JS, timeout=timeout_ms)}
             for neighbours in ("item_text", "item_position"):
                 facts.pop(neighbours, None)
+        if around and isinstance(facts, dict) and len(facts.get("text", "")) >= _TEXT_MAX - 1:
+            whole = f"(el, max) => ({ELEMENT_FACTS_JS})(el, max).text || ''"
+            text = await target.evaluate(whole, _LIST_READ_MAX, timeout=timeout_ms)
+            facts["text"] = _text_at(text, around) or facts["text"]
     except Exception as exc:
         logger.info("element-facts-unavailable: %s", type(exc).__name__)
         return None

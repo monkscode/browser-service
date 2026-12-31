@@ -199,6 +199,15 @@ _LIST_OF_JS = """
 """
 
 
+# ``box`` is ``item`` or holds it, through shadow roots too.
+_HOLDS_JS = """
+(box, item) => {
+    for (let n = item; n; n = n.parentNode || n.host) if (n === box) return true;
+    return false;
+}
+"""
+
+
 async def _named_in(frame, candidate: str, text: str) -> dict:
     """What ``frame``'s own document shows of what the model named: handles by what ``_AGREE_JS`` calls those of the
     candidate, and those that show the text, "whole" or as a "part" of theirs."""
@@ -413,7 +422,7 @@ async def _judged_before(page, target, judged) -> bool:
     return False
 
 
-async def _confirmed(page, out, path, ask, judged, clean) -> str | None:
+async def _confirmed(page, out, path, ask, judged, clean, around) -> str | None:
     """None when the verifier calls the pick a match, else what the model is told ("" = nothing)."""
     best = hidden_input_of(out) or out["best_locator"]
     target = frame_root(page, path).locator(strip_frame(best, path))
@@ -425,7 +434,7 @@ async def _confirmed(page, out, path, ask, judged, clean) -> str | None:
         facts = await element_verifier.read_group_facts(target)
         members = list((facts or {}).values())
     else:
-        facts = await element_verifier.read_element_facts(target)
+        facts = await element_verifier.read_element_facts(target, around=around)
         members = [facts or {}]
     if facts and path:  # a read is judged by its place: an advert's frame has a name
         for member in members:
@@ -450,7 +459,7 @@ async def _confirmed(page, out, path, ask, judged, clean) -> str | None:
         if group or await _unique_same(frame_root(page, path), strip_frame(best, path), judged_one):
             return None
         again = await element_verifier.read_element_facts(
-            target
+            target, around=around
         )  # written anew with the same words: the same one
         if again and {**again, **({"in_frame": path} if path else {})} == facts:
             return None
@@ -485,6 +494,10 @@ async def pick(
     clean,
     by_text=True,
     item=None,
+    refused=None,
+    box_ok=False,
+    other_ok=False,
+    around="",
 ) -> tuple[dict, str | None]:
     """(the found result of the one element the model named, its frame), else (``result``, None).
 
@@ -492,7 +505,9 @@ async def pick(
     bound to this call. ``ask``: facts → the verifier's outcome. ``judged``: the locators it called a different
     element; a new one is added. ``clean``: a text, or "" when it shows an org secret. ``by_text``: False = only
     the element of the locator itself, never one found by the text. ``item``: the locator of our own pick; then only a
-    list that has it for an item. Never raises."""
+    list that has it for an item. ``refused``: the handle of what was refused; then the element counts
+    only when ``box_ok`` if it holds that one, else only when ``other_ok``. ``around``: the words the verifier is to
+    see in a long list. Never raises."""
     from browser_service.config import config
 
     reads = action in READ_ACTIONS
@@ -509,6 +524,10 @@ async def pick(
             _LIST_OF_JS, await item.element_handle(timeout=2000)
         ):
             return None, "", ""
+        if refused is not None:
+            holds = await handle.evaluate(_HOLDS_JS, refused)
+            if not (box_ok if holds else other_ok):
+                return None, "", ""
         path = await _frame_path(frame)
         if path is None or (path and not clean(path)):
             return None, "", ""
@@ -548,7 +567,7 @@ async def pick(
         bare = strip_frame(out["best_locator"], path)
         if reads and not group and await check_action_fit(root, bare, action, text):
             return result, None
-        why = await _confirmed(page, out, path, ask, judged, clean)
+        why = await _confirmed(page, out, path, ask, judged, clean, around)
         if why is not None:
             return _with_word(result, why), None
         if reads and not group:

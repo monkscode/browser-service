@@ -144,3 +144,59 @@ async def test_dom_confirmed_point_has_no_hint():
 
     assert first.error.startswith("No locator for 'elem_1': ")
     assert "0-1000 grid" not in first.error
+
+
+# Run c29e1040: the reply gave the boxes in pixels, the model sent (705, 330) back on the 0-1000 grid.
+WHY = (
+    "finds <input type=checkbox> at (705, 330); the element you pointed at is <input> at (705, 271)"
+)
+MISSED = {
+    **NO_UNIQUE,
+    "error": f"Your locator {WHY}.",
+    "identity_unproven": WHY,
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "unit, one, other",
+    [
+        (None, "x=367, y=306", "x=367, y=251"),
+        ("grid", "x=367, y=306", "x=367, y=251"),
+        ("pixel", "x=705, y=330", "x=705, y=271"),
+    ],
+)
+async def test_a_place_told_to_the_model_is_in_the_unit_of_the_tool(unit, one, other):
+    with patch("browser_service.config.config.llm.point_unit", unit):
+        first, again = await _run([("elem_1", MISSED)] * 2)
+    for said in (first.error, again.extracted_content):
+        assert f"<input type=checkbox> at {one}; " in said
+        assert f"<input> at {other}" in said
+        assert "(705" not in said
+
+
+@pytest.mark.asyncio
+async def test_a_point_off_the_page_names_the_unit(caplog):
+    """n01: x=1210 was page pixels; as a grid place it lies right of the page."""
+    missed = {**NO_UNIQUE, "error": "No element at coordinates (2323, 439)"}
+    sent = {**D09, "x": 1210.0, "y": 407.0}
+    with caplog.at_level(logging.INFO, logger="browser_service.agent.registration"):
+        (first,) = await _run([("elem_1", missed)], params=sent)
+    assert "No element at coordinates x=1210, y=406." in first.error
+    assert "x and y are read on a 0-1000 grid of the screenshot" in first.error
+    assert "(your point would be x=630.2, y=376.9)" in first.error
+    assert any(m.endswith(f"(2323, 439) is off the page {HINT_LINE}") for m in caplog.messages)
+
+
+@pytest.mark.asyncio
+async def test_words_of_the_page_are_left_alone():
+    words = "Expected 'Meet at (12, 30)', but it shows 'The point (1, 2)'"
+    (first,) = await _run([("elem_1", {**NO_UNIQUE, "error": words})])
+    assert words in first.error
+
+
+@pytest.mark.asyncio
+async def test_the_edge_of_the_grid_is_no_wrong_unit():
+    missed = {**NO_UNIQUE, "error": "No element at coordinates (1920, 540)"}
+    (first,) = await _run([("elem_1", missed)], params={**D09, "x": 1000.0, "y": 500.0})
+    assert "x=1000, y=500" in first.error and "0-1000 grid" not in first.error

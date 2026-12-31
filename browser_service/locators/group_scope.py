@@ -1,15 +1,20 @@
 """
-A group stays inside the table or list the agent pointed at.
+A group stays inside the table or list the agent pointed at, and leaves out the rows a filter hid.
 
 Refuses by default: the group's address stays as it was (with a log line) unless the step's words name one list or
 table, the pointed row is proven (the agent's number; a text it sent must be in that row), and every match outside
 its box lies in a box of another kind: not around it, not a copy of it (same class, same tags up to where the
 two meet).
 
-Referenced by: agent/actions.py
+A group with hidden matches keeps them, too (a closed menu, a tab that is not open, a list folded on purpose), unless
+the shown ones are just the number the test counts, or each hidden one was itself seen in this very document before one
+of our own actions (``keep_shown``, ``shown_group``). Nothing else is proof: no look, no text, no earlier page.
+
+Referenced by: agent/actions.py, agent/registration.py
 Depends on: locators/css_tokens.py, locators/list_read.py, locators/read_target.py, locators/stability.py
 """
 
+import asyncio
 import logging
 import re
 
@@ -36,6 +41,9 @@ _MORE_BOXES_RE = re.compile(
     re.I,
 )
 
+# A name in quotes is one name: "Income and Expenses". An apostrophe opens none.
+_QUOTED_RE = re.compile(r"\"[^\"]*\"|“[^”]*”|(?<!\w)'[^']*'(?!\w)")
+
 # null: nothing lies outside the pointed row's box. Else {up: the steps from the target to the box, inside: how many
 # matches it holds, proven}.
 _SCOPE_JS = f"""
@@ -60,6 +68,7 @@ _HELD_JS = "(matches, box) => matches.every((m) => box.contains(m)) ? matches.le
 
 def names_one_box(words: str) -> bool:
     """Do the ``words`` speak of one list or table, and of no other?"""
+    words = _QUOTED_RE.sub(lambda name: re.sub(r"\band\b", "&", name[0], flags=re.I), words)
     return bool(_ONE_BOX_RE.search(words)) and not _MORE_BOXES_RE.search(words)
 
 
@@ -111,6 +120,91 @@ async def scoped_group(
     logger.info(
         f"   GROUP LEFT WIDE: '{locator}' finds {wide} elements, not proven to be one list's (signal: group-scope-kept)"
     )
+    return None
+
+
+_SHOWS_JS = "const shows = (e) => e.checkVisibility({visibilityProperty: true});"
+
+# The elements that show now go into `seen`. Weak: what the page drops is not held.
+_KEEP_SHOWN_JS = f"""
+(seen) => {{
+    {_SHOWS_JS}
+    for (const e of document.querySelectorAll('*')) if (shows(e)) seen.add(e);
+    return seen;
+}}
+"""
+
+# null: every match is shown, or none. Else {shown: how many are, proven}: the test counts just those, or what hides
+# each hidden one was seen before our actions.
+_SHOWN_JS = f"""
+(matches, {{expects, seen}}) => {{
+    {_SHOWS_JS}
+    const hidden = matches.filter((e) => !shows(e)), shown = matches.length - hidden.length;
+    if (!hidden.length || !shown) return null;
+    if (shown === expects) return {{shown, proven: true}};
+    const hider = (e) => e.parentElement && !shows(e.parentElement) ? hider(e.parentElement) : e;
+    return {{shown, proven: !!seen && hidden.every((e) => seen.has(hider(e)))}};
+}}
+"""
+_SHOWN_TIMEOUT_S = 3.0
+SHOWN = " >> visible=true"
+
+
+async def keep_shown(page, seen=None):
+    """The elements that ``page`` shows now, added to ``seen``, those of the calls before: a set that lives in the
+    page. It ends with its document, so a new page or a reload starts a new one, a new address alone does not. When the
+    page cannot be read, ``seen`` as it was: what it holds was shown. Never raises."""
+    try:
+        if seen is not None and await _is_alive(seen):
+            await asyncio.wait_for(seen.evaluate(_KEEP_SHOWN_JS), _SHOWN_TIMEOUT_S)
+            return seen
+        new = page.evaluate_handle(f"() => ({_KEEP_SHOWN_JS})(new WeakSet())")
+        return await asyncio.wait_for(new, _SHOWN_TIMEOUT_S)
+    except Exception as e:  # noqa: BLE001 — never in the way of the action
+        logger.info(f"   The elements the page shows could not be kept: {type(e).__name__}")
+        return seen
+
+
+async def _is_alive(seen) -> bool:
+    """Is the document of ``seen`` still the page's?"""
+    try:
+        return await asyncio.wait_for(seen.evaluate("() => true"), _SHOWN_TIMEOUT_S)
+    except Exception:
+        return False
+
+
+async def shown_group(root, locator: str, expects: int | None, seen=None) -> tuple[str, int] | None:
+    """(the address of the shown ones of a group, how many it finds), or None: ``locator`` stands.
+
+    ``root``: the page or the frame ``locator`` (without a frame hop) is counted in. ``expects``: the number of
+    elements the test counts. ``seen``: what ``keep_shown`` gave before our actions. Never raises.
+    shortcut: rows that a page draws anew and hides at once were not seen, so they stay in the group; upgrade when a
+    real page shows it."""
+    if seen is not None and not await _is_alive(seen):
+        seen = None
+    try:
+        found = await asyncio.wait_for(
+            root.locator(locator).evaluate_all(_SHOWN_JS, {"expects": expects, "seen": seen}),
+            _SHOWN_TIMEOUT_S,
+        )
+        if not found:
+            return None
+        only = locator + SHOWN
+        # Playwright calls an element without a height hidden, though what floats in it is seen.
+        if found["proven"] and await root.locator(only).count() == found["shown"]:
+            logger.info(
+                f"   GROUP SHOWN: '{locator}' finds hidden elements too — using '{only}', "
+                f"{found['shown']} elements (signal: group-shown-only)"
+            )
+            return only, found["shown"]
+        logger.info(
+            f"   GROUP KEPT: '{locator}' finds hidden elements too, not proven that a filter hid them "
+            f"(signal: group-hidden-kept)"
+        )
+    except Exception as e:
+        logger.info(
+            f"   The hidden ones of the group could not be read: {type(e).__name__} (signal: group-hidden-unread)"
+        )
     return None
 
 

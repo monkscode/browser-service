@@ -208,6 +208,17 @@ that one visible element, when it stays the same for a second, was not on the pa
 the last action, is no list or field and shows no secret. What the plan typed stands in it
 as `{typed}`.
 
+A `select` step matches its `value` with an option's text or value, any letter case. When the one
+option that fits reads otherwise, the result carries `option_label`, the label as the page has it
+("Set to 75%" for `75%`): `Select Options By  label` needs that one. Never for a secret. In a drawn
+dropdown (no `<select>`) the option must stand in the list the click opened, within 5 seconds: once,
+or twice with the same whole text (the first is picked); else the step fails. A list that was open
+before the click is never picked from.
+
+The address of a group (`group: true`) ends in `>> visible=true` when it finds hidden elements
+too and the shown ones are just the `expects_count`, or our own action hid the others (a filter
+box). Any other group with hidden elements (a closed menu, a folded list) keeps them.
+
 An element may carry `dialog`, the answer the test gives to the page's own dialogs (alert,
 confirm, prompt, beforeunload) while it is this element's turn: `{"action": "accept"}` or
 `{"action": "dismiss"}`, with a `text` for a prompt. It ends when the agent asks for another

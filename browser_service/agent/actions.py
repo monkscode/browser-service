@@ -1388,7 +1388,7 @@ _SPECIALISED_TYPES = frozenset({"dropdown", "checkbox", "radio", "file-upload", 
 
 # An address that names ONE item of a group: its link, or a number in its id / test id.
 _ONE_ITEM_RE = re.compile(
-    r"href|#[\w-]*\d|(?:^|[\[@\s])(?:id|data-test\w*)\s*[~|^$*]?=\s*['\"]?[^'\"\]\s]*\d"
+    r"href|#[\w-]*\d|(?:^|[\[@\s])(?:id|data-(?:test\w*|qa|cy))\s*[~|^$*]?=\s*['\"]?[^'\"\]\s]*\d"
 )
 
 
@@ -2614,6 +2614,7 @@ async def find_unique_locator_action(
                         by_index=pointed_by_index,
                         locate_only=locate_only,
                         other_words=bool(_other_words),
+                        agent_point=agent_point,
                     ),
                     timeout=custom_action_timeout,
                 )

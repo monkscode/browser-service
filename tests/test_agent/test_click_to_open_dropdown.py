@@ -29,6 +29,7 @@ from playwright.async_api import async_playwright
 from browser_service.agent.registration import (
     _do_interaction,
     _do_interaction_playwright,
+    _option_in_opened,
     _record_tier_step,
 )
 
@@ -97,6 +98,24 @@ MAIN_SHAPES = [
         None,
         id="wide-parent-nothing-opens",
     ),
+    *(
+        pytest.param(shape, "#size-trigger", "Large", {}, expected, id=shape)
+        for shape, expected in (
+            ("other-open", "size:Large"),
+            ("other-open-longer", "size:Large (L)"),
+            ("other-open-behind", "size:Large"),
+            ("other-closes", "size:Large"),
+            ("other-open-late", "size:Large"),
+            ("other-open-late-options", "size:Large"),
+            ("nested", "size:Large"),
+            # twice the same words in the one list we opened: the first, never the other list's (bs #51)
+            ("other-open-twice", "size:Large"),
+            ("other-open-near-twice", "size:Large"),
+            # not there, or only as a part of two options: nobody can say which
+            ("other-open-two-longer", None),
+            ("other-open-without", None),
+        )
+    ),
     # Pins an ACCEPTED COST of the design (an honest failure where main selects), not the ideal.
     pytest.param(
         "always-visible-listbox", "#lb-menu", "Large", {}, None, id="always-visible-listbox"
@@ -108,6 +127,10 @@ FRAME_SHAPES = [
     pytest.param("portal-same", "#to-trigger", "Beta", {}, "to:Beta", id="portal-same"),
     pytest.param("shared-parent", "#size-trigger", "Beta", {}, "size:Beta", id="shared-parent"),
     pytest.param("tom-select", "#ts2-ts-control", "Beta", TOM_SELECT, "ts2:Beta", id="tom-select"),
+    pytest.param("other-open", "#size-trigger", "Large", {}, "size:Large", id="other-open"),
+    pytest.param(
+        "other-open-twice", "#size-trigger", "Large", {}, "size:Large", id="other-open-twice"
+    ),
     pytest.param(
         "nothing-opens-listbox-after",
         "#size-trigger",
@@ -160,7 +183,7 @@ def _assert_outcome(picks, note, status, performed, value, expected):
     if expected:
         # Which loop matched: exact when the value is the whole option text, else partial.
         loop = "exact" if value == expected.split(":")[1] else "partial"
-        assert f"(click-to-open, {loop}," in note, note
+        assert f"(click-to-open, {loop})" in note, note
 
 
 @pytest.mark.parametrize("shape, trigger, value, flags, expected", MAIN_SHAPES)
@@ -249,7 +272,7 @@ async def test_a_partial_value_falls_through_with_the_record_click_shared(page):
     note, status, _, _ = await _orchestrate(page, "#to-trigger", "Bet", record_out=record_out)
 
     assert await page.locator(":root").evaluate("() => window.__picks") == ["to:Beta"], note
-    assert status == "auto_ok" and "(click-to-open, partial," in note, note
+    assert status == "auto_ok" and "(click-to-open, partial)" in note, note
     assert record_out["outcome"] == "no_match"
 
 
@@ -444,7 +467,7 @@ async def test_the_opener_is_clicked_once_on_a_widget_that_toggles(page):
     note, status, _, _ = await _orchestrate(page, "#ship", "Germany", record_out=record_out)
 
     assert record_out["outcome"] == "nothing_opened"
-    assert status == "auto_ok" and "(click-to-open, exact," in note, note
+    assert status == "auto_ok" and "(click-to-open, exact)" in note, note
     assert await page.evaluate("() => window.__picks") == ["ship:Germany"]
 
 
@@ -473,8 +496,40 @@ async def test_a_scope_lost_after_the_list_opened_leaves_the_step_to_the_click_t
     note, status, _, _ = await _orchestrate(page, "#ship", "Germany", record_out=record_out)
 
     assert record_out["outcome"] == "nothing_opened"
-    assert status == "auto_ok" and "(click-to-open, exact," in note, note
+    assert status == "auto_ok" and "(click-to-open, exact)" in note, note
     assert await page.evaluate("() => window.__picks") == ["ship:Germany"]
+
+
+@pytest.mark.parametrize("value, how", [("Rio", "exact"), ("Ri", 2), ("Oslo", 0)])
+async def test_lists_that_change_places_are_not_mixed_up(page, value, how):
+    """The page moves its lists all the time. The option comes from the list the click opened, never from the one that
+    stood open before, also when that one holds the only such option."""
+    await page.set_content(
+        "<div><ul id=old role=listbox><li role=option>Rio</li><li role=option>Oslo</li></ul></div>"
+    )
+    before = await page.locator("#old").element_handles()
+    await page.evaluate("""() => {
+        const own = old.cloneNode(true);
+        own.id = 'own';
+        own.lastElementChild.textContent = 'Riga';
+        old.after(own);
+        setInterval(() => old.parentNode.append(old.parentNode.firstElementChild), 1);
+    }""")
+    for _ in range(1 if how != "exact" else 20):
+        option, said = await _option_in_opened(page, before, value)
+        assert said == how
+        if option:
+            assert await option.evaluate("(o) => o.parentElement.id") == "own"
+
+
+async def test_an_option_a_web_component_draws_is_in_its_list(page):
+    await page.set_content("<div id=at></div>")
+    await page.evaluate("""() => {
+        at.innerHTML = '<ul role=listbox style=display:block><li role=option><x-text></x-text></li></ul>';
+        at.querySelector('x-text').attachShadow({mode: 'open'}).innerHTML = '<b>Rio</b>';
+    }""")
+    option, how = await _option_in_opened(page, [], "Rio")
+    assert how == "exact" and await option.inner_text() == "Rio"
 
 
 async def test_a_non_select_step_value_is_not_normalised(page):

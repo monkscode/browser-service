@@ -2072,6 +2072,7 @@ def _address_result(
     strategy = f"Address of the {'pointed element' if approach == 'pointed_element' else 'words'}"
     strategy += f" ({address['how']})"
     count = address.get("count", 1)
+    one = count == 1 and not address.get("group")  # the only row of a table is a group too
     verified = address.get("verified", True)  # False: a bare point, neither words nor a number
     logger.info(f"   ✅ {kind.upper()}: {locator} — {strategy}, {stability}")
     return {
@@ -2080,7 +2081,7 @@ def _address_result(
         "found": True,
         "best_locator": locator,
         "element_type": "collection"
-        if count > 1
+        if not one
         else {"td": "table-cell", "th": "table-cell", "tr": "table-row"}.get(data["tagName"]),
         "stability": stability,
         **marks,
@@ -2091,7 +2092,7 @@ def _address_result(
                 "priority": 1,
                 "strategy": strategy,
                 "count": count,
-                "unique": count == 1,
+                "unique": one,
                 "valid": True,
                 "validated": True,
                 "semantic_match": verified,
@@ -2137,7 +2138,7 @@ def _address_result(
         },
         "validated": True,
         "count": count,
-        "unique": count == 1,
+        "unique": one,
         "valid": True,
         "semantic_match": verified,
         "validation_method": "playwright",
@@ -2170,6 +2171,7 @@ async def find_unique_locator_at_coordinates(
     by_index: bool = False,  # element_data is the node the agent's number names
     locate_only: bool = False,  # a wait / hover / upload / count: it reads no value
     other_words: bool = False,  # the pointed field shows other words than the call's: it is not meant
+    agent_point: Optional[tuple] = None,  # the agent's own point; (x, y) may be a box's centre
 ) -> dict:
     """
     Find a unique locator for an element using a semantic-first approach.
@@ -2260,7 +2262,7 @@ async def find_unique_locator_at_coordinates(
     _frame_container_dropped = False
     if element_data and iframe_context:
         element_tag = element_data.get("tagName", "").lower()
-        if element_tag == "iframe":
+        if element_tag in ("iframe", "frame"):
             _frame_container_dropped = True
             logger.info(f"⚠️ element_data is the iframe container (tagName={element_tag})")
             logger.info(
@@ -2410,6 +2412,7 @@ async def find_unique_locator_at_coordinates(
             row=row_anchor_text,
             description=element_description,
             group=flagged,
+            agent_point=agent_point,
         )
         if address is None:
             logger.info(f"   ⚠️ POINTED ELEMENT: {why}")
@@ -2604,7 +2607,7 @@ async def _nothing_found(
         tag = await hit.evaluate("el => el.localName") if hit else None
     except Exception:
         entered = False
-    if frame and (not entered or tag == "iframe"):
+    if frame and (not entered or tag in ("iframe", "frame")):
         # bs #54 item 3: no locator string reaches into a frame inside the frame. No landed_on: that
         # key means a unit error.
         what = (

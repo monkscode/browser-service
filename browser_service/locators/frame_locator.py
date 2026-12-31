@@ -24,8 +24,8 @@ It lives here once:
 
 - frame_root / frame_element: where a locator without its hops is counted, and the frame's own
   element. ``iframe_context`` may hold several hops, ``<frame> >>> <frame in it>``: Browser Library
-  turns EVERY `` >>> `` into a frame hop. The detector returns one frame; only agent/named_pick.py
-  finds a frame inside a frame.
+  turns EVERY `` >>> `` into a frame hop. A point finds one frame; a frame inside a frame is
+  found by the element's number (agent/registration.py) or its name (agent/named_pick.py).
 - frame_selector: how one frame is named.
 
 Referenced by: locators/smart_locator.py, locators/pointed_identity.py, locators/list_read.py,
@@ -78,9 +78,10 @@ def frame_selector(attrs: dict, others: list[dict], ordinal: int, tag: str = "if
     # #jsd-widget) shift iframe order between discovery and RF
     # runtime — `iframe >> nth=N` then points at a DIFFERENT frame.
     # bs #60: a value Robot would change gives "" and the cascade falls through to the
-    # next level — never to "no frame".
-    for css in (css_attr("id", frame_id), css_attr("name", name)):
-        if css:
+    # next level — never to "no frame". So does one that two frames share.
+    for key, value in (("id", frame_id), ("name", name)):
+        css = css_attr(key, value)
+        if css and not any(o.get(key) == value for o in others):
             return f"{tag}{css}"
     title_css = css_attr("title", title)
     title_taken = any((o.get("title", "") or "").strip() == title for o in others)

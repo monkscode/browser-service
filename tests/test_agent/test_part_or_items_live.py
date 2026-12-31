@@ -339,6 +339,17 @@ async def test_whole_items_never_replace_the_part(serve, case, frame):
         assert shipped(await ask(**call)) == titles
 
 
+async def test_the_part_of_the_shown_items_stays_too(serve):
+    """Two of the four cards are hidden and the test counts two: the address ends in `visible=true`."""
+    cards = [_card(i) for i in range(1, 5)]
+    cards[2:] = [card.replace("<li ", "<li hidden ") for card in cards[2:]]
+    async with open_page(_shop(cards)) as page:
+        ask = serve(page, "h3 a", step={"expects_count": 2})
+        titles = shipped(await ask(SENT))
+        assert titles == "ol > li >> h3 > a >> visible=true"
+        assert shipped(await ask(**LATER["no text"])) == titles
+
+
 async def test_another_address_of_the_titles_may_replace_the_part(serve):
     async with open_page(SHOP) as page:
         ask = serve(page, "h3 a")

@@ -176,3 +176,148 @@ async def test_the_row_around_a_drawn_dropdown_is_no_group(page):
     data = {"tagName": "div", "className": "form-group row"}
     assert await find_group(page, None, data, "Rate Group dropdown") is None
     assert (await find_group(page, None, data, "all people"))["count"] == 3
+
+
+def _panels(first, second="<p>x</p>"):
+    return (
+        f"<div class=dash><div class=card><h2>Results</h2>{first}</div>"
+        f"<div class=card><h2>Other</h2>{second}</div></div>"
+    )
+
+
+ONE_RESULT = {
+    "list": ("<ol><li><a href=#>Ann Lee</a></li></ol>", "ol > li"),
+    "table": (
+        "<table><tbody><tr class=data-row><td><a href=#>Ann Lee</a></td></tr></tbody></table>",
+        "tbody > tr.data-row",
+    ),
+    "table with a heading in its body": (
+        "<table><tr><th>Name</th></tr><tr class=data-row><td><a href=#>Ann Lee</a></td></tr></table>",
+        "tbody > tr.data-row",
+    ),
+}
+THREE_ITEMS = f"<ol>{_each(NAMES, 'li')}</ol>"
+
+
+@pytest.mark.parametrize("words", [None, "Ann Lee"])
+@pytest.mark.parametrize("second", ["<p>x</p>", THREE_ITEMS], ids=["text", "another-list"])
+@pytest.mark.parametrize("name", ONE_RESULT)
+async def test_the_one_result_is_the_group_not_the_panels_around_it(page, name, second, words):
+    """bs #47: two dashboard panels were counted for the one result in the first. The address is page-wide: a list of
+    the other panel counts too, and test_page_count_live.py holds that this number is not sure."""
+    first, address = ONE_RESULT[name]
+    result = await _find(page, _panels(first, second), "a", words, "all result items")
+    assert (result["best_locator"], result["unique"]) == (address, False)
+    others = 3 if name == "list" and second == THREE_ITEMS else 0
+    assert await page.locator(address).count() == result["count"] == 1 + others
+
+
+CARD_PARTS = {
+    "a body in each": "<div class=card><div class=card-body><a href=#>{}</a></div></div>",
+    "a badge beside the name": "<div class=card><b class=card-badge>New</b><a href=#>{}</a></div>",
+    "a tag list of one": "<div class=card><ul class=tags><li><a href=#>{}</a></li></ul><p>£5</p></div>",
+}
+
+
+@pytest.mark.parametrize("name", CARD_PARTS)
+async def test_a_part_that_each_card_has_leaves_the_cards_the_group(page, name):
+    html = f"<div class=shop>{''.join(CARD_PARTS[name].format(n) for n in NAMES)}</div>"
+    result = await _find(page, html, ".card a", None, "all people")
+    assert (result["best_locator"], result["count"]) == (".shop > div.card", 3)
+
+
+def _cards(first, other):
+    return "".join((other if i else first).format(n) for i, n in enumerate(NAMES))
+
+
+ONE_CARD_DIFFERS = {
+    "a state class on its body": _cards(
+        "<div class=card><div class='card-new card-body'><a href=#>{}</a></div></div>",
+        "<div class=card><div class=card-body><a href=#>{}</a></div></div>",
+    ),
+    "a ribbon around its name": _cards(
+        "<div class=card><div class=sale-item><a href=#>{}</a></div></div>",
+        "<div class=card><a href=#>{}</a></div>",
+    ),
+    "a ribbon two levels down": _cards(
+        "<div class=card><div class=in><div class=sale-item><a href=#>{}</a></div></div></div>",
+        "<div class=card><div class=in><div><a href=#>{}</a></div></div></div>",
+    ),
+    "one author, the others two": _cards(
+        "<div class=card><p><span class=author-item><a href=#>{}</a></span></p></div>",
+        "<div class=card><p><span class=author-item>{}</span><span class=author-item>x</span></p></div>",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", ONE_CARD_DIFFERS)
+async def test_a_part_only_the_pointed_card_has_leaves_the_cards_the_group(page, name):
+    """Only a row or a list item can be alone in its list: the ribbon of one card is no group of one."""
+    result = await _find(page, f"<div class=shop>{ONE_CARD_DIFFERS[name]}</div>", "a", None, "all")
+    assert (result["best_locator"], result["count"]) == (".shop > div.card", 3)
+
+
+async def test_a_badge_only_one_card_has_is_no_group(page):
+    cards = _each(NAMES, "div", "class=card", "<a href=#>{}</a>")
+    html = f"<div class=shop>{cards.replace('<a', '<b class=card-badge>New</b><a', 1)}</div>"
+    result = await _find(page, html, ".card-badge", None, "all people")
+    assert (result["best_locator"], result["count"]) == (".shop > div.card", 3)
+
+
+ITEM = "<div role=listitem><a href=#>{}</a></div>"
+
+
+@pytest.mark.parametrize(
+    "card, listed",
+    [
+        (f"<div class=card><div role=list>{ITEM}</div><div>£5</div></div>", ".shop > div.card"),
+        # the other cards hold two items or none of that role: no part that each card has
+        (None, '[role="listitem"]'),
+    ],
+    ids=["one-in-each", "only-here"],
+)
+async def test_a_lone_item_known_by_its_role_is_compared_by_its_role(page, card, listed):
+    other = "<div class=card><div>{}</div><div>£5</div></div>"
+    first = f"<div class=card><div role=list>{ITEM}</div></div>"
+    cards = "".join((card or (other if i else first)).format(n) for i, n in enumerate(NAMES))
+    if card is None:
+        cards += f"<div role=list>{ITEM.format('Dee')}</div>"
+    result = await _find(page, f"<div class=shop>{cards}</div>", "a", None, "all people")
+    assert result["best_locator"] == listed
+
+
+async def test_the_rows_stay_the_group_for_a_lone_item_inside_one(page):
+    """Only the first person has one tag, the others have two or none: the rows are the rows."""
+    tags = ("<li><a href=#>new</a></li>", "<li>old</li><li>big</li>", "")
+    rows = "".join(f"<tr><td><ul>{t}</ul></td><td>{n}</td></tr>" for n, t in zip(NAMES, tags))
+    result = await _find(page, f"<table><tbody>{rows}</tbody></table>", "a", None)
+    assert (result["best_locator"], result["count"]) == ("tbody > tr", 3)
+
+
+async def test_a_pointed_element_that_cannot_be_looked_up_does_not_stop_the_search(page):
+    """The frame may be gone in that moment: the group is searched without it."""
+    await page.set_content(_table(NAMES, " class=person"))
+    data = {"tagName": "tr", "className": "person", "xpath": "//tr[["}
+    result = await find_group(page, None, data, ROWS)
+    assert (result["locator"], result["count"]) == ("tbody tr", 3)
+
+
+MENU = f"<ul>{_each(('Shoes', 'Bags', 'Hats', 'Belts'), 'li')}</ul>"
+GRID = _each(NAMES, "li", "class='col-xs-6 col-sm-4'")
+COLUMNS = _each(NAMES, "div", "class='col-xs-6 col-sm-4'")
+
+
+async def test_a_grid_item_of_an_ol_does_not_bring_the_menu(page):
+    """bs #46: `ul li` came first, and the pointed book is none of its items."""
+    result = await _find(page, f"<aside>{MENU}</aside><ol class=row>{GRID}</ol>", "ol li")
+    assert (result["best_locator"], result["count"]) == ("ol li", 3)
+
+
+async def test_grid_columns_of_the_footer_are_not_the_cards(page):
+    foot = f"<footer class=row>{COLUMNS}</footer>"
+    result = await _find(page, f"<div class=row>{COLUMNS}</div>{foot}", "div.row > div")
+    assert result.get("best_locator") != ".col-xs-6"
+    # two rows of one grid are one group, as before
+    two = f"<main><div class=row>{COLUMNS}</div><div class=row>{COLUMNS}</div></main>"
+    result = await _find(page, two, "div.row > div")
+    assert (result["best_locator"], result["count"]) == (".col-xs-6", 6)

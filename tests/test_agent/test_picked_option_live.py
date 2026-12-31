@@ -1,0 +1,149 @@
+"""The page's own words of the option a select step picked (runs a4c575c9 and 4f81fa75: the plan says "75%" and "Release
+Group", the options read "Set to 75%" and "Release group"; the pick was loose, the test then asked for the plan's words
+as an exact label and stopped after 30 s).
+
+browser-use's select event is played by the script it sends (text or value, any letter case); the rest is real.
+
+    pytest tests/test_agent/test_picked_option_live.py -m integration
+"""
+
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+
+from tests.test_agent.page_service import Service, _Event, found, open_page
+
+pytestmark = pytest.mark.integration
+
+METER = "".join(f"<option value='{n}%'>Set to {n}%</option>" for n in (25, 50, 75, 100))
+TYPES = "<option value=artist>Artist</option><option value=group>Release group</option><option value=release>Release</option>"
+
+_SELECT_JS = """(select, text) => {
+    const wanted = text.toLowerCase();
+    const option = [...select.options].find((o) => o.text.trim().toLowerCase() === wanted || o.value.toLowerCase() === wanted);
+    if (!option) return {success: 'false'};
+    option.selected = true;
+    select.dispatchEvent(new Event('change', {bubbles: true}));
+    return {success: 'true'};
+}"""
+
+
+class Selecting(Service):
+    def _events(self, event):
+        class Sent(_Event):
+            async def event_result(self, raise_if_any=False, raise_if_none=False):
+                return await event.node.handle.evaluate(_SELECT_JS, event.text)
+
+        async def run():
+            return None
+
+        return Sent(run)
+
+
+async def _pick(html, value, secrets=None, at="select", index=5):
+    async with open_page(f"<label>Type {html}</label>") as page:
+        step = {"id": "elem_1", "action": "select", "description": "type dropdown", "value": value}
+        service = Selecting(page, [step], index={5: at}, secrets=secrets)
+        with patch("browser_use.browser.events.SelectDropdownOptionEvent", new=SimpleNamespace):
+            result = await service.call(at, **({"element_index": index} if index else {}))
+        assert found(result)
+        return result.metadata
+
+
+@pytest.mark.parametrize("index", [5, None], ids=["by-number", "by-point"])
+@pytest.mark.parametrize(
+    "options, value, label",
+    [
+        (METER, "75%", "Set to 75%"),
+        (METER, "label    75%", "Set to 75%"),
+        (METER, "Set to 75%", None),
+        (TYPES, "Release group", None),
+        (TYPES, "Artist", None),
+    ],
+    ids=["by-its-value", "with-a-prefix", "the-label", "the-label-again", "one-word"],
+)
+async def test_the_words_of_the_picked_option(options, value, label, index):
+    answer = await _pick(f"<select id=kind>{options}</select>", value, index=index)
+    assert answer["interaction_status"] == "auto_ok"
+    assert answer.get("option_label") == label
+
+
+async def test_another_letter_case():
+    answer = await _pick(f"<select id=kind>{TYPES}</select>", "Release Group")
+    assert answer["option_label"] == "Release group"
+
+
+async def test_a_label_attribute_is_what_the_test_selects_by():
+    html = "<select id=kind><option>Any</option><option value=us label='United States'>USA</option></select>"
+    assert (await _pick(html, "us"))["option_label"] == "United States"
+
+
+@pytest.mark.parametrize(
+    "html, value",
+    [
+        # two options fit: which one is meant is not ours to say
+        ("<select id=k><option value=x>RED</option><option value=y>Red</option></select>", "red"),
+        (
+            "<select id=k><option value=red>Dark</option><option value=y>Red</option></select>",
+            "red",
+        ),
+        # the label names two options
+        ("<select id=k><option value=a>Same</option><option value=b>Same</option></select>", "b"),
+        # the page went back to another option
+        (
+            "<select id=k onchange='this.selectedIndex = 0'><option>Any</option><option value=b>Blue</option></select>",
+            "b",
+        ),
+        # a field the page keeps to itself
+        (
+            "<div nlrf-secret><select id=k><option>Any</option><option value=b>Blue</option></select></div>",
+            "b",
+        ),
+        # the page is left
+        (
+            "<select id=k onchange='document.body.innerHTML = \"<p>Done</p>\"'><option>Any</option>"
+            "<option value=b>Blue</option></select>",
+            "b",
+        ),
+        (
+            "<select id=k multiple><option selected>Any</option><option>Blue</option></select>",
+            "Red",
+        ),
+    ],
+    ids=[
+        "two-texts",
+        "text-and-value",
+        "one-label-twice",
+        "reverted",
+        "secret-field",
+        "page-left",
+        "no-such",
+    ],
+)
+async def test_not_sure_is_not_told(html, value):
+    assert "option_label" not in await _pick(html, value)
+
+
+async def test_a_secret_is_never_told():
+    html = (
+        "<select id=k><option>Any</option><option value=blue-moon-9>Blue Moon 9</option></select>"
+    )
+    answer = await _pick(html, "{{COLOUR}}", secrets={"COLOUR": "blue-moon-9"})
+    assert "option_label" not in answer
+    # a label that shows a stored secret
+    html = "<select id=k><option>Any</option><option value=b>Key blue-moon-9</option></select>"
+    assert "option_label" not in await _pick(html, "b", secrets={"COLOUR": "blue-moon-9"})
+
+
+async def test_the_select_behind_a_tom_select():
+    html = (
+        "<select id=k style=display:none><option value=''>Any</option><option value=in>India</option></select>"
+        "<div class='ts-wrapper single'><div class=ts-control><input id=k-ts-control placeholder=Country></div></div>"
+        "<script>k.tomselect = {setValue: (v) => { k.value = v }}</script>"
+    )
+    answer = await _pick(html, "india", at="#k-ts-control")
+    if answer.get("dropdown_framework") == "tom-select":
+        assert answer["option_label"] == "India"
+    else:
+        pytest.fail(f"not a Tom Select to the finder: {answer.get('dropdown_framework')!r}")

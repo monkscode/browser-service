@@ -88,8 +88,13 @@ jobs:
           if-no-files-found: warn
 
   fixture-tests:
-    name: Fixture tests (chromium)
+    name: Fixture tests (chromium) ${{ matrix.group }}/6
     runs-on: ubuntu-latest
+    # Six groups side by side: one after another the tests took 48 minutes. tests/conftest.py deals them out.
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -119,14 +124,15 @@ jobs:
         # the stub was told to return, which inflates the number without
         # testing the locator logic. Real CI signal, so it counts.
         env:
-          COVERAGE_FILE: coverage-fixture.dat
+          COVERAGE_FILE: coverage-fixture-${{ matrix.group }}.dat
+          TEST_GROUP: ${{ matrix.group }}/6
         run: pytest -m fixture --cov=browser_service --cov-report= -q
       - name: Upload fixture-lane coverage data
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: coverage-fixture
-          path: coverage-fixture.dat
+          name: coverage-fixture-${{ matrix.group }}
+          path: coverage-fixture-${{ matrix.group }}.dat
           if-no-files-found: warn
 
   coverage:
@@ -158,7 +164,8 @@ jobs:
       - name: Download fixture-lane coverage
         uses: actions/download-artifact@v4
         with:
-          name: coverage-fixture
+          pattern: coverage-fixture-*
+          merge-multiple: true
       - name: Combine lanes
         # The two lanes overlap partially: the fast lane is fully mocked, the
         # fixture lane drives chromium. Union is the honest picture of what CI
@@ -169,7 +176,7 @@ jobs:
           set -euo pipefail
           cp coverage-fast.dat mocked-only.dat
           COVERAGE_FILE=mocked-only.dat coverage report --format=total --fail-under=0 > mocked-only.txt
-          coverage combine coverage-fast.dat coverage-fixture.dat
+          coverage combine coverage-fast.dat coverage-fixture-*.dat
           coverage xml
           coverage report --fail-under=0
           coverage report --format=total --fail-under=0 > combined.txt

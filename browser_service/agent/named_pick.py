@@ -48,6 +48,7 @@ from browser_service.locators.frame_locator import (
 from browser_service.locators.handlers.base import build_locator_result
 from browser_service.locators.hidden_value import HIDES_VALUE_JS
 from browser_service.locators.list_read import _COLUMN_RE, _ONE_IN_EACH_JS, _moved
+from browser_service.locators.pointed_identity import hit_at
 from browser_service.locators.read_target import (
     STRUCTURAL_CANDIDATES_JS,
     _unique_same,
@@ -177,6 +178,26 @@ _AROUND_JS = """
 }
 """
 
+# ``item`` is, or lies in, an item of the list that ``box`` is: several elements alike stand right in it, or in its
+# only child, each with a part at the place of ``item``, and they are most of what stands there. The head and foot of a
+# table do not count. A form or fieldset is no list: what stands alike in it are its fields.
+# shortcut: a list with one item, or with much beside its items, reads as no list; upgrade on a real case.
+_LIST_OF_JS = """
+(box, item) => {
+    if (box.matches('html, body, main, [role=main], form, fieldset')) return false;
+    const inside = (n) => [...n.children].filter((c) => c.checkVisibility() && !c.matches('caption, thead, tfoot'));
+    let list = box, kids = inside(box);
+    while (kids.length === 1 && kids[0] !== item) [list, kids] = [kids[0], inside(kids[0])];
+    const own = kids.find((k) => k.contains(item));
+    if (!own) return false;
+    let place = '';
+    for (let n = item; n !== own; n = n.parentElement) place = ' > ' + CSS.escape(n.localName) + place;
+    const alike = kids.filter((k) => k.localName === own.localName
+        && (place ? k.querySelector(':scope' + place) : k.className === own.className));
+    return alike.length > 1 && alike.length * 2 > kids.length;
+}
+"""
+
 
 async def _named_in(frame, candidate: str, text: str) -> dict:
     """What ``frame``'s own document shows of what the model named: handles by what ``_AGREE_JS`` calls those of the
@@ -286,6 +307,23 @@ async def _frame_path(frame) -> str | None:
         hops.insert(0, hop)
         frame = outer
     return FRAME_SEPARATOR.join(hops)
+
+
+async def innermost_frame(page, path, point, xpath) -> str:
+    """The hops to the frame that holds the element at ``point`` with that ``xpath``: ``path``, or a frame in it.
+    An element of ``path`` itself that is around a frame there stays in ``path``. Only for a node whose parents do not
+    say its frame (registration._home_of): a frame that lies over the element looks the same from here."""
+    try:
+        while (hit := await hit_at(page, path, point)) and (frame := await hit.content_frame()):
+            own = frame_root(page, path).locator(f"xpath={xpath}")
+            if await own.evaluate_all("(els, hit) => els.some((e) => e.contains(hit))", hit):
+                break
+            if not (inner := await _frame_path(frame)):
+                break
+            path = inner
+    except Exception as e:  # noqa: BLE001 — a frame that cannot be read: the search says so
+        logger.info(f"   The frames under {point} could not be read: {type(e).__name__}")
+    return path
 
 
 async def _read_result(root, frame, handle, path, text, result) -> dict | None:
@@ -446,13 +484,15 @@ async def pick(
     judged: set,
     clean,
     by_text=True,
+    item=None,
 ) -> tuple[dict, str | None]:
     """(the found result of the one element the model named, its frame), else (``result``, None).
 
     ``result``: the finder's "not found". ``group``: the step means several elements. ``search``: the finder,
     bound to this call. ``ask``: facts → the verifier's outcome. ``judged``: the locators it called a different
     element; a new one is added. ``clean``: a text, or "" when it shows an org secret. ``by_text``: False = only
-    the element of the locator itself, never one found by the text. Never raises."""
+    the element of the locator itself, never one found by the text. ``item``: the locator of our own pick; then only a
+    list that has it for an item. Never raises."""
     from browser_service.config import config
 
     reads = action in READ_ACTIONS
@@ -464,6 +504,10 @@ async def pick(
         if frame is None:
             return None, "", how
         if not by_text and how != "candidate":
+            return None, "", ""
+        if item is not None and not await handle.evaluate(
+            _LIST_OF_JS, await item.element_handle(timeout=2000)
+        ):
             return None, "", ""
         path = await _frame_path(frame)
         if path is None or (path and not clean(path)):

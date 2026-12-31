@@ -103,6 +103,14 @@ def _extract_collection_class(element_data: dict) -> Optional[str]:
     return None
 
 
+# The menu's `ul li` is no group for an item of the `ol` beside it. A grid column says nothing of the item in it: the
+# columns of the footer are not the cards of the page (bs #46).
+_ITS_GROUP_JS = """(matches, {pointed, grid}) => {
+    const part = (e) => e.closest('header, footer, nav, aside');
+    return matches.includes(pointed) && (!grid || matches.every((m) => part(m) === part(pointed)));
+}"""
+
+
 async def _find_collection_locator(page, element_data: dict) -> Optional[dict]:
     """The elements of the pointed element's kind: for a tr / li with a class the rows / items, else its class."""
     collection_class = _extract_collection_class(element_data)
@@ -111,9 +119,18 @@ async def _find_collection_locator(page, element_data: dict) -> Optional[dict]:
     tag = element_data.get("tagName", "").lower()
     # the first row of a table without a tbody is its header
     ways = {"tr": ["tbody tr", "table tr:not(:first-child)"], "li": ["ul li", "ol li"]}.get(tag, [])
+    xpath = element_data.get("xpath")
+    try:
+        pointed = await page.locator(f"xpath={xpath}").element_handles() if xpath else []
+    except Exception:  # its frame went away, say: the group is searched without it
+        pointed = []
     for locator in [*ways, f".{collection_class}"]:
         try:
             count = await page.locator(locator).count()
+            if count > 1 and len(pointed) == 1:
+                args = {"pointed": pointed[0], "grid": locator.lower().startswith(".col-")}
+                if not await page.locator(locator).evaluate_all(_ITS_GROUP_JS, args):
+                    continue
         except Exception:  # a class that is no plain word
             continue
         if count > 1:
@@ -193,6 +210,9 @@ async def _resolve_beacon(page, needle: str, truncated: bool, text: str):
 # container ("g-r-o-w"). Framework layout classes (row, col-*, flex utilities …) are never emitted and never count
 # toward sibling similarity (A4). `includeSelf` lets the start element itself be the row: the text beacon is a node
 # INSIDE a row and is called without it (unchanged); the indexed element can be the item (bs #33).
+# A row or list item alone in its list is a group of one (bs #47): the cards further out are the group only when most
+# of them hold one such item too. Two dashboard panels are not the one result in the first. Rows and list items further
+# out stay. A lone div is a part of its card (a ribbon, a body with a state class), never a group.
 _WALK_TO_COLLECTION_JS = """
     (el, includeSelf) => {
         const isLayoutClass = (cls) => {
@@ -209,6 +229,7 @@ _WALK_TO_COLLECTION_JS = """
 
         let current = el;
         let first = includeSelf === true;
+        let lone = null, isAlike = null, settled = false;
         while (current && current.parentElement) {
             if (first) {
                 first = false;
@@ -241,7 +262,27 @@ _WALK_TO_COLLECTION_JS = """
                 s.tagName === current.tagName &&
                 meaningful.every(c => s.classList.contains(c))
             );
-            if (similar.length <= 1) continue;
+            if (similar.length <= 1 && !settled) {
+                const beside = Array.from(parent.children).filter(s => s !== current &&
+                    s.tagName === current.tagName &&
+                    (tag !== 'tr' || s.querySelector('td')));  // a heading row is no item
+                if (!lone && structural && !beside.length) {
+                    lone = current;
+                    const byRole = tag !== 'tr' && tag !== 'li';
+                    isAlike = (e) => meaningful.every(c => e.classList.contains(c)) &&
+                        (!byRole || e.getAttribute('role') === role);
+                }
+                continue;
+            }
+            const others = lone && !structural ? similar.filter(s => s !== current) : [];
+            const withOne = others.filter(s =>
+                Array.from(s.getElementsByTagName(lone.tagName)).filter(isAlike).length === 1);
+            if (withOne.length * 2 < others.length) {
+                current = lone;
+                lone = null;
+                first = settled = true;
+                continue;
+            }
 
             // Emitted class: semantic first, then any meaningful
             // class long enough to be a component name.
@@ -430,11 +471,12 @@ _ITEM_ROLE_JS = """t => {
 
 
 async def rows_around(ctx, target) -> Optional[dict]:
-    """The rows or items the element ``target`` is one of, or lies in: {locator, count}; None when it is one."""
+    """The rows or items the element ``target`` is one of, or lies in: {locator, count}; None when there are none."""
     found = await _walk_to_collection(ctx, target, include_self=True, source="pointed_element")
     if not found and (items := await target.evaluate(_ITEM_ROLE_JS)):
         found = {"locator": items, "count": await ctx.locator(items).count()}
-    return found if found and found["count"] > 1 else None
+        return found if found["count"] > 1 else None
+    return found
 
 
 _TABLE_WORDS = ("table", "grid", "row", "cell", "data", "result", "record", "entry")

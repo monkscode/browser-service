@@ -14,7 +14,7 @@ from playwright.async_api import async_playwright
 from browser_service.agent.actions import find_unique_locator_action
 from browser_service.locators.click_target import ELEMENT_DATA_JS
 from browser_service.locators.css_tokens import robot_safe
-from browser_service.locators.pointed_address import _own_candidates, _shows_words
+from browser_service.locators.pointed_address import _own_candidates, _shows_words, _text_at
 from tests.test_locators.live_ship import NUMBER, POINT, ship
 
 pytestmark = [pytest.mark.integration, pytest.mark.fixture]
@@ -49,6 +49,25 @@ async def test_what_the_element_alone_has_tells_it_from_its_like(name, by):
     html, want = OWN[name]
     html = f"<main>{html}<button class=b>Open</button><a href=/x class=b>Open</a></main>"
     assert await address(html, "main > :first-child", "Open", by=by) == want
+
+
+@pytest.mark.parametrize("by", [NUMBER, POINT])
+@pytest.mark.parametrize("hook", ["data-qa", "data-cy"])
+@pytest.mark.parametrize("tag, action", [("button", "click"), ("input", "input")])
+async def test_a_test_hook_names_an_icon_and_a_field_without_words(hook, tag, action, by):
+    """bs #59: they shipped by their place in the page."""
+    inner = "" if tag == "input" else f"{ICON}</button>"
+    html = "".join(f"<{tag} {hook}={name} class=b>{inner}" for name in ("one", "two"))
+    if by == NUMBER:
+        assert await address(html, f"{tag} >> nth=1", None, action=action) == f'[{hook}="two"]'
+    else:
+        result, same = await ship(html, f"{tag} >> nth=1", None, action=action, by=by)
+        assert not result["found"] or same  # a bare point names nothing: as before
+
+
+async def test_a_test_hook_two_elements_share_is_not_taken():
+    html = "".join(f"<button data-cy=save aria-label={n}>{ICON}</button>" for n in ("One", "Two"))
+    assert await address(html, "button >> nth=1", None) == '[aria-label="Two"]'
 
 
 async def test_a_picture_is_named_by_its_alt_text_and_so_is_the_link_around_it():
@@ -540,3 +559,19 @@ def test_every_address_is_one_robot_leaves_alone(value):
 def test_words_that_are_only_signs_are_compared_as_they_stand():
     assert _shows_words(_facts(texts=["+"] + [""] * 6), "+")
     assert not _shows_words(_facts(texts=["-"] + [""] * 6), "+")
+
+
+async def test_texts_that_change_places_are_not_mixed_up():
+    """The page moves its cells all the time: the text at the point is the one that lies there."""
+    cell = "<div class=c style='position:absolute;left:{}px;width:90px;height:40px'><i style=pointer-events:none>9.99</i></div>"
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=True)
+        try:
+            page = await browser.new_page()
+            await page.set_content(f"<div id=all>{cell.format(0)}{cell.format(300)}</div>")
+            await page.evaluate("() => { setInterval(() => all.append(all.firstElementChild), 1) }")
+            for _ in range(20):
+                at = await _text_at(page, page, None, "9.99", (310, 15))
+                assert (await at.bounding_box())["x"] >= 300
+        finally:
+            await browser.close()

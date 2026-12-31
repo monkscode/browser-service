@@ -96,6 +96,7 @@ c => {
     const a = k => c.getAttribute(k) || '';
     const p = c.parentElement;
     const h = HIDES(c);
+    const hook = ['data-testid', 'data-test', 'data-qa', 'data-cy'].find(a) || 'data-testid';
     return {
         tagName: c.tagName.toLowerCase(),
         id: c.id || '',
@@ -108,8 +109,8 @@ c => {
         title: a('title'),
         href: h ? '' : a('href'),
         role: a('role'),
-        dataTestId: a('data-testid') || a('data-test'),
-        dataTestAttr: (!a('data-testid') && a('data-test')) ? 'data-test' : 'data-testid',
+        dataTestId: a(hook),
+        dataTestAttr: hook,
         type: a('type'),
         value: h ? '' : a('value'),
         xpath: parts.join('/'),

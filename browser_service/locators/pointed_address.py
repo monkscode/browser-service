@@ -34,11 +34,14 @@ from browser_service.locators.handlers.collection import rows_around
 from browser_service.locators.hidden_value import HIDES_TEXT_JS, SECRET_MARK
 from browser_service.locators.pointed_identity import (
     _NEAREST_CONTROL_JS,
+    count_inner_controls,
+    hit_at,
     pointed_target,
     proven,
 )
 from browser_service.locators.read_target import (
     OWN_TEXT_JS,
+    PAINTED_JS,
     _confirmed_node,
     carries_value,
     normalize_text,
@@ -113,6 +116,17 @@ _OTHER_ROW_JS = """
 
 # Of the elements that show exactly the words: is one in the target, is one somewhere else?
 _EXACT_JS = "(all, t) => [all.some((e) => t.contains(e)), all.some((e) => !t.contains(e))]"
+
+# The places of those that are seen at the point, in or around the element the page names there.
+_HOLDS_POINT_JS = f"""
+(hit, {{all, dx, dy}}) => {{
+    {PAINTED_JS}
+    const box = hit.getBoundingClientRect(), x = box.left + dx, y = box.top + dy;
+    const holds = (r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+    return all.flatMap((e, i) => (hit.contains(e) || e.contains(hit)) && isSeen(e)
+        && [...e.getClientRects()].some(holds) ? [i] : []);
+}}
+"""
 
 _TAG_ROLES = {"a": "link", "button": "button", "textarea": "textbox", "select": "combobox"}
 _TYPE_ROLES = {
@@ -350,7 +364,8 @@ class _Builder:
 
     async def waited(self, words: str) -> dict[str, Any] | None:
         """The words a wait waits for, as they stand: the only ones, the visible ones, those in the named
-        row, else the target's own among several."""
+        row, else the target's own among several. A click on words that stand in a part of the target goes to the
+        target itself."""
         if not (quoted := quote_value(words, collapse=True)):
             return None
         text = f"text={quoted}"
@@ -364,13 +379,24 @@ class _Builder:
             index = await self.ctx.locator(base).evaluate_all(
                 "(all, t) => all.findIndex((e) => t.contains(e))", self.target
             )
+            place = f"{base} >> nth={index}"
+            if index >= 0 and self.acts and not await self.lands(place):
+                place = await self.own_place(quoted) or place
         except Exception:
             return None
         return (
-            {"locator": f"{base} >> nth={index}", "stability": POSITIONAL, "how": "its words"}
-            if index >= 0
-            else None
+            {"locator": place, "stability": POSITIONAL, "how": "its words"} if index >= 0 else None
         )
+
+    async def own_place(self, quoted: str) -> str:
+        """The place of the target itself among its like that hold the words, "Shopping cart" beside "(1)" in one
+        link; "" when it holds another control, which may be the one that the words name."""
+        if await count_inner_controls(self.target):
+            return ""
+        tag, role = await self.target.evaluate("t => [t.localName, t.getAttribute('role') || '']")
+        like = f"{tag}{css_attr('role', role) if role else ''}:has-text({quoted})"
+        index = await self.ctx.locator(like).evaluate_all("(all, t) => all.indexOf(t)", self.target)
+        return f"{like} >> nth={index}" if index >= 0 else ""
 
 
 async def _best(
@@ -447,6 +473,22 @@ async def _best(
     return await builder.first([(0, f"text={quoted}", STABLE, True)], STABLE)
 
 
+async def _text_at(page, ctx, frame: str | None, text: str, point: tuple[float, float]):
+    """The one element that shows exactly the text where the agent pointed, when the page names an element
+    around it there: a page may keep its texts from the pointer. None when none or several: a cover is not
+    around the text. Never raises."""
+    try:
+        hit = await hit_at(page, frame, point)
+        box = await hit.bounding_box()
+        shown = await ctx.get_by_text(text, exact=True).filter(visible=True).element_handles()
+        # from the corner of the hit: in a frame the point is not in its page's own pixels
+        at = {"all": shown, "dx": point[0] - box["x"], "dy": point[1] - box["y"]}
+        held = await hit.evaluate(_HOLDS_POINT_JS, at)
+        return shown[held[0]] if len(held) == 1 else None
+    except Exception:
+        return None
+
+
 async def pointed_address(
     page,
     ctx,
@@ -462,6 +504,7 @@ async def pointed_address(
     row: str | None,
     description: str,
     group: bool = False,
+    agent_point: tuple[float, float] | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
     """The address of what the agent pointed at, and why there is none: ``(address, "")`` or ``(None, why)``.
 
@@ -469,7 +512,8 @@ async def pointed_address(
     when it is not asked whether the element can do it. The address holds ``locator``, ``stability``,
     ``how``, ``data`` (the element's facts) and the row marks. For a ``group`` it is the address of the
     rows the element is one of, and their ``count``; when it is the only one now, its own, and ``kinds``:
-    the addresses by its kind alone."""
+    the addresses by its kind alone. ``agent_point``: the agent's own, as ``point`` may be the centre of the
+    box around it (``_text_at``)."""
     target = await pointed_target(page, frame, element_data, by_index, point)
     if target is None:
         return None, "no element at the point"
@@ -478,6 +522,9 @@ async def pointed_address(
         target = (await target.evaluate_handle(_CONTROL_AT_JS)).as_element()
     elif text:
         node, own = await _confirmed_node(target, text)
+        if node is None and agent_point and not (by_index or group):
+            if at := await _text_at(page, ctx, frame, text, agent_point):
+                node, own = await _confirmed_node(at, text)
         whole, target = own_texts_match(own or [], text), node or target
     facts = await _facts_of(ctx, target, text)
     other = facts["inside"] or facts["elsewhere"]  # an element of the page is exactly the words
@@ -500,7 +547,8 @@ async def pointed_address(
         row = None  # the row is named by the very value the step reads (bs #31)
     if group and (rows := await rows_around(ctx, target)):
         tier = classify_locator(rows["locator"])
-        return {**rows, "stability": tier, "how": "its list or table", "data": facts["data"]}, ""
+        how = {"stability": tier, "how": "its list or table", "group": True}
+        return {**rows, **how, "data": facts["data"]}, ""
     waits = locate_only and not acts
     builder = _Builder(
         page, ctx, frame, target, acts=acts, waits=waits, row=row, description=description

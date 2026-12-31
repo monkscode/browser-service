@@ -639,6 +639,16 @@ async def test_the_price_in_a_card_named_by_the_agents_own_address(read, own, ca
         assert result.metadata["element_info"]["tagName"] == "span"
 
 
+async def test_a_word_that_every_part_shares_may_stand_in_the_address(read):
+    html = _products("5.00", "7.00", card="<span>{p}</span>").replace("</bdi>", " reviews</bdi>")
+    async with open_page(html) as page:
+        own = "css=.product bdi:has-text('reviews')"
+        call = {"words": "review count of each product", "candidate_locator": own}
+        best, asked, _ = await read(page, "li:nth-child(1) > a.loop-link", "$5.00 reviews", **call)
+        assert len(asked) == 1
+        assert await page.locator(best).all_inner_texts() == ["$5.00 reviews", "$7.00 reviews"]
+
+
 OWN = "css=.product .price"
 KEPT_WHOLE = {
     "a card without a price": (_products("5.00", "", "14.00"), OWN, "$5.00"),
@@ -650,6 +660,11 @@ KEPT_WHOLE = {
     "a text no price shows": (WOO, OWN, "$6.00"),
     "the text of the card": (WOO, OWN, "Strap 5 foot $5.00"),
     "an address of the page's head": (WOO, "header .amount", "$0.00"),
+    "the price itself in the address": (
+        _products("5.00", "5.00"),
+        "css=.product .price:has-text('$5.00')",
+        "$5.00",
+    ),
     "a place in the card": (WOO, ".product .price >> nth=0", "$5.00"),
 }
 

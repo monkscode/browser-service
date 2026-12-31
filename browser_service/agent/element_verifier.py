@@ -13,7 +13,7 @@ a missing fact read, a timeout, an exception or a malformed reply is a "skipped"
 stayed silent on twice.
 
 Referenced by: agent/registration.py (the find_unique_locator handler)
-Depends on: locators/hidden_value.py; locators/read_target.py; browser_use.llm.messages (the llm object is passed in)
+Depends on: locators/hidden_value.py; browser_use.llm.messages (the llm object is passed in)
 """
 
 import asyncio
@@ -28,7 +28,6 @@ from browser_use.llm.messages import SystemMessage, UserMessage
 from pydantic import BaseModel
 
 from browser_service.locators.hidden_value import HIDES_VALUE_JS, SECRET_MARK
-from browser_service.locators.read_target import normalize_text
 
 logger = logging.getLogger(__name__)
 
@@ -215,7 +214,8 @@ _LIST_READ_MAX, _BEFORE_WORDS, _BEHIND_WORDS = 50_000, 60, 80
 
 def _text_at(text: str, words: str) -> str:
     """The start of ``text``, then the piece around ``words``; "" when they are in the start, or nowhere."""
-    sent = normalize_text(words)[:_TEXT_MAX].split()
+    # not lowered: "ß" would become "ss", which the page does not say
+    sent = " ".join(words.split()).rstrip(".…")[:_TEXT_MAX].split()
     at = re.search(r"\s+".join(map(re.escape, sent)), text, re.IGNORECASE) if sent else None
     if at is None or at.end() <= _TEXT_MAX:
         return ""

@@ -38,6 +38,7 @@ from browser_service.locators.read_target import (
     OWN_TEXT_JS,
     _confirmed_node,
     _rewritten_result,
+    carries_value,
     own_texts_match,
     structural_address,
 )
@@ -275,6 +276,9 @@ async def named_part_of_each(root, items: str, text: str, target, named: str) ->
         if not await root.locator(items).evaluate_all(_ONE_IN_EACH_JS, args):
             continue
         texts = await root.locator(parts).evaluate_all(f"(els) => els.map({OWN_TEXT_JS})")
+        # found by the value itself, it loses the item whose value changes; the "reviews" of "12 reviews" stays
+        if carries_value(named, text) and len({own[0] for own in texts}) == 1:
+            continue
         if any(own_texts_match(own, text) for own in texts):
             return parts
     return None

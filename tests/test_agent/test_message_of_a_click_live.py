@@ -86,39 +86,46 @@ NAME = {"id": "elem_5", "action": "input", "value": "Ann", "description": "name 
 
 
 @pytest.mark.parametrize(
-    "page_html, extra",
+    "page_html, extra, want",
     [
         # the button itself says it
-        (_button("Button Clicked", "this.textContent='Clicked'"), {}),
+        (_button("Button Clicked", "this.textContent='Clicked'"), {}, "Clicked"),
         (
             "<input type=button id=go value='Click Me' onclick=\"this.value='Clicked';"
             "document.getElementById('msg').textContent='Button Clicked'\"><p id=msg></p>",
             {"call": {"expected_text": "Clicked"}},
+            "",  # a field has no inner text
         ),
         # the page said it before the click
-        ("<p>Last clicked: never</p>" + _button("Button Clicked"), {}),
-        ("<p>Never clicked</p>" + _button("Thank you"), {}),
+        ("<p>Last clicked: never</p>" + _button("Button Clicked"), {}, "Click Me"),
+        ("<p>Never clicked</p>" + _button("Thank you"), {}, "Click Me"),
         # two elements say it, or none does
         (
             _button(
                 "Button Clicked", "document.getElementById('note').textContent='clicked 1 time'"
             ),
             {},
+            "Click Me",
         ),
-        (_button("Thank you"), {}),
+        (_button("Thank you"), {}, "Click Me"),
         # inside another word
-        (_button("Unclicked"), {}),
+        (_button("Unclicked"), {}, "Click Me"),
         # nobody sees it
-        (_button("Button Clicked").replace("<p id=msg>", "<p id=msg style=display:none>"), {}),
+        (
+            _button("Button Clicked").replace("<p id=msg>", "<p id=msg style=display:none>"),
+            {},
+            "Click Me",
+        ),
         # another element than the clicked one is read
-        (_button("Button Clicked"), {"at": "#note"}),
+        (_button("Button Clicked"), {"at": "#note"}, "Press it once"),
         # the plan names no text, or only looks for the element
-        (_button("Button Clicked"), {"read": {**READ, "shows": ""}}),
-        (_button("Button Clicked"), {"read": {**READ, "locate_only": True}}),
+        (_button("Button Clicked"), {"read": {**READ, "shows": ""}}, "Click Me"),
+        (_button("Button Clicked"), {"read": {**READ, "locate_only": True}}, "Click Me"),
         # something else was done since
         (
             _button("Button Clicked") + "<input id=name placeholder=Name>",
             {"between": (NAME, "#name", "Name")},
+            "Click Me",
         ),
         # it stands in another document
         (
@@ -128,6 +135,7 @@ NAME = {"id": "elem_5", "action": "input", "value": "Ann", "description": "name 
             )
             + _framed("<p>empty</p>"),
             {},
+            "Click Me",
         ),
     ],
     ids=[
@@ -146,6 +154,6 @@ NAME = {"id": "elem_5", "action": "input", "value": "Ann", "description": "name 
         "other-document",
     ],
 )
-async def test_every_other_read_stays(page_html, extra):
-    text, _, _ = await _read(page_html, ["match"] * 3, **extra)
-    assert text in ("Click Me", "Clicked", "Press it once", "")
+async def test_every_other_read_stays(page_html, extra, want):
+    text, _, locator = await _read(page_html, ["match"] * 3, **extra)
+    assert (locator, text) == (extra.get("at", "#go"), want)

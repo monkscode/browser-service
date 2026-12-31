@@ -525,7 +525,10 @@ async def pick(
         ):
             return None, "", ""
         if refused is not None:
-            holds = await handle.evaluate(_HOLDS_JS, refused)
+            # the browser compares no elements of two sites; one of another document is never held
+            holds = await refused.owner_frame() == frame and await handle.evaluate(
+                _HOLDS_JS, refused
+            )
             if not (box_ok if holds else other_ok):
                 return None, "", ""
         path = await _frame_path(frame)

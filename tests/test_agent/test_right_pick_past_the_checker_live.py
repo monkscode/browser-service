@@ -119,20 +119,22 @@ async def test_another_address_than_the_named_box_goes_the_old_way():
         # a value step: the words do not speak for the box around the value
         ("total of the order", "#box", "Total $30", False),
         ("orders list", "#box", "Total $30", True),
+        # a letter that is two when lowered
+        ("orders list", "#box", "Straße $9", True),
         # in the first 80 characters, or nowhere: as before
         ("orders list", "#box", "Displaying results", False),
     ],
-    ids=["value-step", "list-step", "at-the-start"],
+    ids=["value-step", "list-step", "sharp-s", "at-the-start"],
 )
 async def test_the_words_are_shown_for_a_list_only(step, target, text, shown):
-    html = f"<ul id=box><li>{SORT}</li><li>Total $30</li><li>Paid</li></ul>"
+    html = f"<ul id=box><li>{SORT}</li><li>Total $30</li><li>Straße $9</li></ul>"
     async with open_page(html) as page:
         spec = {"id": "elem_1", "action": "get_text", "description": step}
         service = Service(page, [spec, {"id": "elem_2"}], {7: target}, ["match"])
         await service.call(target, element_index=7, expected_text=text, candidate_locator="#box")
         for facts in service.asked:
             if facts["tag"] == "ul":
-                assert ("Total $30" in facts["text"]) is shown
+                assert (text in facts["text"] and text not in SORT) is shown
                 assert shown or facts["text"] == SORT[:80].strip()
         assert service.asked
 
@@ -228,3 +230,25 @@ async def test_a_value_gets_the_address_never_the_box(at, call, want):
         else:
             assert not found(result), shipped(result)
             assert len(service.asked) == 1  # the refused pick, never the address
+
+
+async def test_the_address_in_a_frame_of_another_site_is_asked_about():
+    """The browser compares no elements of two sites: one of them never holds the other."""
+    pages = {
+        "http://a.test/": "<h4 id=total>Order total $45</h4><iframe id=shop src='http://b.test/' width=900 height=600></iframe>",
+        "http://b.test/": SHOP.replace("id=total", "id=sum"),
+    }
+    async with open_page() as page:
+        await page.route(
+            "**/*",
+            lambda route: route.fulfill(
+                body=pages.get(route.request.url, ""), content_type="text/html"
+            ),
+        )
+        await page.goto("http://a.test/")
+        await page.frame_locator("#shop").locator("#a .now").wait_for()
+        service = Service(page, [VALUE, {"id": "elem_2"}], {5: "#total"}, ["mismatch", "match"])
+        result = await service.call("#total", candidate_locator="#shop >>> #a .now")
+        assert found(result), result.error
+        frame, _, inner = shipped(result).partition(" >>> ")
+        assert await page.frame_locator(frame).locator(inner).inner_text() == "Now $35"

@@ -2180,7 +2180,8 @@ async def _do_interaction(
 
     # Strip Robot Framework "label    X" / "value    X" strategy prefix so the
     # bare option text reaches JS comparisons and get_by_text() calls.
-    if action == "select":
+    # A typing step's value has none: "text editor" is an option there.
+    if spec.get("action") == "select" and not spec.get("typed"):
         raw_value = value
         value = _strip_rf_select_prefix(value)
         if value != raw_value:
@@ -2293,7 +2294,7 @@ async def _do_interaction(
                 locator_str,
                 element_id,
                 element_index,
-                {**element_specs, element_id: {**spec, "action": "select"}},
+                {**element_specs, element_id: {**spec, "action": "select", "typed": True}},
                 performed_actions,
                 iframe_context=iframe_context,
                 record_out=picked,
@@ -2308,7 +2309,9 @@ async def _do_interaction(
                     )
                     # a no-break space of the label stays: the test picks by the exact label
                     flat = re.sub(r"[ \t\n\r\f]+", " ", label or "").strip(" ")
-                    record_out.update(picked, chosen=flat or " ".join(value.split()))
+                    record_out.update(picked)
+                    if not flat or _without_secret(flat, secrets):  # a label may show a secret
+                        record_out["chosen"] = flat or " ".join(value.split())
                 return note, status, "select", sent
             if was["list"]:  # keys typed into it would choose another option
                 why = f"it is a list and does not offer '{value}', it offers: {offers(was)}"

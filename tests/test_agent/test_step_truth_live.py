@@ -49,6 +49,9 @@ FIELDS = {
     "tags": "<select id=f onchange='this.selectedIndex = 0'><option>Add a tag<option>Blue pen</select>",
     "blank": "<select id=f onchange='this.selectedIndex = 0'><option><option>Blue pen</select>",
     "dropdown": TIME.replace("id=tod", "id=f"),
+    "editors": "<select id=f><option>Please choose<option>editor<option>text editor</select>",
+    "only": "<select id=f><option>Please choose<option>text editor</select>",
+    "keys": "<select id=f><option>Please choose<option value=b>Key Sesame-4711</select>",
 }
 PAGES = {
     f"/{name}": f'{DD}<form onsubmit="{SENT}">{html}<button id=save style="margin-top:160px">Save</button></form>'
@@ -65,7 +68,7 @@ def site():
 SAVE = find("elem_2", "button id=save", candidate_locator="id=save", expected_text="Save")
 
 
-def _run(site, page, action, value="", description="the field", turns=()):
+def _run(site, page, action, value="", description="the field", turns=(), secrets=None):
     plan = [
         {"id": "elem_1", "action": action, "value": value, "description": description},
         {"id": "elem_2", "action": "click"},
@@ -73,7 +76,7 @@ def _run(site, page, action, value="", description="the field", turns=()):
     ]
     step = find("elem_1", r"\w+ id=f\b", candidate_locator="id=f")
     last = find("elem_3", candidate_locator="id=save", expected_text="Save")
-    found, seen = run(f"{site.url}/{page}", plan, [step, *turns, SAVE, last])
+    found, seen = run(f"{site.url}/{page}", plan, [step, *turns, SAVE, last], secrets)
     lines = re.findall(r"^.*(elem_1 (?:✅|⚠️).*)$", "\n".join(seen), re.M)
     told = next(
         line for line in lines if "name='q'" not in line and "<locator>" not in line
@@ -98,6 +101,9 @@ def _run(site, page, action, value="", description="the field", turns=()):
         ("further", "Shoes", "\u00a0\u00a0Shoes", {"chosen": "\u00a0\u00a0Shoes"}),
         # a list the page draws itself is picked by the request's words, a space of it is a plain one
         ("dropdown", "At\u00a011:00", "At 11:00", {"chosen": "At 11:00"}),
+        # "text" is the value's own word here, no strategy of Select Options By
+        ("editors", "text editor", "text editor", {"chosen": "text editor"}),
+        ("only", "text editor", "text editor", {"chosen": "text editor"}),
         # the page answers the choice: the list shows its first option again
         ("jump", "Invoices", "Go to", {"chosen": "Invoices"}),
         ("tags", "Blue pen", "Add a tag", {"chosen": "Blue pen"}),
@@ -111,6 +117,13 @@ def test_a_typing_step_that_a_form_of_it_can_do_is_done(site, page, value, sent,
     assert "performed" in told and "NOT performed" not in told, told
     assert notes == [f"sent|{sent}"]
     assert {key: result[key] for key in ("typed_value", "chosen") if key in result} == more
+
+
+@pytest.mark.integration
+@pytest.mark.fixture
+def test_a_chosen_option_that_shows_a_secret_is_not_told(site):
+    result, *_ = _run(site, "keys", "input", "b", secrets={"PW": "Sesame-4711"})
+    assert result["interaction_status"] == "auto_ok" and "chosen" not in result
 
 
 @pytest.mark.parametrize(

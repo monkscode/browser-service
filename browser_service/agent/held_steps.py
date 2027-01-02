@@ -18,7 +18,8 @@ only look and open addresses.
 Limits: an address that itself changes something; a button that came up by itself after our try, or in a panel the step
 opened, or that is a bare icon in the text field's own block; before the second failed call for an element that is not
 found the agent is free; two records in one request are held together; "accept the cookies if they show" holds what
-follows when none show.
+follows when none show; an option of a self-made list that shares no word with the request's value, or as many as another
+option, is no repair.
 
 Referenced by: agent/registration.py, tasks/workflow.py (``answers``)
 Depends on: agent/step_truth.py, agent/own_step.py, locators/step_target.py
@@ -32,7 +33,17 @@ from dataclasses import dataclass
 from typing import Any
 
 from browser_service.agent.own_step import _FOCUSED_JS, _LOOKS
-from browser_service.agent.step_truth import FIELD_JS, TAKES, holds, named_option, offers, swapped
+from browser_service.agent.step_truth import (
+    FIELD_JS,
+    TAKES,
+    best_option,
+    holds,
+    named_option,
+    offers,
+    same_value,
+    swapped,
+    untold,
+)
 from browser_service.locators.action_fit import PERFORMED_ACTIONS
 from browser_service.locators.step_target import BOX_ACTIONS, box_state
 from browser_service.prompts.workflow import _strip_rf_select_prefix, file_name
@@ -83,6 +94,23 @@ _KIND_JS = """(c, [step, box, shown]) => {
         && (icon.matches('[aria-haspopup], [aria-expanded]') || !/[\\p{L}\\p{N}]/u.test(icon.textContent)) ? 'beside' : 'other';
 }"""
 
+# The option of a self-made list that the agent is about to click, and the others beside it.
+_OPTION_JS = """(c) => {
+    const o = c.closest('[role=option], [role=menuitem], li, td') || c;
+    const text = (e) => (e.innerText || e.value || e.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
+    return { text: text(o), others: [...(o.parentElement?.children || [])]
+        .filter((e) => e !== o && e.localName === o.localName).slice(0, 300).map(text).filter(Boolean) };
+}"""
+# Does the block around the control show this text, the list the option stood in left out?
+_BESIDE_JS = """(el, [option, said]) => {
+    const around = option.parentElement, list = around?.contains(el) ? null : around;
+    let block = el;
+    const text = (n) => n.nodeType === 3 ? n.data : n.nodeType !== 1 || n === list || n === option || !n.checkVisibility()
+        ? '' : [...n.childNodes].map(text).join(' ');
+    for (let up = 0; up < 3 && block.parentElement && !block.parentElement.matches('form, body, tr'); up++) block = block.parentElement;
+    return text(block).replace(/\\s+/g, ' ').includes(said);
+}"""
+
 # What the page itself says about a field: the browser's own message, and the text an invalid field points to.
 _SAID_JS = """(el) => {
     const f = (el.localName === 'label' && el.control) || el, by = (a) => (f.getAttribute(a) || '').split(/\\s+/);
@@ -94,8 +122,8 @@ _SAID_JS = """(el) => {
 
 @dataclass
 class _Failed:
-    """A located step that did not take. ``after``: its field right after our try. ``done``: the agent acted on the element
-    itself without an error, ``picked``: on what it opened."""
+    """A located step that did not take. ``after``: its field right after our try. ``done``: the agent did it on the element
+    itself, ``picked``: on what it opened, and the page shows it (``acted``)."""
 
     page: Any
     loc: Any
@@ -106,6 +134,8 @@ class _Failed:
     url: str
     done: bool = False
     picked: bool = False
+    # the right option it clicked last: a list may show it only after its own "Apply"
+    chose: tuple[str, Any] | None = None
 
 
 class HeldSteps:
@@ -126,8 +156,10 @@ class HeldSteps:
         self._hide, self._secret = hide, secret
         self._failed: dict[str, _Failed] = {}
         self._sent_back: Counter = Counter()
+        self._option: dict | None = None  # the option the agent clicks now
         self._held: dict[str, str] = {}  # held step -> the open step that held it last
-        self._pending: tuple[_Failed, str, str, str] | None = None
+        self._pending: tuple[_Failed, str, str, str, Any] | None = None
+        self._moves = False  # the agent's own act may open another page
         self._shown: Any = None  # the page before our last try
         self.answers: dict[str, dict] = {}
 
@@ -173,8 +205,9 @@ class HeldSteps:
         return ""
 
     async def _cured(self, element_id: str) -> bool:
-        """Did the step happen after all? What the element shows decides; "something else than before" is no proof,
-        our own try may have emptied it, so it is compared with what it showed right AFTER that."""
+        """Did the step happen after all? What the element shows decides: a form of the request's value, or what the agent
+        did and the page took (``acted``). That something changed is no proof. Only a native list whose options say it in
+        other words than the request is believed on a change, against what it showed right AFTER our try."""
         failed, spec = self._failed[element_id], self._specs[element_id]
         action = spec["action"]
         if action in BOX_ACTIONS:
@@ -195,12 +228,13 @@ class HeldSteps:
         wanted = self._wanted(element_id, now)
         if swapped(now, wanted):
             return False
-        changed = failed.after is not None and now["shown"] != failed.after["shown"]
-        if changed:  # the text of a self-made list also changes by opening it
-            search = action == "select" and not now["list"]  # words typed there choose nothing
-            cured = now["field"] and not search or failed.done or failed.picked
-        else:
-            cured = now["field"] and failed.done
+        cured = failed.done or failed.picked
+        if now["list"]:
+            cured |= failed.after is not None and now["shown"] != failed.after["shown"]
+        elif action in _TYPES:
+            # "two", and the quantity goes back to its 1: only what the agent typed says more (``acted``)
+            told = not untold(wanted, now["type"])
+            cured |= told and same_value(now["shown"], wanted, now["type"])
         if not cured and not holds(now, wanted):
             return False
         self._note_the_form(element_id, now, wanted)
@@ -246,7 +280,7 @@ class HeldSteps:
                 break
             except Exception as e:  # noqa: BLE001 — then nothing counts as opened
                 logger.debug(f"   the page before the step was not read ({type(e).__name__})")
-        if last:
+        if last and not any(f.shown is last for f in self._failed.values()):
             with contextlib.suppress(Exception):
                 await last.dispose()
         return self._shown
@@ -336,7 +370,11 @@ class HeldSteps:
 
     async def refuses(self, name: str, params: dict, target: Callable[[int], Awaitable]) -> str:
         """Why the agent's act must not happen now, "" when it may. ``target``: the element behind a number."""
-        self._pending, by = None, ""
+        self._pending, by, self._moves = None, "", name not in _LOOKS
+        if name in _GOES:
+            # what our try did late counts, what the agent opens now does not
+            for element_id in list(self._failed):
+                await self.is_open(element_id)
         if name in _LOOKS | _GOES:
             return ""
         for element_id in self._specs:
@@ -361,13 +399,14 @@ class HeldSteps:
                     return ""
             elif not enter:
                 index = params.get("index")
-                kind = "other"
+                kind, element = "other", None
                 with contextlib.suppress(Exception):  # the number is gone: not the step's own
                     element = await target(index) if type(index) is int else None
                     kind = await self._kind(failed, element) if element is not None else "other"
                 if kind in ("own", "opened", "beside"):
                     if self._may_cure(by, failed, name, kind):
-                        self._pending = failed, kind, by, str(params.get("text", ""))
+                        self._pending = failed, kind, by, str(params.get("text", "")), element
+                        self._option = await self._option_of(element) if kind == "opened" else None
                     return ""
         logger.info(
             f"   ✋ the agent's own {name} is held back, {by} was not done (signal: act-held-back)"
@@ -392,21 +431,64 @@ class HeldSteps:
     async def acted(self, error: Any) -> None:
         """The agent's own act is over. browser-use calls a text typed that left the field empty: a date in words, a
         locked field. Only a code editor empties its field, and shows the text around it. It calls an option chosen that
-        the list does not offer: the list then shows what it showed, and not that option."""
+        the list does not offer: the list then shows what it showed, and not that option. And what it typed or picked must
+        be the request's value, in whatever form."""
         if self._pending is not None and not error:
-            failed, kind, by, said = self._pending
+            failed, kind, by, said, element = self._pending
             now = await self._read(failed.loc)
-            vain = False
-            if now:
-                wanted = self._wanted(by, now)
-                empty = not now["shown"] and self._specs[by]["action"] not in _CLICKS
-                lost = empty and "".join(wanted.split()) not in "".join(now["around"].split())
-                same = now["list"] and failed.after and now["shown"] == failed.after["shown"]
-                same = same and " ".join(said.split()).lower() != now["shown"].lower()
-                vain = lost or swapped(now, wanted) or bool(wanted and same)
-            failed.done |= kind == "own" and not vain
-            failed.picked |= kind == "opened"
+            if kind == "opened":
+                failed.picked = await self._option_took(failed, by, now, element)
+            else:
+                failed.done = kind == "own" and not (now and self._in_vain(failed, by, now, said))
+        if self._moves and not (self._pending and self._pending[1] == "own"):
+            # a page the agent opened is no answer to our click
+            for failed in self._failed.values():
+                failed.url = failed.page.url
         self._pending = None
+
+    def _in_vain(self, failed: _Failed, by: str, now: dict, said: str) -> bool:
+        """Did the agent's typing or choosing on the element itself leave another value than the request's?"""
+        wanted, action = self._wanted(by, now), self._specs[by]["action"]
+        empty = not now["shown"] and action not in _CLICKS
+        if empty and "".join(wanted.split()) not in "".join(now["around"].split()):
+            return True
+        same = failed.after is not None and now["shown"] == failed.after["shown"]
+        if now["list"]:
+            same = same and " ".join(said.split()).lower() != now["shown"].lower()
+        elif action in _TYPES and untold(wanted, now["type"]):
+            return said.strip().lower() != now["shown"].lower()
+        elif action in _TYPES and not same_value(now["shown"], wanted, now["type"]):
+            if now["shown"] and same or not same_value(said, wanted, now["type"]):
+                return True
+        return swapped(now, wanted) or bool(wanted and same and now["list"])
+
+    async def _option_of(self, element) -> dict | None:
+        try:
+            return await element.evaluate(_OPTION_JS)
+        except Exception:  # noqa: BLE001 — not read: nobody can tell which option it is
+            return None
+
+    async def _option_took(self, failed: _Failed, by: str, now: dict | None, element) -> bool:
+        """The agent clicked on what the step opened: is it the option the request means, and does the page show it?"""
+        option = self._option
+        if not option or now is None or not option["text"]:
+            return False
+        wanted = self._wanted(by, now)
+        if itself := best_option(option["text"], option["others"], wanted):
+            failed.chose = option["text"], element
+        elif any(best_option(o, [], wanted) for o in option["others"]):
+            failed.chose = None  # another one of the same list
+        if not failed.chose:
+            return False
+        (said, chosen), shown = failed.chose, now["shown"]
+        if not failed.after or shown != failed.after["shown"]:
+            # another button of the list: "Apply" shows the choice, "Clear" does not
+            pairs = (shown, said), (said, shown), (shown, wanted)
+            return itself or any(same_value(*pair) for pair in pairs)
+        try:
+            return await failed.loc.evaluate(_BESIDE_JS, [chosen, said], timeout=1000)
+        except Exception:  # noqa: BLE001 — not read, not proven
+            return False
 
     async def _kind(self, failed: _Failed, element) -> str:
         try:

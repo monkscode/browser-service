@@ -11,6 +11,7 @@ Depends on: locators/hidden_value.py
 """
 
 import re
+from collections import Counter
 from datetime import datetime
 
 from browser_service.locators.hidden_value import HIDES_TEXT_JS, HIDES_VALUE_JS
@@ -26,6 +27,20 @@ TAKES = {
     "color": "it is a colour field, it takes #rrggbb",
 }
 
+_MONTHS = (
+    "january february march april may june july august september october november december".split()
+)
+_MONTH = re.compile(rf"\b({'|'.join(rf'{m}|{m[:3]}' for m in _MONTHS)}|sept)\b", re.I)
+# "9 am", "12:15 p.m.", "21:00:00", "11 o'clock"; a bare number is no time
+_CLOCK = re.compile(
+    r"(?<![\d:.])(\d{1,2})(?:(?::|\.(?=\d\d\s*[ap]\.?m\b))(\d\d)(?::\d\d)?\s*(?:([ap])\.?m\b\.?)?"
+    r"|\s*(?:([ap])\.?m\b\.?|o.clock))",
+    re.I,
+)
+# one number, at most a sign of money, a short unit or its like around it
+_NUMBER = re.compile(
+    r"(?:[^\W\d_]{1,3}\b|[^\w+-])*([+-]?)[^\w]?(\d+(?:[.,' \u00a0\u202f]\d+)*)\W*(?:[^\W\d_]{1,3})?\W*"
+)
 _WORD_DATES = ("%d %B %Y", "%d %b %Y", "%B %d %Y", "%b %d %Y")
 _MOST_LABELS = 15
 
@@ -79,6 +94,111 @@ def iso_date(text: str) -> str:
     return ""
 
 
+def _clock(text: str) -> tuple[int | None, str]:
+    """The first time of day in ``text`` in minutes (None for none), and the text without it."""
+    found = _CLOCK.search(text)
+    if not found:
+        return None, text
+    hour, half = int(found[1]), (found[3] or found[4] or "").lower()
+    hour = hour % 12 + 12 * (half == "p") if half else hour
+    return hour * 60 + int(found[2] or 0), f"{text[: found.start()]} {text[found.end() :]}"
+
+
+def _date_parts(text: str) -> Counter:
+    """The numbers of a date, an English month as its number; 01/01/2027 holds the 1 twice."""
+    month = _MONTH.search(text)
+    named = [[m[:3] for m in _MONTHS].index(month[1].lower()[:3]) + 1] if month else []
+    return Counter([*map(int, re.findall(r"\d+", text)), *named])
+
+
+def _short(parts: Counter) -> Counter:
+    """The same with a year of two digits."""
+    return Counter(n % 100 if 999 < n < 10_000 else n for n in parts.elements())
+
+
+def _names_a_date(parts: Counter, text: str) -> bool:
+    return len(re.findall(r"\d+", text)) <= 3 and parts.total() > 1 and 999 < max(parts) < 10_000
+
+
+def _numbers(text: str) -> set[float]:
+    """What ``text`` can mean as one number: "1,500" is 1500 or 1.5, "12,50 €" is 12.5; empty when it is none."""
+    found = _NUMBER.fullmatch(text.strip())
+    if not found or _MONTH.search(text):
+        return set()
+    parts, marks = re.split(r"\D", found[2]), re.findall(r"\D", found[2])
+    sign = -1 if found[1] == "-" else 1
+
+    def grouped(groups, between):
+        return len(set(between)) < 2 and (
+            not between or len(groups[0]) < 4 and all(len(g) == 3 for g in groups[1:])
+        )
+
+    can = {float("".join(parts))} if grouped(parts, marks) else set()
+    if (
+        marks
+        and marks[-1] in ".,"
+        and marks[-1] not in marks[:-1]
+        and grouped(parts[:-1], marks[:-1])
+    ):
+        can.add(float(f"{''.join(parts[:-1])}.{parts[-1]}"))
+    return {sign * n for n in can}
+
+
+def untold(value: str, kind: str) -> bool:
+    """Can nobody tell what the field must show for ``value``: a colour by its name, "today", "two"?"""
+    return (
+        kind == "color" or kind in TAKES and not (re.search(r"\d", value) or _MONTH.search(value))
+    )
+
+
+def same_value(text: str, value: str, kind: str = "") -> bool:
+    """Is ``text`` the request's ``value`` in another form: a number, a time, a date written in another way, the marks of
+    a mask, more words around it? ``kind``: the field's type. What nobody can tell, a colour by its name, counts as the same."""
+    if untold(value, kind):
+        return True
+    (at, day), (at_shown, day_shown) = _clock(value), _clock(re.sub(r"(?<=\d)T(?=\d)", " ", text))
+    parts, parts_shown = _date_parts(day), _date_parts(day_shown)
+    # it shows no time and always the whole year: "18/03/27", "25 December"
+    if kind in ("date", "month"):
+        # the 27 of "27 March" is its day, not the year 2027
+        cut = kind == "month" or parts.total() > 2
+        if parts <= parts_shown or cut and _short(parts) <= _short(parts_shown):
+            return True
+    if kind == "number":  # it shows no unit: "3 items"
+        value = re.sub(r"[^\W\d_]{4,}", "", value)
+    wanted, shown = _numbers(value), _numbers(text)
+    if at is None and wanted and shown:  # before the dates: "$1250.00" holds 1250 and 0
+        return bool(wanted & shown)
+    # one number on the page is no date: 555-123-4567 as 5551234567
+    if _names_a_date(parts, day) and (at is not None or parts_shown.total() > 1):
+        fits = parts <= parts_shown or _short(parts) <= parts_shown
+        return fits and (at is None or at == at_shown)
+    if at is not None:
+        return at == at_shown
+    if _stands_in(_flat(value), _flat(text)):
+        return True
+    plain, plain_shown = (re.sub(r"[\W_]+", "", t).lower() for t in (value, text))
+    return bool(plain) and plain == plain_shown
+
+
+def best_option(text: str, others: list[str], value: str) -> bool:
+    """Is the option ``text`` of a self-made list the one ``value`` means? It shares a word with it, and no other option as
+    many: "Pune (IN)" for "Pune, India", not "Mumbai"."""
+    # shortcut: one shared word is enough ("Mumbai, India" when no Pune is offered), stricter when a real run picks such a one
+    words = set(re.findall(r"\w+", _flat(value)))
+
+    def shares(option: str) -> float:
+        if same_value(option, value):
+            words_ = _flat(option)
+            return 99 + words_.startswith(_flat(value)) + (words_ == _flat(value))
+        return len(words & set(re.findall(r"\w+", _flat(option))))
+
+    mine = shares(text)
+    # two that hold the value whole are both what the request says ("Pune" in "Pune, India" and "Pune Airport")
+    rest = [shares(o) for o in others if _flat(o) != _flat(text)]
+    return mine > 0 and all(o < mine or o == mine > 98 for o in rest)
+
+
 def holds(state: dict, value: str) -> bool:
     """Does the element show ``value``? A field as its whole value, any other element somewhere in its text."""
     shown, wanted = _flat(state["shown"]), _flat(value)
@@ -92,16 +212,27 @@ def holds(state: dict, value: str) -> bool:
 
 def swapped(state: dict, value: str) -> bool:
     """Does the element show another value than the request's? A list that offers ``value``, or options that hold it,
-    shows another option; a date field shows another day or year than ``value`` names ("31 February 2027" is not the
-    28th). More than three numbers, or "20270318", are not taken apart."""
+    shows another option; a date field shows another day, month or year than ``value`` names ("31 February 2027" is not the
+    28th). Which number of "03/04/2027" is the month nobody can tell, and "20270318" is not taken apart."""
     if state["list"]:
         labels, wanted = [*map(_flat, state["labels"])], _flat(value)
         fits = [o for o in labels if o == wanted] or [o for o in labels if _stands_in(wanted, o)]
         return bool(fits) and _flat(state["shown"]) not in fits
-    said = [int(n) for n in re.findall(r"\d+", value)]
-    shown = {int(n) for n in re.findall(r"\d+", state["shown"])}
-    plain = len(said) <= 3 and 999 < max(said, default=0) < 10_000
-    return state["type"] == "date" and plain and not set(said) <= shown
+    there = _MONTH.sub("", state["shown"])
+    # a word that is no English month may be one of another language
+    if state["type"] != "date" and (
+        state["type"] not in ("", "text", "search")
+        or _numbers(value)
+        or not _names_a_date(_date_parts(state["shown"]), there)
+        or re.search(r"[^\W\d_]{3,}", there)
+    ):
+        return False
+    day = _clock(value)[1]
+    if known := iso_date(re.sub(r"^\W*[a-z]+day\b|\(.*?\)", "", day, flags=re.I)):
+        if state["type"] == "date":
+            return state["shown"] != known
+    parts = _date_parts(day)
+    return _names_a_date(parts, day) and not parts <= _date_parts(state["shown"])
 
 
 def not_taken(before: dict | None, now: dict | None, value: str) -> str:

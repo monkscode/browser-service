@@ -7,9 +7,13 @@ a note. On 1.0.89 Save went out with the empty date, and the model's own click o
 """
 
 import re
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
+from browser_service.agent import step_truth
+from browser_service.agent.held_steps import HeldSteps
 from browser_service.agent.step_truth import swapped
 from tests.test_agent.live_run import click, find, local_site, number, run
 
@@ -66,7 +70,7 @@ PAGES = {
     )
     + REST,
     "/two": FORM.format(fields=SINCE + "<label>Until <input id=until type=date></label>") + REST,
-    "/price": FORM.format(fields="<input id=price type=number>") + REST,
+    "/price": FORM.format(fields="<input id=price type=number step=any>") + REST,
     "/again": FORM.format(fields=SINCE)
     + REST
     + """<div id=rows><button id=away onclick="note('away')">Remove Carol</button></div><script>
@@ -88,6 +92,42 @@ onclick="day.value = '2027-03-18'; pop.hidden = true">18</button></div>
 <div id=portal style="height:80px"></div><script>tod.onclick = () => { portal.innerHTML = portal.innerHTML ? '' :
 '<ul role=listbox><li role=option tabindex=0 onclick="tod.textContent = this.textContent; portal.innerHTML = String()">11:00</li></ul>'; }
 </script><button id=save onclick="note('sent|' + tod.textContent)">Save</button>""",
+    "/towns": SEARCH.replace(
+        "</ul>",
+        "<li id=mum tabindex=0 onmousedown=\"face.textContent = 'Mumbai'; opts.hidden = true\">Mumbai</li></ul>",
+    ),
+    "/inert": SEARCH.replace("face.textContent = 'Pune (IN)'; opts.hidden = true", ""),
+    "/locked": FORM.format(
+        fields="<input id=who value=Ann readonly oninput=\"this.value = 'Ann'\">"
+    )
+    + REST,
+    "/clock": FORM.format(fields="<input id=at type=time>") + REST,
+    # the choice shows only after the list's own "Apply"; "Clear" empties the field
+    "/apply": """<div>Size <input id=size value=Small readonly onclick="pop.hidden = false"></div><div id=pop hidden><ul>
+<li id=big tabindex=0 onmousedown="window.v = this.textContent">Large - $5</li>
+<li id=huge tabindex=0 onmousedown="window.v = this.textContent">Extra Large - $7</li></ul>
+<button id=ok onclick="size.value = window.v; pop.hidden = true">Apply</button>
+<button id=none onclick="size.value = ''; pop.hidden = true">Clear</button></div><div style="height:90px"></div>
+<button id=save onclick="note('sent|' + size.value)">Save</button>""",
+    # the list stays open in the field's own block; "Clear" puts another size back. Two options fit, so our own try fails
+    "/reset": """<div>Size <input id=size readonly onclick="pop.hidden = false"><div id=pop hidden><ul>
+<li id=big tabindex=0 onmousedown="window.v = this.textContent">Large size - $5</li>
+<li id=huge tabindex=0 onmousedown="window.v = this.textContent">Extra Large size - $7</li></ul><div>
+<button id=more onclick="this.title = 'x'">Show more</button>
+<button id=none onclick="size.value = 'Medium size'">Clear</button>
+<button id=ok onclick="size.value = window.v; pop.hidden = true">Apply</button></div></div></div>
+<div style="height:60px"></div><button id=save onclick="note('sent|' + size.value)">Save</button>""",
+    # never empty: the quantity goes back to its 1
+    "/quantity": FORM.format(
+        fields='<input id=many type=number value=1 oninput="if (!this.value) this.value = 1">'
+    )
+    + REST,
+    # a calendar that opens in January, whatever the request says
+    "/month": """<table><tr><td><div><input id=day readonly oninput="this.value = ''"><button id=cal
+onclick="pop.hidden = false">&#128197;</button></div></td></tr></table><div id=pop hidden>
+<button id=next onclick="window.m = '03'">Next</button><div><button id=d17>17</button>
+<button id=d18 onclick="day.value = '18/' + (window.m || '01') + '/2027'; pop.hidden = true">18</button></div></div>
+<button id=save onclick="note('sent|' + day.value)">Save</button>""",
     "/carol": "<h1>Carol</h1><script>note('carol')</script>",
     "/delete": "<h1>Deleted</h1><script>note('deleted')</script>",
 }
@@ -506,7 +546,217 @@ def test_words_typed_in_the_search_field_of_a_list_choose_nothing(site):
     assert site.notes == []
 
 
+# ---- what CodeRabbit found on pull request 125: a change is no repair, the page must show the request's own value ----
+
+
+async def test_a_page_the_agent_opens_does_not_make_up_for_a_failed_click():
+    """The button is gone and the address is a new one: after our own click it worked late, after the agent's "go to" it
+    did not."""
+    gone = SimpleNamespace(evaluate=AsyncMock(side_effect=Exception("no such element")))
+
+    async def after(act):
+        page = SimpleNamespace(url="/john")
+        held = HeldSteps(
+            {"elem_1": {"action": "click", "value": ""}},
+            set(),
+            closed=lambda _: False,
+            failed_calls=lambda _: 0,
+            hide=str,
+            secret=lambda _: None,
+        )
+        await held.tried("elem_1", "auto_failed", page, gone, None, "", None, page.url)
+        if act:
+            assert await held.refuses(act, {}, AsyncMock()) == ""
+        page.url = "/carol"
+        await held.acted(None)
+        return await held.is_open("elem_1")
+
+    assert [await after(act) for act in ("", "navigate", "go_back")] == [False, True, True]
+
+
+def test_another_option_of_a_self_made_list_is_no_repair(site):
+    plan = [step(1, "select", "Pune, India"), step(2, "click"), step(3, "get_text")]
+    opened, city = click("input id=city"), at("elem_1", "city")
+    wrong, right = click("li id=mum"), click("li")
+    run(f"{site.url}/towns", plan, [city, SAVE, opened, wrong, SAVE, SAVE, SAVE, READ])
+    assert site.notes == []
+    run(f"{site.url}/towns", plan, [city, SAVE, opened, wrong, SAVE, opened, right, SAVE, READ])
+    assert site.notes == ["sent|Pune (IN)"]
+
+
+def test_an_option_that_does_nothing_is_no_repair(site):
+    plan = [step(1, "select", "Pune, India"), step(2, "click"), step(3, "get_text")]
+    turns = [at("elem_1", "city"), SAVE, click("input id=city"), click("li"), SAVE, SAVE, READ]
+    run(f"{site.url}/inert", plan, turns)
+    assert site.notes == []
+
+
+@pytest.mark.parametrize(
+    "page, css, value, wrong, right",
+    [
+        ("price", "price", "12,50 EUR", "1250", "12.5"),
+        ("clock", "at", "9 pm", "09:00", "21:00"),
+        ("date", "since", "31 May 2027 (Monday)", "2027-01-31", "2027-05-31"),
+    ],
+)
+def test_another_value_in_the_right_form_is_no_repair(site, page, css, value, wrong, right):
+    plan, field = [step(1, "input", value), *PLAN[1:]], at("elem_1", css)
+    no, yes = (own("input", f"input id={css}", text=text) for text in (wrong, right))
+    run(f"{site.url}/{page}", plan, [field, no, SAVE, SAVE, SAVE, SAVE, MARK, OUT])
+    assert site.notes == []
+    found, _ = run(f"{site.url}/{page}", plan, [field, no, SAVE, yes, SAVE, MARK, OUT])
+    assert site.notes == [f"sent|{right}", "marked"]
+    assert found["elem_1"]["typed_value"] == right
+
+
+@pytest.mark.parametrize(
+    "then, sent",
+    [
+        (["big", "ok"], ["sent|Large - $5"]),
+        (["huge", "big", "ok"], ["sent|Large - $5"]),
+        (["big", "huge", "ok"], []),
+        (["big", "none"], []),
+    ],
+)
+def test_a_choice_that_shows_only_after_the_list_s_own_button(site, then, sent):
+    plan = [step(1, "select", "Large"), step(2, "click"), step(3, "get_text")]
+    tags = {"big": "li", "huge": "li", "ok": "button", "none": "button"}
+    acts = [click(f"{tags[i]} id={i}") for i in then]
+    turns = [at("elem_1", "size"), SAVE, click("input id=size"), *acts, SAVE, SAVE, SAVE, READ]
+    run(f"{site.url}/apply", plan, turns)
+    assert site.notes[:1] == sent
+
+
+@pytest.mark.parametrize(
+    "then, sent", [("more", []), ("none", []), ("ok", ["sent|Large size - $5"])]
+)
+def test_another_button_of_the_list_counts_only_when_the_field_shows_the_choice(site, then, sent):
+    plan = [step(1, "select", "Large size"), step(2, "click"), step(3, "get_text")]
+    acts = [click("input id=size"), click("li id=big"), click(f"button id={then}")]
+    run(f"{site.url}/reset", plan, [at("elem_1", "size"), SAVE, *acts, SAVE, SAVE, SAVE, READ])
+    assert site.notes[:1] == sent
+
+
+@pytest.mark.parametrize("typed, sent", [("", []), ("2", ["sent|2"])])
+def test_a_number_in_words_counts_only_by_what_the_agent_typed(site, typed, sent):
+    plan = [step(1, "input", "two"), *PLAN[1:]]
+    acts = [own("input", "input id=many", text=typed)] if typed else []
+    turns = [at("elem_1", "many"), SAVE, *acts, SAVE, SAVE, SAVE, MARK, OUT]
+    run(f"{site.url}/quantity", plan, turns)
+    assert site.notes[:1] == sent
+
+
+@pytest.mark.parametrize("nexts, sent", [(0, []), (1, ["sent|18/03/2027"])])
+def test_the_right_day_of_another_month_is_no_repair(site, nexts, sent):
+    plan = [step(1, "input", "18 March 2027"), step(2, "click"), step(3, "get_text")]
+    acts = [click("button id=cal"), *[click("button id=next")] * nexts, click("button id=d18")]
+    run(f"{site.url}/month", plan, [at("elem_1", "day"), *acts, SAVE, SAVE, SAVE, READ])
+    assert site.notes[:1] == sent
+
+
+def test_a_locked_field_that_keeps_its_old_text_is_not_repaired(site):
+    plan = [step(1, "input", "Bob"), *PLAN[1:]]
+    again = own("input", "input id=who", text="Bob")
+    run(
+        f"{site.url}/locked",
+        plan,
+        [at("elem_1", "who"), again, SAVE, SAVE, SAVE, SAVE, MARK, OUT],
+    )
+    assert site.notes == []
+
+
+def test_a_failed_step_that_is_looked_up_again_can_still_be_repaired(site):
+    """The second call found the step refused already: what the page showed before the first try must stay readable."""
+    plan, terms = [step(1, "check"), *PLAN[1:]], at("elem_1", "terms")
+    turns = [terms, {"wait": {"seconds": 1}}, terms, click("input id=terms"), SAVE, MARK, OUT]
+    run(f"{site.url}/box", plan, turns)
+    assert site.notes == ["sent|true", "marked"]
+
+
+@pytest.mark.parametrize(
+    "value, kind, same, other",
+    [
+        ("1,500", "number", ["1500", "1.5"], ["15", "150"]),
+        ("12,50", "number", ["12.5", "12.50"], ["1250", "125"]),
+        ("1.500,00 €", "number", ["1500"], ["150000", "1.5"]),
+        ("-5", "number", ["-5"], ["5"]),
+        ("1250", "text", ["1,250.00", "$1,250.00", "1 250"], ["12.50", "1251"]),
+        ("0117 555 0400", "text", ["(0117) 555-0400", "01175550400"], ["(0117) 555-0401"]),
+        ("New York", "text", ["new york", "New York, NY"], ["York", "Newark"]),
+        ("9 am", "time", ["09:00"], ["21:00", "09:30"]),
+        ("12:15 a.m.", "time", ["00:15"], ["12:15"]),
+        ("11 o'clock", "text", ["11:00", "11:00 AM"], ["13:00"]),
+        (
+            "4 January 2027",
+            "text",
+            ["04/01/2027", "Jan 4, 2027", "4.1.27"],
+            ["04/02/2027", "5/1/2027"],
+        ),
+        (
+            "4 January 2027 at 9 am",
+            "datetime-local",
+            ["2027-01-04T09:00"],
+            ["2027-01-04T21:00", "2027-02-04T09:00"],
+        ),
+        ("March 2027", "month", ["2027-03"], ["2027-04"]),
+        ("week 12 of 2027", "week", ["2027-W12"], ["2027-W13"]),
+        ("red", "color", ["#ff0000"], []),  # nobody can tell: taken as it is
+        ("today", "date", ["2027-01-02"], []),
+        ("noon", "time", ["12:00"], []),
+        ("two", "number", ["2"], []),
+        # three groups of digits are no date
+        ("555-123-4567", "number", ["5551234567"], ["5551234568"]),
+        ("555-123-4567", "text", ["(555) 123-4567"], ["(555) 123-4568"]),
+        ("123-45-6789", "number", ["123456789"], ["123456780"]),
+        ("$1250.00", "number", ["1250", "1250.00"], ["125000", "12.5"]),
+        ("3 items", "number", ["3"], ["4"]),
+        ("50000 rupees", "number", ["50000"], ["5000"]),
+        ("2.30 pm", "time", ["14:30"], ["02:30"]),
+        ("18/03/27", "date", ["2027-03-18"], ["2027-03-19", "2026-03-18"]),
+        ("25 December", "date", ["2027-12-25"], ["2027-12-24"]),
+        ("12/27", "month", ["2027-12"], ["2027-11"]),
+        ("27 March", "date", ["2027-03-27"], ["2027-03-01"]),
+        ("December", "month", ["2027-12"], ["2027-03"]),
+        ("01/01/2027", "text", ["1 Jan 2027"], ["31/01/2027"]),
+    ],
+)
+def test_what_is_another_form_of_the_same_value(value, kind, same, other):
+    assert [t for t in same if not step_truth.same_value(t, value, kind)] == []
+    assert [t for t in other if step_truth.same_value(t, value, kind)] == []
+
+
+@pytest.mark.parametrize(
+    "value, wrong",
+    [
+        ("4 May 2027", "2027-06-04"),
+        ("3 April 2027", "2027-03-04"),
+        ("Monday, 4 May 2027", "2027-06-04"),
+        ("01/01/2027", "2027-01-31"),
+    ],
+)
+def test_another_month_or_day_and_month_exchanged_is_no_repair(value, wrong):
+    assert swapped({"list": False, "type": "date", "shown": wrong}, value)
+
+
 @pytest.mark.parametrize("value", ["18.03.2027 10:00", "20270318", "03/18/2027", "18/03/27"])
 def test_the_right_day_is_a_repair_however_the_request_writes_it(value):
     state = {"list": False, "type": "date", "shown": "2027-03-18"}
     assert not swapped(state, value)
+
+
+@pytest.mark.parametrize(
+    "value, options, right",
+    [
+        ("Large", ["Small - $3", "Large - $5", "Extra Large - $7"], [1]),
+        ("Economy", ["Economy", "Economy Plus", "Premium Economy"], [0]),
+        ("Pune", ["Pune, Maharashtra", "Pune Airport", "Mumbai"], [0, 1]),
+        ("Pune, India", ["Pune (IN)", "Mumbai (IN)"], [0]),
+    ],
+)
+def test_the_option_the_request_means(value, options, right):
+    counted = [
+        n
+        for n, option in enumerate(options)
+        if step_truth.best_option(option, options[:n] + options[n + 1 :], value)
+    ]
+    assert counted == right

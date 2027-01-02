@@ -90,7 +90,9 @@ class Model:
 
         self.seen.append("\n".join(m.text for m in messages if m.role == "user"))
         turn = self.turns.pop(0) if self.turns else {"done": {"text": "end", "success": False}}
-        call = turn(messages[-1].text) if callable(turn) else turn
+        # the page list, also when browser-use puts a hint ("you repeat yourself") behind it
+        page = next((m.text for m in reversed(messages) if "]<" in m.text), messages[-1].text)
+        call = turn(page) if callable(turn) else turn
         calls = call if isinstance(call, list) else [call]  # several: queued in one answer
         answer = {"evaluation_previous_goal": "", "memory": "", "next_goal": "", "action": calls}
         return ChatInvokeCompletion(

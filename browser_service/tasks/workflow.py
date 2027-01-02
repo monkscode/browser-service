@@ -1235,6 +1235,12 @@ def process_workflow_task(
                 if isinstance(own_steps, dict) and result.get("found"):
                     result.update(own_steps.get(result.get("element_id")) or {})
 
+            # How a repaired step was done, and the step that stopped the run (held_steps.py)
+            held = getattr(agent, "_held_answers", None)
+            for result in results_list:
+                if isinstance(held, dict):
+                    result.update(held.get(result.get("element_id")) or {})
+
             dialogs = getattr(agent, "_dialogs_without_rule", {})
             for result in results_list:
                 if kinds := dialogs.get(result.get("element_id")):

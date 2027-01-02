@@ -22,6 +22,18 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from playwright.async_api import async_playwright
+
+
+@pytest.fixture
+async def page():
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=True)
+        try:
+            yield await browser.new_page()
+        finally:
+            await browser.close()
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Helpers
@@ -71,11 +83,6 @@ class TestMalformedLocator:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-@pytest.mark.skip(
-    reason="Needs pytest-playwright's live 'page' fixture; pytest-playwright's sync "
-    "event loop conflicts with this suite's asyncio_mode=auto. Run under a dedicated "
-    "async-Playwright setup."
-)
 @pytest.mark.integration
 class TestTomSelectWrapperEvent:
     """
@@ -364,11 +371,6 @@ class TestTomSelectTier0SelectId:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-@pytest.mark.skip(
-    reason="Needs pytest-playwright's live 'page' fixture; pytest-playwright's sync "
-    "event loop conflicts with this suite's asyncio_mode=auto. Run under a dedicated "
-    "async-Playwright setup."
-)
 @pytest.mark.integration
 class TestTomSelectSiblingDomTraversal:
     """
@@ -380,6 +382,10 @@ class TestTomSelectSiblingDomTraversal:
         """JS traversal must find <select> via previousElementSibling, not querySelector('select')."""
         await page.set_content("""
             <div id="container">
+                <select id="other">
+                    <option value="all">All</option>
+                    <option value="viewer">Viewer</option>
+                </select>
                 <select id="role">
                     <option value="admin">Administrator</option>
                     <option value="viewer">Viewer</option>
@@ -389,10 +395,8 @@ class TestTomSelectSiblingDomTraversal:
                 </div>
             </div>
             <script>
-                const select = document.getElementById('role');
-                select.tomselect = {
-                    setValue(val, silent) { select.value = val; }
-                };
+                for (const select of document.querySelectorAll('select'))
+                    select.tomselect = { setValue(val, silent) { select.value = val; } };
             </script>
         """)
 
@@ -402,7 +406,7 @@ class TestTomSelectSiblingDomTraversal:
             active_page=page,
             locator_str="#ts-ctrl",
             action="select",
-            value="Administrator",
+            value="Viewer",
             element_id="elem_1",
             performed_actions=set(),
             dropdown_framework="tom-select",
@@ -410,8 +414,8 @@ class TestTomSelectSiblingDomTraversal:
         )
 
         assert status == "auto_ok", f"Expected auto_ok, got {status!r}: {note}"
-        value = await page.locator("#role").evaluate("el => el.value")
-        assert value == "admin", f"Expected 'admin', got '{value}'"
+        values = await page.locator("select").evaluate_all("all => all.map((el) => el.value)")
+        assert values == ["all", "viewer"], "the list beside the box takes the value, no other one"
 
 
 # ─────────────────────────────────────────────────────────────────────────────

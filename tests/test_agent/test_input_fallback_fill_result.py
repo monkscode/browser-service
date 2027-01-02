@@ -159,7 +159,7 @@ async def test_the_orchestrator_with_no_element_index_keeps_fill_result(browser)
 
 async def test_a_key_driven_element_gets_no_click_and_no_key(browser):
     """fill() refuses a focusable <div> that types on keydown, and so does the
-    test's Fill Text / Type Text. The JavaScript tier answers as before; nothing
+    test's Fill Text / Type Text. The JavaScript tier sets nothing the page shows, so the step is not done; nothing
     clicks it or sends it keys (a key tier would also hit checkboxes, buttons and
     page shortcuts when the step points at the wrong element)."""
     page = await _fresh(
@@ -168,10 +168,13 @@ async def test_a_key_driven_element_gets_no_click_and_no_key(browser):
         '<div id="t" tabindex="0" style="width:200px;height:30px"></div><script>const d = document.getElementById("t");'
         'd.addEventListener("keydown", e => { if (e.key.length === 1) d.textContent += e.key; });</script>',
     )
-    note, status = await _do_interaction_playwright(page, "#t", "input", "hello", "elem_1", set())
+    performed: set = set()
+    note, status = await _do_interaction_playwright(
+        page, "#t", "input", "hello", "elem_1", performed
+    )
 
-    assert status == "auto_partial"
-    assert "(JS, unverified)" in note
+    assert (status, performed) == ("auto_failed", set())
+    assert "the element does not show the text" in note
     assert await page.locator("#t").text_content() == ""
     ev = await page.evaluate("() => window.ev")
     assert (ev["click"], ev["keydown"]) == (0, 0)

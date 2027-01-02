@@ -24,11 +24,6 @@ integration"``) skip these.
 Phase 2.4-rescoped (DOM probe + vision hint piggyback) un-skipped the
 CSS-in-JS adversarial fixture: ``role="combobox"`` is a Tier 0 hit and the
 probe confirms via the same role signal — no vision-assist required.
-Shadow-DOM and Bug 1 cases remain skipped: shadow-DOM aria signals live
-inside the shadow root and don't leak to the host element (real bug to
-fix when surfaced in production); Bug 1 is an agent-behavior snapshot
-that drives the real browser-use loop and is gated on CI cost, not on
-the locator pipeline.
 
 Reference: docs/ELEMENT_TYPE_CLASSIFIER_ARCHITECTURE.md Section 10.
 """
@@ -724,14 +719,3 @@ async def test_shadow_dom_dropdown_confirmed_via_shadow_root_walk(page):
     assert any("role:combobox" in s for s in probe_result["signals"]), (
         f"expected role:combobox in signals, got: {probe_result['signals']}"
     )
-
-
-@pytest.mark.skip(
-    reason="Bug 1 agent-behavior snapshot: needs a real browser-use loop "
-    "with a multimodal LLM. Locator pipeline is not in scope; the "
-    "fix lives in clients/inextrix/config.json (covered by "
-    "test_inextrix_config.py). Gated on CI cost, not on Phase 2.4."
-)
-async def test_bug1_decorative_image_does_not_short_circuit_login():
-    """Drive a real browser-use agent against this fixture and assert
-    it fills the form before declaring login complete."""

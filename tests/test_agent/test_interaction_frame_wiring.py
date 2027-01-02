@@ -77,6 +77,7 @@ class FakeAgent:
 def _fake_playwright():
     fake_page = AsyncMock()
     fake_page.url = "https://example.org/settings"
+    fake_page.frame_locator = fake_page.locator = MagicMock()  # a real page's are plain calls
     ctx = MagicMock()
     ctx.pages = [fake_page]
     fake_browser = MagicMock()

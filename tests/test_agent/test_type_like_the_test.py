@@ -181,12 +181,13 @@ async def test_a_field_in_a_frame_is_filled_in_the_frame():
         assert await page.locator("#t").input_value() == ""
 
 
-async def test_text_for_a_number_field_goes_to_the_event_once(caplog):
-    """fill() refuses it at once; today's event is the second way, with today's outcome."""
+async def test_text_for_a_number_field_goes_to_the_event_once_and_is_not_done(caplog):
+    """fill() refuses it at once; the event is the second way, it empties the field and raises nothing."""
     with caplog.at_level(logging.INFO):
         async with open_page("<input id=t type=number>") as page:
-            (_, status, _, _), typed, _ = await _type(page, "abc")
-            assert (status, typed) == ("auto_ok", ["abc"])
+            (note, status, _, _), typed, performed = await _type(page, "abc")
+            assert (status, typed, performed) == ("auto_failed", ["abc"], set())
+            assert "it takes digits only" in note
             assert await page.locator("#t").input_value() == ""
     assert "signal: fill-raised" in caplog.text
 

@@ -357,7 +357,7 @@ async def test_a_shipped_pick_after_a_refusal_lets_the_queued_actions_run():
             [("mismatch", REASON), SILENT, SILENT, "match"],
             agent=agent,
             extra=WORDS,
-            elements=(CLICK, other_click),
+            elements=(other_click, CLICK),  # behind the refused click it would be held back
         )
     _shipped(shipped)
     assert _stops_queue(agent) is False

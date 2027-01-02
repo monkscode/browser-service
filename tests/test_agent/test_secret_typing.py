@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from browser_service.agent.registration import (
+    _REFUSES_JS,
     _do_interaction,
     register_custom_actions,
     secret_name,
@@ -404,7 +405,7 @@ async def test_plain_value_never_marks(type_event, all_logs):
 
     await _interact("plain", None, page)
 
-    loc.evaluate.assert_not_awaited()
+    assert [c.args[0] for c in loc.evaluate.await_args_list] == [_REFUSES_JS]
 
 
 async def test_mark_failure_never_prints(type_event, all_logs):

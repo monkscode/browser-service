@@ -1262,6 +1262,19 @@ async def _event_result_stands(
     return False
 
 
+# Does the field refuse this text? The rule of Playwright's fill() up to 1.62, which set the value, then raised "Malformed
+# value"; 1.66 raises nothing and leaves the field empty. Asked on a copy, so what stands in the field stays.
+_REFUSES_JS = """(el, text) => {
+    const f = el.matches('input, textarea, select') ? el : el.closest('label')?.control || el;
+    if (f.localName !== 'input') return false;
+    const said = f.type === 'color' ? text.trim().toLowerCase() : text.trim();
+    if (!['color', 'date', 'time', 'datetime-local', 'month', 'range', 'week'].includes(f.type)) return false;
+    const copy = f.cloneNode();
+    copy.value = said;
+    return copy.value !== said;
+}"""
+
+
 async def _fill_field(
     active_page,
     locator_str: str,
@@ -1272,11 +1285,17 @@ async def _fill_field(
     secret: str | None = None,
 ) -> tuple[str, str] | None:
     """Playwright's ``fill``, the call the generated test types with: (note, status), or None when it
-    raised. What the page made of the text stands: a mask, a shortened text, a field that took its
+    raised or the field takes no such text. What the page made of the text stands: a mask, a shortened text, a field that took its
     value and emptied itself (a second way of typing would give it twice)."""
     shown = _shown(value, secret)
     try:
         _, loc = _step_locator(active_page, locator_str, iframe_context)
+        refused = False
+        with contextlib.suppress(Exception):  # not asked: fill() tells
+            refused = await loc.evaluate(_REFUSES_JS, value, timeout=1000) is True
+        if refused:
+            logger.info(f"   ⌨️ {element_id}: the field takes no such text (signal: fill-refused)")
+            return None
         await loc.fill(value, timeout=5000)
     except Exception as e:
         logger.info(f"   ⌨️ {element_id}: fill() raised {type(e).__name__} (signal: fill-raised)")
@@ -1544,6 +1563,11 @@ async def _hidden_select_step(
         )
     performed_actions.add(element_id)
     return (f"\n✅ AUTO-SELECT: Selected '{value}' (record tier, {res.outcome})", "auto_ok"), None
+
+
+def _list_reason(why: str, secrets: dict[str, str]) -> str:
+    """Why a list did not take the step; without its options when one of them shows an org secret."""
+    return why if _without_secret(why, secrets) else "the list does not show what the step means"
 
 
 def _not_performed(action: str, why: str) -> tuple[str, str]:
@@ -2249,7 +2273,7 @@ async def _do_interaction(
     if action in ("click", "submit"):
         state = await _read_field(active_page, locator_str, iframe_context)
         if why := not_chosen(state, spec.get("description", "")):
-            return *_not_performed(action, why), action, sent
+            return *_not_performed(action, _list_reason(why, secrets)), action, sent
 
     # flatpickr keeps its own path: its field is read-only, so fill() would only wait.
     fill_raised = False
@@ -2315,7 +2339,7 @@ async def _do_interaction(
                 return note, status, "select", sent
             if was["list"]:  # keys typed into it would choose another option
                 why = f"it is a list and does not offer '{value}', it offers: {offers(was)}"
-                return *_not_performed("select", why), "select", sent
+                return *_not_performed("select", _list_reason(why, secrets)), "select", sent
 
     # check/uncheck skip the event path entirely — browser-use has no state-aware check event.
     # Tom Select skips it too: SelectDropdownOptionEvent targets native <select> elements;
@@ -2586,7 +2610,7 @@ def register_custom_actions(
                     f"not find_unique_locator): {', then '.join(steps)}"
                 )
             if undone and element_id not in _refused_actions:
-                return f" · {todo}" if todo else ""
+                return f" · {todo or rest}" if todo or rest else ""
             located = spec.get("locate_only") and not acts
             closed = ", ".join(e for e in _given_up if e not in _completed_elements)
             parts = [
@@ -3049,6 +3073,8 @@ def register_custom_actions(
             if action_name != "find_unique_locator":
                 await _holding.acted(getattr(result, "error", None))
                 await _own.after(action_name)
+            if _all_done():  # the agent's own act did the plan's last step
+                result.is_done = True
             return result
 
         setattr(tools.registry, "execute_action", _watched_action)

@@ -117,7 +117,16 @@ def _short(parts: Counter) -> Counter:
 
 
 def _names_a_date(parts: Counter, text: str) -> bool:
-    return len(re.findall(r"\d+", text)) <= 3 and parts.total() > 1 and 999 < max(parts) < 10_000
+    """A year and a month, with or without a day: 415-212-2027 is a phone number."""
+    *rest, year = sorted(parts.elements()) or [0]
+    small = len(rest) in (1, 2) and 0 < rest[0] < 13 and rest[-1] < 32
+    return len(re.findall(r"\d+", text)) <= 3 and small and 999 < year < 10_000
+
+
+def _known_day(text: str) -> str:
+    """The day that ``text`` names so that nobody can read it in two ways, as 2027-01-04, "" for none."""
+    iso = re.search(r"(?<!\d)\d{4}-(?:0[1-9]|1[0-2])-\d\d(?!\d)", text)
+    return iso[0] if iso else iso_date(re.sub(r"^\W*[a-z]+day\b|\(.*?\)", "", text, flags=re.I))
 
 
 def _numbers(text: str) -> set[float]:
@@ -159,7 +168,7 @@ def same_value(text: str, value: str, kind: str = "") -> bool:
     (at, day), (at_shown, day_shown) = _clock(value), _clock(re.sub(r"(?<=\d)T(?=\d)", " ", text))
     parts, parts_shown = _date_parts(day), _date_parts(day_shown)
     # it shows no time and always the whole year: "18/03/27", "25 December"
-    if kind in ("date", "month"):
+    if kind in ("date", "month", "week"):
         # the 27 of "27 March" is its day, not the year 2027
         cut = kind == "month" or parts.total() > 2
         if parts <= parts_shown or cut and _short(parts) <= _short(parts_shown):
@@ -171,7 +180,10 @@ def same_value(text: str, value: str, kind: str = "") -> bool:
         return bool(wanted & shown)
     # one number on the page is no date: 555-123-4567 as 5551234567
     if _names_a_date(parts, day) and (at is not None or parts_shown.total() > 1):
+        known, shown_day = _known_day(day), _known_day(day_shown)
         fits = parts <= parts_shown or _short(parts) <= parts_shown
+        # a field may show both ends of a range
+        fits = known == shown_day or known in day_shown if known and shown_day else fits
         return fits and (at is None or at == at_shown)
     if at is not None:
         return at == at_shown
@@ -228,9 +240,8 @@ def swapped(state: dict, value: str) -> bool:
     ):
         return False
     day = _clock(value)[1]
-    if known := iso_date(re.sub(r"^\W*[a-z]+day\b|\(.*?\)", "", day, flags=re.I)):
-        if state["type"] == "date":
-            return state["shown"] != known
+    if state["type"] == "date" and (known := _known_day(day)):
+        return state["shown"] != known
     parts = _date_parts(day)
     return _names_a_date(parts, day) and not parts <= _date_parts(state["shown"])
 

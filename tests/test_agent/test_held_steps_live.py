@@ -14,7 +14,7 @@ import pytest
 
 from browser_service.agent import step_truth
 from browser_service.agent.held_steps import HeldSteps
-from browser_service.agent.step_truth import swapped
+from browser_service.agent.step_truth import same_value, swapped
 from tests.test_agent.live_run import click, find, local_site, number, run
 
 pytestmark = [pytest.mark.integration, pytest.mark.fixture]
@@ -128,6 +128,13 @@ onclick="pop.hidden = false">&#128197;</button></div></td></tr></table><div id=p
 <button id=next onclick="window.m = '03'">Next</button><div><button id=d17>17</button>
 <button id=d18 onclick="day.value = '18/' + (window.m || '01') + '/2027'; pop.hidden = true">18</button></div></div>
 <button id=save onclick="note('sent|' + day.value)">Save</button>""",
+    # the page's own list beside a time field: the test can type there
+    "/times": """<div>At <input id=at type=time onfocus="opts.hidden = false"></div><ul id=opts hidden>
+<li tabindex=0 onmousedown="at.value = '11:00'; opts.hidden = true">11:00</li><li tabindex=0>13:00</li></ul>
+<button id=save onclick="note('sent|' + at.value)">Save</button>""",
+    # the choice opens another page, without the list
+    "/goes": """<p id=out>8 rows</p><select id=pen onchange="location.href = '/carol'"><option>Please choose
+<option>Blue pen<option>Blue ink</select>""",
     "/carol": "<h1>Carol</h1><script>note('carol')</script>",
     "/delete": "<h1>Deleted</h1><script>note('deleted')</script>",
 }
@@ -284,8 +291,9 @@ def test_a_choice_that_shows_beside_its_empty_search_field_is_a_repair(site):
     plan = [step(1, "select", "Pune, India"), step(2, "click"), step(3, "get_text")]
     last = find("elem_3", candidate_locator="id=save", expected_text="Save")
     turns = [at("elem_1", "city"), SAVE, click("input id=city"), click("li"), SAVE, last]
-    run(f"{site.url}/city", plan, turns)
+    found, _ = run(f"{site.url}/city", plan, turns)
     assert site.notes == ["sent|Pune (IN)"]
+    assert found["elem_1"]["option_label"] == "Pune (IN)"  # the finished test picks by it
 
 
 def test_a_choice_in_the_same_list_does_what_the_click_was_for(site):
@@ -700,6 +708,7 @@ def test_a_failed_step_that_is_looked_up_again_can_still_be_repaired(site):
         ),
         ("March 2027", "month", ["2027-03"], ["2027-04"]),
         ("week 12 of 2027", "week", ["2027-W12"], ["2027-W13"]),
+        ("week 40 of 2027", "week", ["2027-W40"], ["2027-W41"]),
         ("red", "color", ["#ff0000"], []),  # nobody can tell: taken as it is
         ("today", "date", ["2027-01-02"], []),
         ("noon", "time", ["12:00"], []),
@@ -738,7 +747,9 @@ def test_another_month_or_day_and_month_exchanged_is_no_repair(value, wrong):
     assert swapped({"list": False, "type": "date", "shown": wrong}, value)
 
 
-@pytest.mark.parametrize("value", ["18.03.2027 10:00", "20270318", "03/18/2027", "18/03/27"])
+@pytest.mark.parametrize(
+    "value", ["18.03.2027 10:00", "20270318", "03/18/2027", "18/03/27", "2027-18-03"]
+)
 def test_the_right_day_is_a_repair_however_the_request_writes_it(value):
     state = {"list": False, "type": "date", "shown": "2027-03-18"}
     assert not swapped(state, value)
@@ -760,3 +771,111 @@ def test_the_option_the_request_means(value, options, right):
         if step_truth.best_option(option, options[:n] + options[n + 1 :], value)
     ]
     assert counted == right
+
+
+def test_a_typing_step_repaired_in_a_self_made_list_is_a_choice_in_the_finished_test(site):
+    plan = [step(1, "input", "11 o'clock"), step(2, "click"), step(3, "get_text")]
+    last = find("elem_3", candidate_locator="id=save", expected_text="Save")
+    face = click("div id=tod")
+    turns = [at("elem_1", "tod"), SAVE, face, SAVE, face, click("li"), SAVE, last]
+    found, _ = run(f"{site.url}/time", plan, turns)
+    assert (site.notes, found["elem_1"]["chosen"]) == (["sent|11:00"], "11:00")
+
+
+def test_a_day_picked_in_a_calendar_is_no_option_of_a_list(site):
+    plan = [step(1, "input", "18 March 2027"), step(2, "click"), step(3, "get_text")]
+    last = find("elem_3", candidate_locator="id=save", expected_text="Save")
+    turns = [at("elem_1", "day"), SAVE, click("button id=cal"), click("button id=d18"), SAVE, last]
+    found, _ = run(f"{site.url}/icon", plan, turns)
+    assert site.notes == ["sent|2027-03-18"] and "chosen" not in found["elem_1"]
+
+
+def test_an_option_that_shows_a_secret_is_not_told(site):
+    plan = [step(1, "select", "Pune, India"), step(2, "click"), step(3, "get_text")]
+    last = find("elem_3", candidate_locator="id=save", expected_text="Save")
+    turns = [at("elem_1", "city"), SAVE, click("input id=city"), click("li"), SAVE, last]
+    found, _ = run(f"{site.url}/city", plan, turns, secrets={"PW": "Pune (IN)"})
+    assert site.notes == ["sent|Pune (IN)"] and "option_label" not in found["elem_1"]
+
+
+def test_the_last_step_of_the_plan_is_repaired_too(site):
+    plan = [step(1, "get_text"), step(2, "input", "18 mars 2027")]
+    first = find("elem_1", candidate_locator="id=out", expected_text="8 rows")
+    date = at("elem_2", "since")
+    found, seen = run(f"{site.url}/date", plan, [first, date, RIGHT, date])
+    assert found["elem_2"]["typed_value"] == "2027-03-18"
+    assert told(seen, "type '18 mars 2027' in the form it takes")
+    assert "held_steps" not in found["elem_2"]
+
+
+def test_the_run_ends_with_the_repair_of_its_last_step(site):
+    """Nothing more is pressed, and nobody asks for an element that its own choice took away."""
+    first = find("elem_1", candidate_locator="id=out", expected_text="8 rows")
+    date, pen = at("elem_2", "since"), at("elem_2", "pen")
+    blue = own("select_dropdown", "select id=pen", text="Blue pen")
+    for page, value, turns in (
+        ("date", "18 mars 2027", [date, RIGHT, click("button id=mark"), *[date] * 5]),
+        ("goes", "Blue", [pen, blue, *[pen] * 5]),
+    ):
+        plan = [step(1, "get_text"), step(2, "select" if page == "goes" else "input", value)]
+        found, seen = run(f"{site.url}/{page}", plan, [first, *turns])
+        assert len(seen) == 3 and "marked" not in site.notes, page
+        assert found["elem_2"]["found"] and "held_steps" not in found["elem_2"]
+
+
+def test_a_time_picked_beside_its_field_is_typed_in_the_finished_test(site):
+    plan = [step(1, "input", "11 o'clock"), step(2, "click"), step(3, "get_text")]
+    last = find("elem_3", candidate_locator="id=save", expected_text="Save")
+    turns = [at("elem_1", "at"), SAVE, click("input id=at"), click("li"), SAVE, last]
+    found, _ = run(f"{site.url}/times", plan, turns)
+    assert site.notes == ["sent|11:00"] and "chosen" not in found["elem_1"]
+    assert found["elem_1"]["typed_value"] == "11:00"
+
+
+def test_the_last_step_is_tried_three_more_times_then_the_run_ends(site):
+    plan = [step(1, "get_text"), step(2, "input", "18 mars 2027")]
+    first = find("elem_1", candidate_locator="id=out", expected_text="8 rows")
+    found, seen = run(f"{site.url}/date", plan, [first, *[at("elem_2", "since")] * 9])
+    assert len(seen) == 5  # the read, our try and three more
+    assert found["elem_2"]["found"] and "held_steps" not in found["elem_2"]
+
+
+def test_a_last_option_the_list_does_not_offer_ends_the_run_too(site):
+    plan = [step(1, "get_text"), step(2, "select", "Gold")]
+    first = find("elem_1", candidate_locator="id=out", expected_text="8 rows")
+    _, seen = run(f"{site.url}/pens", plan, [first, *[at("elem_2", "pen")] * 9])
+    assert len(seen) == 5
+
+
+@pytest.mark.parametrize(
+    "text, value",
+    [
+        ("415-212-2027", "212-415-2027"),  # phone numbers
+        ("2027-04-05", "4 May 2027"),
+        ("2027-05-04", "2027-04-05"),
+        ("2027-05-04 09:00", "5 April 2027 9 am"),
+        ("20-15-2027", "15-20-2027"),  # no month among them
+        ("212-10-2027", "10-212-2027"),  # no day
+        ("2027-04-01 to 2027-04-05", "4 May 2027"),
+    ],
+)
+def test_the_same_digits_in_another_order_are_another_value(text, value):
+    assert not same_value(text, value, "text")
+    assert not same_value(text, value, "datetime-local")
+
+
+@pytest.mark.parametrize(
+    "text, value",
+    [
+        ("05/04/2027", "4 May 2027"),
+        ("4.5.2027", "4 May 2027"),
+        ("2027-05-04", "4 May 2027"),
+        ("04/05/2027", "2027-05-04"),
+        ("05/2027", "May 2027"),
+        ("(212) 415-2027", "212-415-2027"),
+        ("2027-05-01 to 2027-05-04", "4 May 2027"),  # a field that shows a range
+        ("2027-12-31", "2027-31-12"),
+    ],
+)
+def test_a_date_or_a_phone_number_written_in_another_way_is_the_same(text, value):
+    assert same_value(text, value, "text")

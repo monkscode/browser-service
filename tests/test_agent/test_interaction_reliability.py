@@ -24,6 +24,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from playwright.async_api import async_playwright
 
+from browser_service.agent.registration import _REFUSES_JS
+
 
 @pytest.fixture
 async def page():
@@ -608,7 +610,8 @@ class TestFlatpickrInputTier:
         )
 
         assert status == "auto_ok"
-        mock_loc.evaluate.assert_not_awaited()
+        scripts = [c.args[0] for c in mock_loc.evaluate.await_args_list]
+        assert scripts == [_REFUSES_JS]
         mock_loc.fill.assert_awaited_once()
 
     async def test_event_path_skipped_for_flatpickr(self, performed_actions):

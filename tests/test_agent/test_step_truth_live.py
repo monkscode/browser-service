@@ -11,7 +11,7 @@ import re
 
 import pytest
 
-from browser_service.agent.registration import _do_interaction
+from browser_service.agent.registration import _do_interaction, _fill_field
 from browser_service.agent.step_truth import holds, iso_date, named_option, not_chosen, not_taken
 from tests.test_agent.live_run import find, local_site, number, run
 from tests.test_agent.page_service import Service, open_page
@@ -144,6 +144,50 @@ def test_a_refused_typing_is_told_with_the_reason(site, page, value, why):
     result, told, _ = _run(site, page, "input", value)
     assert "NOT performed" in told and why in told, told
     assert (result["found"], result["interaction_status"]) == (True, "auto_failed")
+
+
+@pytest.mark.parametrize("action", ["input", "click"])
+@pytest.mark.integration
+@pytest.mark.fixture
+def test_a_secret_among_the_options_is_in_no_reason(site, caplog, action):
+    caplog.set_level(logging.INFO)
+    _, told, _ = _run(site, "keys", action, "no such", secrets={"PW": "Sesame-4711"})
+    assert "NOT performed" in told and "Sesame" not in told
+    assert not [r for r in caplog.messages if "step-not-performed" in r and "Sesame" in r]
+
+
+@pytest.mark.parametrize(
+    "kind, text, refused",
+    [
+        ("date", "4 January 2027", True),
+        ("date", "2027-01-04", False),
+        ("date", "2027-02-31", True),
+        ("time", "9 am", True),
+        ("time", "09:00", False),
+        ("month", "May 2027", True),
+        ("week", "2027-W05", False),
+        ("color", "#FFAA00", False),
+        ("color", "red", True),
+        ("range", "50", False),
+        ("range", "500", True),
+        ("number", "abc", True),
+        ("number", " 12.5 ", False),
+        ("text", "4 January 2027", False),
+    ],
+)
+@pytest.mark.integration
+@pytest.mark.fixture
+async def test_a_text_the_field_does_not_take_is_not_typed(kind, text, refused):
+    """Playwright 1.66 raises no error for it and leaves the field empty; what stood there must stay."""
+    old = {"date": "2026-05-05", "time": "08:15", "month": "2026-05", "week": "2026-W10"}
+    old |= {"color": "#112233", "range": "7", "number": "7", "text": "old"}
+    html = f"<label id=l><b id=b>F</b> <input id=f type={kind} value='{old[kind]}'></label>"
+    for address in ("id=f", "id=l", "id=b"):
+        async with open_page(html) as page:
+            note = await _fill_field(page, address, None, text, "elem_1", set())
+            assert (note is None) == refused, note
+            shown = await page.locator("#f").input_value()
+            assert (shown == old[kind]) == refused
 
 
 @pytest.mark.integration

@@ -98,7 +98,7 @@ _KIND_JS = """(c, [step, box, shown]) => {
 _OPTION_JS = """(c) => {
     const o = c.closest('[role=option], [role=menuitem], li, td') || c;
     const text = (e) => (e.innerText || e.value || e.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
-    return { text: text(o), others: [...(o.parentElement?.children || [])]
+    return { text: text(o), listed: o.matches('[role=option], [role=menuitem], li'), others: [...(o.parentElement?.children || [])]
         .filter((e) => e !== o && e.localName === o.localName).slice(0, 300).map(text).filter(Boolean) };
 }"""
 # Does the block around the control show this text, the list the option stood in left out?
@@ -136,6 +136,7 @@ class _Failed:
     picked: bool = False
     # the right option it clicked last: a list may show it only after its own "Apply"
     chose: tuple[str, Any] | None = None
+    listed: bool = False  # it stood in a list: a day of a calendar is no option
 
 
 class HeldSteps:
@@ -162,6 +163,9 @@ class HeldSteps:
         self._moves = False  # the agent's own act may open another page
         self._shown: Any = None  # the page before our last try
         self.answers: dict[str, dict] = {}
+        self._last = next(
+            reversed(specs), ""
+        )  # nothing behind it can hold, so ``tried`` counts its repairs
 
     # ---- which step is open ----
 
@@ -222,6 +226,7 @@ class HeldSteps:
         if now is None:
             return failed.done
         if action == "select" and not now["list"] and failed.picked:
+            self._note_the_form(element_id, now, self._wanted(element_id, now))
             return True  # a search field in a dropdown stays empty, the choice shows beside it
         if not now["shown"]:  # a code editor empties its field after every key
             return failed.done
@@ -251,12 +256,21 @@ class HeldSteps:
 
     def _note_the_form(self, element_id: str, now: dict, wanted: str) -> None:
         """What cured it, for the finished test: the value as the field took it, or the option chosen."""
+        failed, selects = self._failed[element_id], self._specs[element_id]["action"] == "select"
+        # a list of the page's own beside such a field: the test can type there
+        typed = not selects and now["type"] in TAKES
+        if failed.picked and failed.listed and failed.chose and not (now["list"] or typed):
+            label = failed.chose[0]
+            if self._hide(label) and (label != wanted or not selects):
+                key = "option_label" if selects else "chosen"
+                self.answers.setdefault(element_id, {})[key] = label
+            return
         if now["hides"] or not self._hide(now["shown"]):
             return
         if now["list"]:
-            key = "option_label" if self._specs[element_id]["action"] == "select" else "chosen"
+            key = "option_label" if selects else "chosen"
             # a list that a click only opened chose nothing
-            was = self._failed[element_id].after or {}
+            was = failed.after or {}
             if self._specs[element_id]["action"] in _CLICKS and now["shown"] == was.get("shown"):
                 return
         elif now["type"] in TAKES:
@@ -292,9 +306,11 @@ class HeldSteps:
         self._held.pop(element_id, None)
         if element_id in self._performed:
             self._failed.pop(element_id, None)
-        elif status == "auto_failed" and self.acts(element_id):
-            after = await self._read(loc)
-            self._failed[element_id] = _Failed(page, loc, box, why, after, shown, url)
+        elif self.acts(element_id):
+            if status == "auto_failed":
+                after = await self._read(loc)
+                self._failed[element_id] = _Failed(page, loc, box, why, after, shown, url)
+            self._sent_back[element_id] += element_id == self._last
 
     async def hold(self, element_id: str, by: str) -> str:
         """The agent's line for a step that is not pressed or typed now, because ``by`` is open."""
@@ -317,7 +333,17 @@ class HeldSteps:
         return bool(self._held)
 
     def rest(self) -> str:
-        """What the agent still has to do before the run may end: an open step that can be repaired, and the held one."""
+        """What the agent still has to do before the run may end: an open step that can be repaired, and the held one; or
+        the plan's last step, when it did not take."""
+        last = self._last
+        if last in self._failed and last not in self._performed and not self._over(last):
+            how = self._how(last)
+            again = (
+                ""
+                if how.startswith("Call")
+                else f", then call find_unique_locator for {last} again"
+            )
+            return f"still to do: {how}{again}"
         held = next(
             (e for e, by in self._held.items() if not (self._over(by) or self._closed(e))), ""
         )
@@ -445,6 +471,8 @@ class HeldSteps:
             for failed in self._failed.values():
                 failed.url = failed.page.url
         self._pending = None
+        if self._last in self._failed:  # no step behind it asks whether it is done by now
+            await self.is_open(self._last)
 
     def _in_vain(self, failed: _Failed, by: str, now: dict, said: str) -> bool:
         """Did the agent's typing or choosing on the element itself leave another value than the request's?"""
@@ -475,7 +503,7 @@ class HeldSteps:
             return False
         wanted = self._wanted(by, now)
         if itself := best_option(option["text"], option["others"], wanted):
-            failed.chose = option["text"], element
+            failed.chose, failed.listed = (option["text"], element), option["listed"]
         elif any(best_option(o, [], wanted) for o in option["others"]):
             failed.chose = None  # another one of the same list
         if not failed.chose:

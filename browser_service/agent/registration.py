@@ -48,7 +48,8 @@ from browser_service.agent.dialogs import (
     answer_to,
     dialog_rule,
 )
-from browser_service.agent.own_step import OwnSteps
+from browser_service.agent.held_steps import HeldSteps
+from browser_service.agent.own_step import _COVERED_JS, OwnSteps
 from browser_service.agent.record_tier import (
     OPTION_SELECTORS,
     POLL_S,
@@ -65,6 +66,14 @@ from browser_service.agent.record_tier import (
     shows,
 )
 from browser_service.agent.step_effect import EFFECT_ACTIONS, look_before, seen_after
+from browser_service.agent.step_truth import (
+    FIELD_JS,
+    TAKES,
+    iso_date,
+    not_chosen,
+    not_taken,
+    offers,
+)
 from browser_service.browser import browser_use_link
 from browser_service.locators.action_fit import (
     FIT_READ_TIMEOUT_MS,
@@ -1109,7 +1118,8 @@ async def _shown_text(
 # The options of ``select`` whose label is ``value`` in any letter case, else those that hold it, two words or more, as
 # whole words ("price: low to high" in "Sort by price: low to high"). One word is no proof: a list without "Large" may
 # still hold "Extra Large". What such a label adds must say nothing about the choice: half of the other options add the
-# same ("Sort by", "per page"). The "Not" of a lone "Not in stock" and the "West" of "West New York" do.
+# same ("Sort by", "per page"), or it is a bracket without letters at the end, a price ("(6,40 €)"). The "Not" of a lone
+# "Not in stock" and the "West" of "West New York" do.
 _HOLDING_JS = r"""(select, value) => {
     const flat = (s) => s.replace(/\s+/g, ' ').trim().toLowerCase(), words = flat(value);
     const options = [...select.options], same = options.filter((o) => words && flat(o.label) === words);
@@ -1120,22 +1130,24 @@ _HOLDING_JS = r"""(select, value) => {
         const at = flat(o.label).search(whole);
         if (at < 0 || o.matches(':disabled')) return false;
         const before = flat(o.label).slice(0, at), after = flat(o.label).slice(at + words.length);
+        if (!before && /^ \([^()\p{L}]*\)$/u.test(after)) return true;
         const alike = options.filter((x) => flat(x.label).startsWith(before) && flat(x.label).endsWith(after));
         return (alike.length - 1) * 2 >= options.length - 1;
     });
 }"""
 
 # The label of the one option that fits the plan's value by its text or its value attribute, any letter case, else that
-# holds it (``_HOLDING_JS``), when it is the one selected now and no other option reads the same. Tom Select draws its box
-# right behind the <select>.
+# holds it (``_HOLDING_JS``), when it is the one selected now and no other option reads the same. A no-break space stays, at
+# its start too (an option drawn further in). Tom Select draws its box right behind the <select>.
 _PICKED_JS = f"""(el, value) => {{
     const select = el.matches('select') ? el : el.closest('.ts-wrapper')?.previousElementSibling;
     if (!select?.matches('select') || {HIDES_VALUE_JS}(select)) return '';
     const flat = (s) => s.replace(/\\s+/g, ' ').trim().toLowerCase(), options = [...select.options];
+    const bare = (s) => s.replace(/^[ \\t\\n\\r\\f]+|[ \\t\\n\\r\\f]+$/g, '');
     const same = options.filter((o) => [o.label, o.text, o.value].some((s) => flat(s) === flat(value)));
     const fits = same.length ? same : ({_HOLDING_JS})(select, value);
-    const label = fits.length === 1 && fits[0].selected ? fits[0].label.trim() : '';
-    return options.filter((o) => o.label.trim() === label).length === 1 ? label : '';
+    const label = fits.length === 1 && fits[0].selected ? bare(fits[0].label) : '';
+    return options.filter((o) => bare(o.label) === label).length === 1 ? label : '';
 }}"""
 
 
@@ -1201,6 +1213,17 @@ async def _field_holds(
         return True
 
 
+async def _read_field(active_page, locator_str: str, iframe_context: str | None) -> dict | None:
+    """What the step's element shows now (``step_truth.FIELD_JS``), None when it cannot be read."""
+    try:
+        loc = _step_locator(active_page, locator_str, iframe_context)[1]
+        state = await loc.evaluate(FIELD_JS, timeout=1000)
+        return state if isinstance(state, dict) else None
+    except Exception as e:  # noqa: BLE001 — what was not read proves nothing
+        logger.info(f"   the element could not be read ({type(e).__name__})")
+        return None
+
+
 async def _event_result_stands(
     active_page,
     locator_str: str,
@@ -1210,12 +1233,22 @@ async def _event_result_stands(
     status: str,
     value: str,
     secret: str | None,
+    was: dict | None,
 ) -> bool:
-    """False when a secret's sensitive typing left its field without the secret.
+    """False when the typing left its field as it was or empty, or a secret's left it without the secret. ``was``: the
+    field before it (``_read_field``), None for an action that types nothing.
 
     A sensitive event skips browser-use's own read-back and "field not cleared" retry, so
     a pre-filled field can keep its old text. The caller then falls through to the
     Playwright fill() tier — one fill, the action no longer counted as performed."""
+    if was and status == "auto_ok":
+        now = await _read_field(active_page, locator_str, iframe_context)
+        if not_taken(was, now, value):
+            performed_actions.discard(element_id)
+            logger.info(
+                f"   {element_id}: the typing changed nothing there (signal: typing-not-taken)"
+            )
+            return False
     if (
         not secret
         or status != "auto_ok"
@@ -1229,6 +1262,19 @@ async def _event_result_stands(
     return False
 
 
+# Does the field refuse this text? The rule of Playwright's fill() up to 1.62, which set the value, then raised "Malformed
+# value"; 1.66 raises nothing and leaves the field empty. Asked on a copy, so what stands in the field stays.
+_REFUSES_JS = """(el, text) => {
+    const f = el.matches('input, textarea, select') ? el : el.closest('label')?.control || el;
+    if (f.localName !== 'input') return false;
+    const said = f.type === 'color' ? text.trim().toLowerCase() : text.trim();
+    if (!['color', 'date', 'time', 'datetime-local', 'month', 'range', 'week'].includes(f.type)) return false;
+    const copy = f.cloneNode();
+    copy.value = said;
+    return copy.value !== said;
+}"""
+
+
 async def _fill_field(
     active_page,
     locator_str: str,
@@ -1239,11 +1285,17 @@ async def _fill_field(
     secret: str | None = None,
 ) -> tuple[str, str] | None:
     """Playwright's ``fill``, the call the generated test types with: (note, status), or None when it
-    raised. What the page made of the text stands: a mask, a shortened text, a field that took its
+    raised or the field takes no such text. What the page made of the text stands: a mask, a shortened text, a field that took its
     value and emptied itself (a second way of typing would give it twice)."""
     shown = _shown(value, secret)
     try:
         _, loc = _step_locator(active_page, locator_str, iframe_context)
+        refused = False
+        with contextlib.suppress(Exception):  # not asked: fill() tells
+            refused = await loc.evaluate(_REFUSES_JS, value, timeout=1000) is True
+        if refused:
+            logger.info(f"   ⌨️ {element_id}: the field takes no such text (signal: fill-refused)")
+            return None
         await loc.fill(value, timeout=5000)
     except Exception as e:
         logger.info(f"   ⌨️ {element_id}: fill() raised {type(e).__name__} (signal: fill-raised)")
@@ -1513,6 +1565,11 @@ async def _hidden_select_step(
     return (f"\n✅ AUTO-SELECT: Selected '{value}' (record tier, {res.outcome})", "auto_ok"), None
 
 
+def _list_reason(why: str, secrets: dict[str, str]) -> str:
+    """Why a list did not take the step; without its options when one of them shows an org secret."""
+    return why if _without_secret(why, secrets) else "the list does not show what the step means"
+
+
 def _not_performed(action: str, why: str) -> tuple[str, str]:
     """(note, status) of a step that was not performed; the memory line repeats the reason."""
     logger.info(f"   ⚠️ {action} not performed: {why} (signal: step-not-performed)")
@@ -1776,10 +1833,14 @@ async def _do_interaction_playwright(
 
             # Tier 3: JS value assignment + dispatch events — last resort
             try:
+                was = await _read_field(active_page, locator_str, iframe_context)
                 await loc.evaluate(
                     "(el, v) => { el.value = v; el.dispatchEvent(new Event('input', {bubbles: true})); el.dispatchEvent(new Event('change', {bubbles: true})); }",
                     value,
                 )
+                now = await _read_field(active_page, locator_str, iframe_context)
+                if why := not_taken(was, now, value):
+                    return _not_performed(action, why)
                 performed_actions.add(element_id)
                 return (
                     f"\n✅ AUTO-ACTION COMPLETE: Typed '{shown}' (JS, unverified)",
@@ -1813,11 +1874,13 @@ async def _do_interaction_playwright(
                 )
                 return "\n✅ AUTO-ACTION COMPLETE: Clicked (pointer over its row first)", "auto_ok"
 
-            # Tier 2: force click — bypasses visibility/actionability (element under overlay)
+            # Tier 2: force click — bypasses actionability. Not on an element under something that is no part
+            # of it: the click lands there (on an option of an open list). Tier 3 presses it in the page.
             try:
-                await _click_once(loc, force=True, timeout=5000)
-                performed_actions.add(element_id)
-                return "\n✅ AUTO-ACTION COMPLETE: Clicked (force)", "auto_ok"
+                if not await loc.evaluate(_COVERED_JS, timeout=1000) or await under_own_part(loc):
+                    await _click_once(loc, force=True, timeout=5000)
+                    performed_actions.add(element_id)
+                    return "\n✅ AUTO-ACTION COMPLETE: Clicked (force)", "auto_ok"
             except Exception:
                 pass
 
@@ -2141,7 +2204,8 @@ async def _do_interaction(
 
     # Strip Robot Framework "label    X" / "value    X" strategy prefix so the
     # bare option text reaches JS comparisons and get_by_text() calls.
-    if action == "select":
+    # A typing step's value has none: "text editor" is an option there.
+    if spec.get("action") == "select" and not spec.get("typed"):
         raw_value = value
         value = _strip_rf_select_prefix(value)
         if value != raw_value:
@@ -2206,17 +2270,76 @@ async def _do_interaction(
             element_id,
         )
 
+    if action in ("click", "submit"):
+        state = await _read_field(active_page, locator_str, iframe_context)
+        if why := not_chosen(state, spec.get("description", "")):
+            return *_not_performed(action, _list_reason(why, secrets)), action, sent
+
     # flatpickr keeps its own path: its field is read-only, so fill() would only wait.
     fill_raised = False
+    was = None
     if action in ("input", "type") and value and datepicker_framework != "flatpickr":
         filled = await _fill_field(
             active_page, locator_str, iframe_context, value, element_id, performed_actions, secret
         )
+        if (
+            filled is None and not secret
+        ):  # a secret's field has its own check (``_event_result_stands``)
+            was = await _read_field(active_page, locator_str, iframe_context)
+            if was and was["type"] == "date" and (iso := iso_date(value)):
+                filled = await _fill_field(
+                    active_page,
+                    locator_str,
+                    iframe_context,
+                    iso,
+                    element_id,
+                    performed_actions,
+                    secret,
+                )
+                if filled is not None and record_out is not None and not secret:
+                    record_out["typed_value"] = iso
         if filled is not None:
             if _next_step_types(element_specs, element_id):
                 await _leave_field(active_page, locator_str, iframe_context)
             return (*filled, action, sent)
         fill_raised = True
+        if was and was["presses"]:  # a wrong pick: every other way of typing would click it
+            return (
+                *_not_performed(action, "it is a button or a link, it takes no text"),
+                action,
+                sent,
+            )
+        # a <select> or a self-made dropdown: choose it there
+        if was and not was["typable"] and not secret:
+            picked: dict = {"read_listed": (record_out or {}).get("read_listed")}
+            note, status, _, _ = await _do_interaction(
+                browser_session,
+                active_page,
+                locator_str,
+                element_id,
+                element_index,
+                {**element_specs, element_id: {**spec, "action": "select", "typed": True}},
+                performed_actions,
+                iframe_context=iframe_context,
+                record_out=picked,
+            )
+            if element_id in performed_actions:
+                logger.info(
+                    f"   {element_id}: it takes no text, chosen instead (signal: typed-as-choice)"
+                )
+                if record_out is not None:
+                    label = was["list"] and await _picked_label(
+                        active_page, locator_str, iframe_context, value
+                    )
+                    # a no-break space of the label stays: the test picks by the exact label
+                    flat = re.sub(r"[ \t\n\r\f]+", " ", label or "").strip(" ")
+                    record_out.update(picked)
+                    if not flat or _without_secret(flat, secrets):  # a label may show a secret
+                        record_out["chosen"] = flat or " ".join(value.split())
+                return note, status, "select", sent
+            if was["list"]:  # keys typed into it would choose another option
+                why = f"it is a list and does not offer '{value}', it offers: {offers(was)}"
+                return *_not_performed("select", _list_reason(why, secrets)), "select", sent
 
     # check/uncheck skip the event path entirely — browser-use has no state-aware check event.
     # Tom Select skips it too: SelectDropdownOptionEvent targets native <select> elements;
@@ -2263,7 +2386,12 @@ async def _do_interaction(
                         status,
                         value,
                         secret,
+                        was,
                     ):
+                        if was and was["type"] in TAKES and record_out is not None:
+                            now = await _read_field(active_page, locator_str, iframe_context)
+                            if now and now["shown"] and now["shown"] != value:
+                                record_out["typed_value"] = now["shown"]
                         if action in ("click", "submit", "select") and status == "auto_ok":
                             await _wait_for_page_stability(active_page)
                         return note, status, action, sent
@@ -2407,9 +2535,23 @@ def register_custom_actions(
         _given_up: dict = {}
 
         def _all_done() -> bool:
-            """Every requested element is found or given up (never True without a request)."""
+            """Every requested element is found or given up (never True without a request), and no step waits for
+            one that is being repaired."""
             done = set(_completed_elements) | set(_given_up)
-            return _total_expected > 0 and done >= _expected_element_ids
+            return _total_expected > 0 and done >= _expected_element_ids and not _holding.rest()
+
+        def _told_not_found(element_id: str) -> bool:
+            """Was the agent told that this element is recorded as NOT FOUND?"""
+            rules_of_two = (
+                _read_address_attempts,
+                _identity_attempts,
+                _no_evidence_attempts,
+                _verifier_rejections,
+            )
+            return (
+                any(rule.get(element_id, 0) > 1 for rule in rules_of_two)
+                or len(_row_box_picks.get(element_id, ())) > 1
+            )
 
         def _next_open() -> str:
             """The first element of the plan that is neither found nor given up, "" when none is. One
@@ -2419,17 +2561,7 @@ def register_custom_actions(
             ]
             if not left:
                 return ""
-            rules_of_two = (
-                _read_address_attempts,
-                _identity_attempts,
-                _no_evidence_attempts,
-                _verifier_rejections,
-            )
-            told = {
-                e: any(rule.get(e, 0) > 1 for rule in rules_of_two)
-                or len(_row_box_picks.get(e, ())) > 1
-                for e in left
-            }
+            told = {e: _told_not_found(e) for e in left}
             first = min(left, key=lambda e: told[e])
             return f"{first}, one last try" if told[first] else first
 
@@ -2437,7 +2569,10 @@ def register_custom_actions(
             """What the test does right after this element's action (``then``), up to the first step back to an
             element that is not found: what follows would act on something the plan does not mean."""
             steps: list = []
-            for step in _element_specs.get(element_id, {}).get("then") or []:
+            spec = _element_specs.get(element_id, {})
+            if _holding.holding and spec.get("action") in READ_ACTIONS:
+                return steps  # the step before it was not pressed, so nothing follows it
+            for step in spec.get("then") or []:
                 if (goes_back_to(step) or "it") not in ("it", *_completed_elements):
                     break
                 steps.append(step)
@@ -2454,8 +2589,8 @@ def register_custom_actions(
             element. ``again``: it was found before, so the agent may have done it already. A step of the
             element found last may go back to this one: then those steps are the ones still to do."""
             spec = _element_specs.get(element_id, {})
-            following = _next_open()
-            if not following:
+            following, rest = _next_open(), _holding.rest()
+            if not following and not rest:
                 return ""
             acts = spec.get("action") in _PERFORMED_ACTIONS
             undone = acts and element_id not in _performed_actions
@@ -2475,14 +2610,14 @@ def register_custom_actions(
                     f"not find_unique_locator): {', then '.join(steps)}"
                 )
             if undone and element_id not in _refused_actions:
-                return f" · {todo}" if todo else ""
+                return f" · {todo or rest}" if todo or rest else ""
             located = spec.get("locate_only") and not acts
             closed = ", ".join(e for e in _given_up if e not in _completed_elements)
             parts = [
                 "locator stored, no action performed" if located else "",
                 todo or ("" if located or undone else "DONE"),
                 f"closed: {closed}" if closed else "",
-                f"next: {following}",
+                rest or f"next: {following}",
             ]
             return "".join(f" · {part}" for part in parts if part)
 
@@ -2576,6 +2711,15 @@ def register_custom_actions(
 
         # What the agent does by itself after our typing, for the test (own_step.py).
         _own = OwnSteps(_element_specs, lambda text: _without_secret(text, _secrets))
+        # A step that did not take holds the later ones until it is repaired (held_steps.py).
+        _holding = HeldSteps(
+            _element_specs,
+            _performed_actions,
+            closed=lambda e: e in _given_up or _told_not_found(e),
+            failed_calls=lambda e: _failed_calls.get(e, [0])[0],
+            hide=lambda text: _without_secret(text, _secrets),
+            secret=lambda value: secret_name(value, _secrets),
+        )
         # An address that led to one element until our own click on it (click_address.py).
         _clicked = ClickAddresses(lambda text: _without_secret(text, _secrets))
 
@@ -2753,6 +2897,7 @@ def register_custom_actions(
         async def _teardown_playwright():
             """Called from the workflow finally block when agent.run() returns."""
             await _clicked.count_again()
+            agent._held_answers = await _holding.finish()
             _steps = await _own.answers()
             agent._own_steps = {
                 e: {**_clicked.answers.get(e, {}), **_steps.get(e, {})}
@@ -2886,11 +3031,31 @@ def register_custom_actions(
             elements = await browser_use_link.all_elements(browser_session)
             return data, centre, _detect_iframe_context(elements, centre)[0]
 
+        async def _behind(index: int, browser_session):
+            """The element behind the agent's number, in Playwright's hands; None when it is not there."""
+            given = await _control(index, browser_session)
+            if given is None:
+                return None
+            page = await _ensure_playwright(browser_session)
+            return await pointed_target(page, given[2], given[0], True, None)
+
         _run_action = tools.registry.execute_action
 
         async def _watched_action(action_name, params, browser_session=None, **context):
             await _clicked.count_again()
+            if action_name == "input" and (_iso := iso_date(str(params.get("text", "")))):
+                _field = await browser_use_link.element_behind(browser_session, params["index"])
+                if _field is not None and (_field.attributes or {}).get("type") == "date":
+                    params = {
+                        **params,
+                        "text": _iso,
+                    }  # browser-use would empty the field and say "typed"
             if action_name != "find_unique_locator":
+                # first: a refused act must not enter the finished test as the agent's own step
+                if _not_now := await _holding.refuses(
+                    action_name, params, lambda i: _behind(i, browser_session)
+                ):
+                    return ActionResult(extracted_content=_not_now)
                 _sent = await _own.before(
                     action_name, params, lambda i: _control(i, browser_session)
                 )
@@ -2906,7 +3071,10 @@ def register_custom_actions(
                 action_name=action_name, params=params, browser_session=browser_session, **context
             )
             if action_name != "find_unique_locator":
+                await _holding.acted(getattr(result, "error", None))
                 await _own.after(action_name)
+            if _all_done():  # the agent's own act did the plan's last step
+                result.is_done = True
             return result
 
         setattr(tools.registry, "execute_action", _watched_action)
@@ -4336,6 +4504,10 @@ def register_custom_actions(
                     # never auto-terminate (original behaviour preserved).
                     all_elements_done = _all_done()
 
+                    _acts = params.element_id in _element_specs and _holding.acts(params.element_id)
+                    if _acts:  # the agent may have repaired it: it is not done twice
+                        await _holding.is_open(params.element_id)
+
                     # F1: snapshot before an action / mark a read that the last action changed.
                     _f1_pending = None  # (element_id, html) to keep once the action is performed
                     _f1_spec_action = _element_specs.get(params.element_id, {}).get(
@@ -4487,6 +4659,35 @@ def register_custom_actions(
                         )
                     }
                     _name_the_tab(result, active_page)
+                    _shown = None
+                    if _f1_acts and _acts:
+                        _target = _step_locator(active_page, best_locator, iframe_context)[1]
+                        if _by := await _holding.holder(params.element_id, _target):
+                            result["interaction_status"] = "held_back"
+                            _line = await _holding.hold(params.element_id, _by)
+                            _line += f" · validated = {best_locator}" + (
+                                f" · next: {_following}"
+                                if not _holding.rest() and (_following := _next_open())
+                                else ""
+                            )
+                            return ActionResult(
+                                extracted_content=_line,
+                                long_term_memory=_line,
+                                metadata=result,
+                                is_done=_all_done(),
+                            )
+                        _shown = await _holding.before_try(params.element_id, _target)
+                    elif _holding.holding and _f1_spec_action in READ_ACTIONS:
+                        # what this page counts and says is not what the test will see after the held steps
+                        for _key in (
+                            "page_count",
+                            "page_count_sure",
+                            "page_text",
+                            "shown_text",
+                            "shown_tail",
+                        ):
+                            result.pop(_key, None)
+                    _url_before = active_page.url
                     _watched = _f1_spec_action in EFFECT_ACTIONS
                     if _watched:
                         _tabs_before = browser_use_link.open_tabs(browser_session)
@@ -4537,8 +4738,27 @@ def register_custom_actions(
                         hidden_input=hidden_input_of(result),
                     )
                     result["interaction_status"] = interaction_status
-                    if _record_out.get("hover_first"):  # the test needs it above its click
-                        result["hover_first"] = _record_out["hover_first"]
+                    if _f1_acts and _acts:
+                        _hidden = hidden_input_of(result)
+                        await _holding.tried(
+                            params.element_id,
+                            interaction_status,
+                            active_page,
+                            _target,
+                            _step_locator(active_page, _hidden, iframe_context)[1]
+                            if _hidden
+                            else None,
+                            interaction_note.partition(" NOT performed: ")[2].partition(";")[0],
+                            _shown,
+                            _url_before,
+                        )
+                    all_elements_done = (
+                        _all_done()
+                    )  # a step that waited for this one may be free now
+                    # The test needs the first above its click, and types or picks the others as the page took them.
+                    for _key in ("hover_first", "typed_value", "chosen"):
+                        if _record_out.get(_key):
+                            result[_key] = _record_out[_key]
                     if (
                         _action == "select"
                         and interaction_status == "auto_ok"

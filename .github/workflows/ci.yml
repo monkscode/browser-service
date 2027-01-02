@@ -126,6 +126,8 @@ jobs:
         env:
           COVERAGE_FILE: coverage-fixture-${{ matrix.group }}.dat
           TEST_GROUP: ${{ matrix.group }}/6
+          # browser-use starts chromium as in our image, without its sandbox: Ubuntu refuses it to a browser from outside apt
+          IN_DOCKER: 'true'
         run: pytest -m fixture --cov=browser_service --cov-report= -q
       - name: Upload fixture-lane coverage data
         if: always()

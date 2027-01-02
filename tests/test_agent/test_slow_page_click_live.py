@@ -185,10 +185,11 @@ COVER = '<div id="cover" style="position:fixed;inset:0;background:#fff8" {}></di
     ids=["covered", "covered-as-the-pointer-comes"],
 )
 async def test_a_click_that_a_cover_took_goes_on_to_the_next_way(html):
-    """Playwright holds back a click that would land on a cover, also after its log says "performing"."""
+    """Playwright holds back a click that would land on a cover, also after its log says "performing". No forced click
+    follows: the cover would hear it, and the button not."""
     note, status, _, got = await _click(html)
-    assert (note, status) == ("✅ AUTO-ACTION COMPLETE: Clicked (force)", "auto_ok")
-    assert "b" not in got
+    assert (note, status) == ("✅ AUTO-ACTION COMPLETE: Clicked (JS)", "auto_ok")
+    assert got.count("b") == 1
 
 
 async def test_a_click_that_was_never_sent_still_goes_through_every_way():

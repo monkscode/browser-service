@@ -69,6 +69,12 @@ async def test_the_words_of_the_picked_option(options, value, label, index):
     assert answer.get("option_label") == label
 
 
+async def test_an_option_drawn_further_in_keeps_its_blanks():
+    """The test picks by the exact label, "Shoes" alone is none."""
+    html = "<select id=kind><option>Clothes</option><option>&nbsp;&nbsp;Shoes</option></select>"
+    assert (await _pick(html, "Shoes"))["option_label"] == "\u00a0\u00a0Shoes"
+
+
 async def test_another_letter_case():
     answer = await _pick(f"<select id=kind>{TYPES}</select>", "Release Group")
     assert answer["option_label"] == "Release group"

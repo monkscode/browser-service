@@ -1,12 +1,8 @@
 """
-Live integration tests for find_unique_locator_at_coordinates (Tier 2).
+find_unique_locator_at_coordinates in a real browser, on a page of its own (no internet).
 
-Requires:
-  - Playwright with Chromium: playwright install chromium
-  - Internet access (tests hit example.com)
-
-Run with:
-  pytest tests/test_integration/test_live_locator.py -m integration -v
+Requires: playwright install chromium
+Run: pytest tests/test_integration/test_locator_at_point.py -m fixture -v
 """
 
 import pytest
@@ -14,11 +10,11 @@ from playwright.async_api import async_playwright
 
 pytestmark = pytest.mark.integration
 
-LIVE_URL = "https://example.com"
+PAGE = "<h1>Example Domain</h1><p>A paragraph.</p><a href='#more'>More information...</a>"
 
 
-class TestFindUniqueLocatorLive:
-    """Integration tests for find_unique_locator_at_coordinates against a real page."""
+class TestFindUniqueLocatorAtPoint:
+    """find_unique_locator_at_coordinates against a real page."""
 
     @pytest.mark.asyncio
     async def test_returns_dict_with_expected_keys(self):
@@ -28,12 +24,12 @@ class TestFindUniqueLocatorLive:
         async with async_playwright() as p:
             browser = await p.chromium.launch(headless=True)
             page = await browser.new_page()
-            await page.goto(LIVE_URL, wait_until="domcontentloaded")
+            await page.set_content(PAGE)
 
             h1 = page.locator("h1").first
             bbox = await h1.bounding_box()
-            x = bbox["x"] + bbox["width"] / 2 if bbox else 300.0
-            y = bbox["y"] + bbox["height"] / 2 if bbox else 150.0
+            x = bbox["x"] + bbox["width"] / 2
+            y = bbox["y"] + bbox["height"] / 2
 
             result = await find_unique_locator_at_coordinates(
                 page=page,
@@ -56,13 +52,10 @@ class TestFindUniqueLocatorLive:
         async with async_playwright() as p:
             browser = await p.chromium.launch(headless=True)
             page = await browser.new_page()
-            await page.goto(LIVE_URL, wait_until="domcontentloaded")
+            await page.set_content(PAGE)
 
             h1 = page.locator("h1").first
             bbox = await h1.bounding_box()
-            if not bbox:
-                await browser.close()
-                pytest.skip("Could not get bounding box for h1 on example.com")
 
             result = await find_unique_locator_at_coordinates(
                 page=page,
@@ -86,12 +79,12 @@ class TestFindUniqueLocatorLive:
         async with async_playwright() as p:
             browser = await p.chromium.launch(headless=True)
             page = await browser.new_page()
-            await page.goto(LIVE_URL, wait_until="domcontentloaded")
+            await page.set_content(PAGE)
 
             h1 = page.locator("h1").first
             bbox = await h1.bounding_box()
-            x = bbox["x"] + 20 if bbox else 300.0
-            y = bbox["y"] + 10 if bbox else 150.0
+            x = bbox["x"] + 20
+            y = bbox["y"] + 10
 
             result = await find_unique_locator_at_coordinates(
                 page=page,
@@ -115,7 +108,7 @@ class TestFindUniqueLocatorLive:
         async with async_playwright() as p:
             browser = await p.chromium.launch(headless=True)
             page = await browser.new_page()
-            await page.goto(LIVE_URL, wait_until="domcontentloaded")
+            await page.set_content(PAGE)
 
             result = await find_unique_locator_at_coordinates(
                 page=page,

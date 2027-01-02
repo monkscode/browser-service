@@ -1,14 +1,19 @@
 """One whole run of the service on local pages: the browser, browser-use's Agent and our tool are real, only the
 model's answers are scripted. For the test_live_* files (page_service.py has no browser-use session)."""
 
+import functools
 import http.server
 import json
 import re
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from urllib.parse import unquote
+
+from browser_use.browser.watchdogs.local_browser_watchdog import LocalBrowserWatchdog
+from playwright.sync_api import sync_playwright
 
 from browser_service.tasks import workflow as wf
 
@@ -90,7 +95,9 @@ class Model:
 
         self.seen.append("\n".join(m.text for m in messages if m.role == "user"))
         turn = self.turns.pop(0) if self.turns else {"done": {"text": "end", "success": False}}
-        call = turn(messages[-1].text) if callable(turn) else turn
+        # the page list, also when browser-use puts a hint ("you repeat yourself") behind it
+        page = next((m.text for m in reversed(messages) if "]<" in m.text), messages[-1].text)
+        call = turn(page) if callable(turn) else turn
         calls = call if isinstance(call, list) else [call]  # several: queued in one answer
         answer = {"evaluation_previous_goal": "", "memory": "", "next_goal": "", "action": calls}
         return ChatInvokeCompletion(
@@ -98,10 +105,20 @@ class Model:
         )
 
 
+@functools.cache
+def _browser():
+    """Playwright's own Chromium. browser-use looks for ``chrome-win``, newer ones lie in ``chrome-win64``: on Windows it took
+    a Chromium 140 left from another day, which crashes now and then."""
+    with sync_playwright() as p:
+        return p.chromium.executable_path
+
+
 def run(url, elements, turns, secrets=None):
     """(element id -> its result, what the model was shown)."""
     model, processor = Model(turns), MagicMock()
+    path = ThreadPoolExecutor(1).submit(_browser).result()  # a test may have a loop running
     with (
+        patch.object(LocalBrowserWatchdog, "_find_installed_browser_path", return_value=path),
         patch("browser_use.llm.google.ChatGoogle", return_value=model),
         patch.object(wf.config.llm, "model_provider", "gemini"),
         patch.object(wf.config.locator, "enable_element_verifier", False),

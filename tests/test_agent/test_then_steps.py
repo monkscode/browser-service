@@ -208,12 +208,17 @@ async def test_a_second_text_for_the_same_field():
 
 @pytest.mark.parametrize("calls", [(A, A, A, B), (B,)], ids=["given-up", "never-asked"])
 async def test_a_step_back_to_an_element_that_was_not_found_ends_the_line(calls):
-    """Enter without the text would press the button a second time."""
-    then = ["press Tab", 'type "bread" into elem_1 again', "press Enter"]
-    result = (await _with_back(then, calls, [MISS] * (len(calls) - 1) + [FOUND]))[-1]
+    """Enter without the text would press the button a second time. The missing element is only read: one to act on
+    would hold the button back (held_steps.py)."""
+    then, read = (
+        ["press Tab", 'type "bread" into elem_1 again', "press Enter"],
+        {**TYPE, "action": "get_text"},
+    )
+    engines = [MISS] * (len(calls) - 1) + [FOUND]
+    result = (await _with_back(then, calls, engines, first=read))[-1]
     assert f" · still to do, {HOW}: press Tab · " in result.long_term_memory
     assert "bread" not in str(result)
-    result = (await _with_back(then[1:], calls, [MISS] * (len(calls) - 1) + [FOUND]))[-1]
+    result = (await _with_back(then[1:], calls, engines, first=read))[-1]
     assert result.extracted_content.endswith("\nProceed to the next element.")
     assert "still to do" not in result.long_term_memory and "bread" not in str(result)
 
